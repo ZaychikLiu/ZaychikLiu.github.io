@@ -116,46 +116,76 @@
       en: 'Can a 0.6B Model Solve the Millennium Prize?'
     },
     {
-      slug: 'llm-architecture-01',
-      series: 'llm-architecture',
-      zh: 'LLM 架构笔记（01）：Transformer 基础、现代组件与位置编码演进',
-      en: 'LLM 架构笔记（01）：Transformer 基础、现代组件与位置编码演进'
+      slug: 'modern-decoder-block',
+      series: 'seq-primitives',
+      zh: '现代 Decoder Block 为什么收束成今天这样？',
+      en: "Why Modern LLM Decoder Blocks Converged to Today's Design"
     },
     {
-      slug: 'llm-architecture-02',
-      series: 'llm-architecture',
-      zh: 'LLM 架构笔记（02）：为什么 Transformer 能循环——残差流、有效深度与理论边界',
-      en: 'LLM 架构笔记（02）：为什么 Transformer 能循环——残差流、有效深度与理论边界'
+      slug: 'rope-math-and-long-context',
+      series: 'seq-primitives',
+      zh: 'RoPE 的复数推导、外推补丁与四笔长上下文账',
+      en: 'Deriving RoPE from Scratch, Context Extensions, and Its Four Hidden Costs'
     },
     {
-      slug: 'llm-architecture-03',
-      series: 'llm-architecture',
-      zh: 'LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet',
-      en: 'LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet'
+      slug: 'beyond-rope-nope-conv-kda',
+      series: 'seq-primitives',
+      zh: '拿掉 RoPE 之后：NoPE、因果短卷积与 KDA 擦写记忆',
+      en: 'Life After RoPE: NoPE, Causal Short Convolutions, and KDA Delta Memory'
     },
     {
-      slug: 'llm-architecture-04',
-      series: 'llm-architecture',
-      zh: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、范数动力学、无步号迭代与截断 BPTT',
-      en: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、范数动力学、无步号迭代与截断 BPTT'
+      slug: 'why-transformers-can-loop',
+      series: 'loop-models',
+      zh: 'Transformer 为什么能循环？残差总线与 TC⁰/NC¹ 的分水岭',
+      en: 'Why Transformers Can Loop: Residual Buses and the TC⁰/NC¹ Boundary'
     },
     {
-      slug: 'llm-architecture-05',
-      series: 'llm-architecture',
-      zh: 'LLM 架构笔记（05）：动态计算调度的 Roofline 分析、外挂查表记忆与 Loop 实证边界',
-      en: 'LLM 架构笔记（05）：动态计算调度的 Roofline 分析、外挂查表记忆与 Loop 实证边界'
+      slug: 'adaptive-halting-act-to-pondernet',
+      series: 'loop-models',
+      zh: '自适应停机为什么难训？从 ACT 梯度断崖到 PonderNet 变分推导',
+      en: 'Why Adaptive Halting Breaks Gradients: From ACT to PonderNet'
     },
     {
-      slug: 'llm-architecture-06',
-      series: 'llm-architecture',
-      zh: 'LLM 架构笔记（06）：大模型显存算术、激活生命周期与 Chunked Prefill 代价',
-      en: 'LLM 架构笔记（06）：大模型显存算术、激活生命周期与 Chunked Prefill 代价'
+      slug: 'training-stable-loop-models',
+      series: 'loop-models',
+      zh: '现代 Loop 怎么训稳？Pre-Norm 范数失控、Sandwich Norm 与 TBPTT 的真实张力',
+      en: 'Stabilizing Deep Looped Transformers: Pre-Norm Drift, Sandwich Norm, and TBPTT'
     },
     {
-      slug: 'llm-architecture-07',
-      series: 'llm-architecture',
-      zh: 'LLM 架构笔记（07）：省 KV 架构全景与 Loop 缓存实战——SWA、线性注意力、YOCO 与 FlashLoop',
-      en: 'LLM 架构笔记（07）：省 KV 架构全景与 Loop 缓存实战——SWA、线性注意力、YOCO 与 FlashLoop'
+      slug: 'are-loop-models-worth-it',
+      series: 'loop-models',
+      zh: 'Loop 真的比浅宽模型更划算吗？三段式解耦与 SMELT 对齐实证',
+      en: 'Are Looped Models Actually Worth It? Disentangling Axes and SMELT Evidence'
+    },
+    {
+      slug: 'llm-memory-arithmetic-and-loop-bandwidth',
+      series: 'llm-systems',
+      zh: '大模型显存算术：TP/EP 分片、KV 交叉点与 Loop 带宽悖论',
+      en: 'LLM Memory Arithmetic: TP/EP Sharding, KV Crossovers, and the Loop Bandwidth Paradox'
+    },
+    {
+      slug: 'prefill-activations-and-chunked-io',
+      series: 'llm-systems',
+      zh: '32K Prefill 的瞬时激活账本与 Chunked Prefill 的二次重读代价',
+      en: '32K Prefill Activation Lifecycles and the Quadratic IO Cost of Chunked Prefill'
+    },
+    {
+      slug: 'dynamic-compute-roofline-scheduling',
+      series: 'llm-systems',
+      zh: '动态计算为什么在 GPU 上总是不提速？Roofline 脊点与五种调度路线',
+      en: 'Why Dynamic Depth Rarely Speeds Up GPUs: The Roofline Ridge and Five Scheduling Patterns'
+    },
+    {
+      slug: 'kv-efficient-architectures-and-loop-cache',
+      series: 'kv-and-memory',
+      zh: '省 KV 全景与 Loop 缓存实战：SWA、YOCO、LSE 合并、PLT 与 FlashLoop',
+      en: 'KV-Efficient Architectures and Loop Caching: SWA, YOCO, LSE Merging, PLT, and FlashLoop'
+    },
+    {
+      slug: 'external-lookup-memory-ple-engram',
+      series: 'kv-and-memory',
+      zh: '外挂查表记忆：从 PLE 到 Engram 的哈希门控与 PCIe 异步预取账本',
+      en: 'External Lookup Memory: PLE, Engram Hash Gating, and the PCIe Prefetch Budget'
     }
   ];
 
@@ -182,6 +212,13 @@
     foot.parentNode.insertBefore(navEl, foot);
   }
 
+  var trackNames = {
+    'seq-primitives': { zh: '序列建模基石 · Sequence Modeling Primitives', en: 'Sequence Modeling Primitives' },
+    'loop-models': { zh: '循环与潜空间推理 · Looped & Latent-Depth', en: 'Looped & Latent-Depth Transformers' },
+    'llm-systems': { zh: 'LLM 推理系统算术 · Inference Systems', en: 'LLM Inference Systems' },
+    'kv-and-memory': { zh: '省 KV 架构与外挂记忆 · KV & Memory', en: 'KV-Efficient & Conditional Memory' }
+  };
+
   function renderPostNav() {
     if (!navEl || curIdx === -1) return;
     var lang = currentLang();
@@ -196,11 +233,11 @@
         '<span class="post-nav-dir">' + (lang === 'zh' ? '← 上一篇' : '← Previous') + '</span>' +
         '<span class="post-nav-title">' + prev[lang] + '</span>' +
         '</a>';
-    } else if (curPost && curPost.series === 'llm-architecture') {
+    } else if (curPost && trackNames[curPost.series]) {
       html +=
-        '<a class="post-nav-card is-prev" href="../../?cat=llm-architecture">' +
-        '<span class="post-nav-dir">← 专栏目录</span>' +
-        '<span class="post-nav-title">LLM 架构专栏 · LLM Architecture Notes</span>' +
+        '<a class="post-nav-card is-prev" href="../../?cat=' + encodeURIComponent(curPost.series) + '">' +
+        '<span class="post-nav-dir">' + (lang === 'zh' ? '← 专题目录' : '← Track Index') + '</span>' +
+        '<span class="post-nav-title">' + trackNames[curPost.series][lang] + '</span>' +
         '</a>';
     } else {
       html += '<span class="post-nav-spacer" aria-hidden="true"></span>';

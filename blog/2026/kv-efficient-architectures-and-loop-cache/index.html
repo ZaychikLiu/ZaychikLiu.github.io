@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>省 KV 全景与 Loop 缓存实战：SWA、YOCO、LSE 合并、PLT 与 FlashLoop / KV-Efficient Architectures and Loop Caching: SWA, YOCO, LSE Merging, PLT, and FlashLoop · Feiyang Liu</title>
+  <meta name="description" content="Comparing Full/SWA/GDN-KDA past the N>512 crossover, YOCO's O(N²) removal, exact two-line LSE merging, PLT batching away C1's HBM weight paradox, and FlashLoop residual quantization.">
+  <meta property="og:title" content="省 KV 全景与 Loop 缓存实战：SWA、YOCO、LSE 合并、PLT 与 FlashLoop / KV-Efficient Architectures and Loop Caching: SWA, YOCO, LSE Merging, PLT, and FlashLoop">
+  <meta property="og:description" content="Comparing Full/SWA/GDN-KDA past the N>512 crossover, YOCO's O(N²) removal, exact two-line LSE merging, PLT batching away C1's HBM weight paradox, and FlashLoop residual quantization.">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/kv-efficient-architectures-and-loop-cache/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129b">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a id="crumb-track" href="../../?cat=kv-and-memory">省 KV 架构与外挂记忆</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill" id="series-pill">省 KV 架构与外挂记忆 · 第 01 篇</span>
+    <h1 id="post-title">省 KV 全景与 Loop 缓存实战：SWA、YOCO、LSE 合并、PLT 与 FlashLoop</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+    <div class="lang-switch" role="group" aria-label="Article language">
+      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-lang="en" aria-pressed="false">English</button>
+    </div>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#zh-sec-1">一、混合器与 N>512 交叉点</a></li>
+      <li><a href="#zh-sec-2">二、YOCO 30.3× 复杂性归因</a></li>
+      <li><a href="#zh-sec-3">三、LSE、PLT 与 FlashLoop</a></li>
+      <li><a href="#zh-sec-4">四、通用省 KV 三类边界</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+    <ol>
+      <li><a href="#en-sec-1">1. Mixers & N>512 Crossover</a></li>
+      <li><a href="#en-sec-2">2. YOCO Complexity Proof</a></li>
+      <li><a href="#en-sec-3">3. LSE, PLT & FlashLoop</a></li>
+      <li><a href="#en-sec-4">4. Serving Ecosystem</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-sec-1">一、混合器与 N>512 交叉点</a></li>
+      <li><a href="#zh-sec-2">二、YOCO 30.3× 复杂性归因</a></li>
+      <li><a href="#zh-sec-3">三、LSE、PLT 与 FlashLoop</a></li>
+      <li><a href="#zh-sec-4">四、通用省 KV 三类边界</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en" hidden>
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-sec-1">1. Mixers & N>512 Crossover</a></li>
+      <li><a href="#en-sec-2">2. YOCO Complexity Proof</a></li>
+      <li><a href="#en-sec-3">3. LSE, PLT & FlashLoop</a></li>
+      <li><a href="#en-sec-4">4. Serving Ecosystem</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+<p>结合 <a href="../llm-memory-arithmetic-and-loop-bandwidth/">C1</a> 与 <a href="../prefill-activations-and-chunked-io/">C2</a> 的算账，长上下文下真正主导容量的是持久 KV Cache，而朴素 Loop 不仅照存 $R$ 份 KV，还在低批生成上遭遇权重重读带宽悖论。本文从通用混合器、YOCO、精确 LSE 合并一路讲到解开该悖论的 PLT 与 FlashLoop。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-1"><span class="ch-idx">01</span>三大混合器横评与 $N &gt; 512$ 线性态交叉点</h3>
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>维度</th><th>Full Softmax</th><th>滑动窗口 (SWA)</th><th>线性注意力 (Retention / GDN / KDA)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>驻留状态</strong></td><td>全长持久 $O(N)$</td><td>环形覆盖每层封顶 $W$，$O(1)$</td><td>定常外积矩阵，$O(1)$</td></tr>
+          <tr><td><strong>Prefill / Decode</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(NW)$ / $O(W)$</td><td>Prefill $O(NC^2 + NCd + Nd^2)$ / Decode $O(d^2)$</td></tr>
+          <tr><td><strong>检索边界</strong></td><td>全量精确键值检索</td><td>限局部窗口，跨窗逐层衰减</td><td>受正交槽位上界 $d_k$ 限制</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>以 $n_h=32, d_k=d_v=128$ FP32 计，单层线性矩阵态占 <strong>2 MiB/层</strong>，而 $n_{\text{kv}}=8$ 下的 GQA-8 BF16 KV 占 <strong>4 KiB/(层·词)</strong>——仅当 <strong>$N &gt; 512$ tokens</strong> 后线性态内存才反超 GQA-8（Chunked WY 中 $C$ 为块长、$d$ 为头维）。Qwen3-Next 与 Kimi Linear 均采用 <code>3:1</code> 混合配比兼顾长程吞吐与无损召回。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-2"><span class="ch-idx">02</span>YOCO 30.3× 提速的真正原因：不是层数减半</h3>
+    <p>YOCO 将 $L$ 层拆成前半段 $O(N)$ Self-Decoder（仅第 $L/2$ 层写入单份全局 $(K^{(L/2)}, V^{(L/2)})$）与后半段无自注意力的 Cross-Decoder。因 $\frac{\partial h_N^{(\ell)}}{\partial h_j^{(\ell')}}=0\;(\forall j&lt;N,\; \ell, \ell'&gt;L/2)$，<strong>推理 Prefill</strong> 只需在后半段计算末位 $q_N$，从而把全网 $L$ 层 $O(N^2)$ 压平到 $O(N)$（<strong>30.3× TTFT 提速的根本原因，而非层数减半</strong>）；其代价是 Decode 单请求仍须遍历 $L$ 层权重，且输入底座止步于前半程。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 286" role="img" aria-label="统一自左向右流：YOCO 跨层单全局 KV vs. Loop 全局 + 局部滑窗 LSE/门控融合">
+      <defs>
+      <marker id="d1f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="d1f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="d1f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="d1f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="d1f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="262" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">统一自左向右流：YOCO 跨层单全局 KV vs. Loop 全局 + 局部滑窗 LSE/门控融合</text>
+
+      <!-- Top Panel: YOCO (Left-to-Right!) -->
+      <rect class="tz-inner" x="24" y="48" width="752" height="84" rx="12"/>
+      <text class="tz-label" x="42" y="68" font-size="10.5" font-weight="600">① YOCO：前半生成唯一全局档案，后半全 Cross</text>
+
+      <rect class="tz-node" x="42" y="78" width="186" height="42" rx="8"/>
+      <text class="tz-label" x="135" y="96" text-anchor="middle" font-size="10.5" font-weight="600">Self-Decoder (ℓ≤L/2)</text>
+      <text class="tz-mono" x="135" y="112" text-anchor="middle" font-size="9">RetNet / SWA · O(N)</text>
+
+      <path class="tz-edge-op" d="M 228 99 L 278 99" marker-end="url(#d1f1-zh-arr-op)"/>
+      <rect class="tz-op" x="278" y="78" width="212" height="42" rx="8"/>
+      <text class="tz-op-text" x="384" y="103" text-anchor="middle" font-size="10.5">唯一缓存 (K^(L/2), V^(L/2))</text>
+
+      <path class="tz-edge" d="M 490 99 L 540 99" marker-end="url(#d1f1-zh-arr)"/>
+      <rect class="tz-node" x="540" y="78" width="218" height="42" rx="8"/>
+      <text class="tz-mono" x="649" y="103" text-anchor="middle" font-size="10">Cross-Decoder (Prefill q_N)</text>
+
+      <!-- Bottom Panel: Loop Symmetric Dual FlashAttention -> LSE -->
+      <rect class="tz-inner" x="24" y="144" width="752" height="118" rx="12"/>
+      <text class="tz-label" x="42" y="164" font-size="10.5" font-weight="600">② Loop (r ≥ 2)：查询 q⁽ʳ⁾ 分两路 FlashAttention 后合并</text>
+
+      <rect class="tz-node" x="42" y="192" width="60" height="42" rx="8"/>
+      <text class="tz-math-bold" x="72" y="217" text-anchor="middle" font-size="13">q⁽ʳ⁾</text>
+
+      <path class="tz-edge" d="M 102 204 L 148 188" marker-end="url(#d1f1-zh-arr)"/>
+      <path class="tz-edge" d="M 102 222 L 148 238" marker-end="url(#d1f1-zh-arr)"/>
+
+      <rect class="tz-node" x="148" y="168" width="224" height="36" rx="7"/>
+      <text class="tz-mono" x="260" y="190" text-anchor="middle" font-size="10">FlashAttn₁(K_global [N]) → (O₁, m₁)</text>
+
+      <rect class="tz-node" x="148" y="218" width="224" height="36" rx="7"/>
+      <text class="tz-mono" x="260" y="240" text-anchor="middle" font-size="10">FlashAttn₂(K_local⁽ʳ⁾ [W]) → (O₂, m₂)</text>
+
+      <path class="tz-edge-op" d="M 372 186 L 444 204" marker-end="url(#d1f1-zh-arr-op)"/>
+      <path class="tz-edge-op" d="M 372 236 L 444 220" marker-end="url(#d1f1-zh-arr-op)"/>
+
+      <rect class="tz-op" x="444" y="182" width="314" height="58" rx="9"/>
+      <text class="tz-op-text" x="601" y="205" text-anchor="middle" font-size="10.5">精确 LSE 合并：σ(m₁−m₂)O₁ + σ(m₂−m₁)O₂</text>
+      <text class="tz-sub" x="601" y="226" text-anchor="middle" font-size="9.5">（或 G-SWA 学习门控 gₜO₁ + (1−gₜ)O₂）</text>
+    </svg>
+      <figcaption>统一自左向右视角：上排 YOCO 在第 $L/2$ 层导出唯一全局档案；下排 Loop 复用第 1 轮全长表与后轮局部滑窗做双路 FlashAttention 融合。</figcaption>
+    </figure>
+
+    <hr>
+
+    <h3 id="zh-sec-3"><span class="ch-idx">03</span>Loop KV：两行 LSE 合并、PLT 因果右移与 FlashLoop</h3>
+    <p>在复用首轮全表 $K_{\text{global}}$ 与第 $r \ge 2$ 轮<strong>互不相交</strong>的局部滑窗 $K_{\text{local}}^{(r)}$（$N=10{,}001, R=3, W=4$ 时行数由 $30{,}003$ 降至 $10{,}009$）时，两次标准 FlashAttention 返回 $(O_1, m_1)$ 与 $(O_2, m_2)$ 即可两行代数零拷贝复原精确联合 Softmax：</p>
+    $$\begin{aligned}
+    w_1 &= \frac{e^{m_1}}{e^{m_1} + e^{m_2}} = \sigma(m_1 - m_2), \qquad w_2 = \sigma(m_2 - m_1), \\
+    O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma(m_1 - m_2)\, O_1 + \sigma(m_2 - m_1)\, O_2
+    \end{aligned}$$
+    <p>长输入下全局对数分母 $m_1 \sim \mathcal{O}(\log N)$ 会自动压低滑窗比重，<strong>G-SWA</strong> 遂改用学习门控 $g_t = \sigma(w_g^\top h_t)$ 强行维持近邻聚焦。调度上，<strong>PLT（Wu et al., 2025）</strong>于时刻 $t$ 并发推进三轮不同历史位置状态，把 C1 中的 <code>Batch=1</code> 凑成 <code>Batch=R</code>，每步只扫一遍共享微核 $M_W/R$ 与全局 KV，相比同有效深度的 $M_W$ 独立模型减少 $R\times$ 权重流量（代价是新词 $x_t$ 仅走 1 轮即预测 $x_{t+1}$）；<strong>FlashLoop（Yang, Liu et al., 2026）</strong>则借相邻轮残差跨度缩窄（$21.14 \to 0.06$，$z=\min(\Delta K)$，<code>32 bit</code> 为每 $G$ 组 16-bit scale+zero）做 2-bit 量化（4 轮 $2.72\times$）并叠加 Lazy Updates 达成最高 $6\times$ KV 压缩与 $1.64\times$ 提速（须权衡打包/解包内核开销与后步收敛趋缓）。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 282" role="img" aria-label="左：PLT 时空斜向因果右移并发调度（第 t 步）；右：FlashLoop 残差量化与 Lazy Skip">
+      <defs>
+      <marker id="d1f2-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="d1f2-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="d1f2-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="d1f2-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="d1f2-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="258" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：PLT 时空斜向因果右移并发调度（第 t 步）；右：FlashLoop 残差量化与 Lazy Skip</text>
+
+      <!-- Left Panel: PLT 2D Spacetime Grid -->
+      <rect class="tz-inner" x="24" y="48" width="430" height="210" rx="12"/>
+      <text class="tz-label" x="239" y="68" text-anchor="middle" font-size="10.5" font-weight="600">① PLT 2D 时空网格 (步 t 联合输出 xₜ₊₁)</text>
+
+      <!-- Column Headers -->
+      <text class="tz-mono" x="112" y="88" text-anchor="middle" font-size="9.5">step t−2</text>
+      <text class="tz-mono" x="206" y="88" text-anchor="middle" font-size="9.5">step t−1</text>
+      <text class="tz-mono" x="300" y="88" text-anchor="middle" font-size="9.5">step t (当前)</text>
+
+      <!-- Row 1 (Loop 1): y=96..126 -->
+      <text class="tz-sub" x="50" y="115" text-anchor="middle" font-size="9.5">Loop 1</text>
+      <rect class="tz-node" x="78" y="96" width="68" height="28" rx="6"/>
+      <text class="tz-mono" x="112" y="114" text-anchor="middle" font-size="9.5">hₜ₋₂⁽¹⁾</text>
+
+      <rect class="tz-node" x="172" y="96" width="68" height="28" rx="6"/>
+      <text class="tz-mono" x="206" y="114" text-anchor="middle" font-size="9.5">hₜ₋₁⁽¹⁾</text>
+
+      <rect class="tz-op" x="266" y="96" width="68" height="28" rx="6"/>
+      <text class="tz-op-text" x="300" y="114" text-anchor="middle" font-size="9.5">hₜ⁽¹⁾</text>
+
+      <!-- Diagonal Causal Shift z^-1 arrows: (t-2,L1)->(t-1,L2) and (t-1,L1)->(t,L2) -->
+      <path class="tz-edge-muted" d="M 146 118 L 172 150" marker-end="url(#d1f2-zh-arr-muted)"/>
+      <path class="tz-edge-op" d="M 240 118 L 266 150" marker-end="url(#d1f2-zh-arr-op)"/>
+
+      <!-- Row 2 (Loop 2): y=144..172 -->
+      <text class="tz-sub" x="50" y="162" text-anchor="middle" font-size="9.5">Loop 2</text>
+      <rect class="tz-node" x="172" y="144" width="68" height="28" rx="6"/>
+      <text class="tz-mono" x="206" y="162" text-anchor="middle" font-size="9.5">hₜ₋₂⁽²⁾</text>
+
+      <rect class="tz-op" x="266" y="144" width="68" height="28" rx="6"/>
+      <text class="tz-op-text" x="300" y="162" text-anchor="middle" font-size="9.5">hₜ₋₁⁽²⁾</text>
+
+      <!-- Diagonal Causal Shift z^-1 arrow: (t-1, L2 h_(t-2)^2)->(t, L3) -->
+      <path class="tz-edge-op" d="M 240 166 L 266 198" marker-end="url(#d1f2-zh-arr-op)"/>
+
+      <!-- Row 3 (Loop 3): y=192..220 -->
+      <text class="tz-sub" x="50" y="210" text-anchor="middle" font-size="9.5">Loop 3</text>
+      <rect class="tz-op" x="266" y="192" width="68" height="28" rx="6"/>
+      <text class="tz-op-text" x="300" y="210" text-anchor="middle" font-size="9.5">hₜ₋₂⁽³⁾</text>
+
+      <!-- Right-side 3-rail combiner inside Step t -->
+      <path class="tz-edge-op" d="M 334 110 L 366 156" marker-end="url(#d1f2-zh-arr-op)"/>
+      <path class="tz-edge-op" d="M 334 158 L 366 158" marker-end="url(#d1f2-zh-arr-op)"/>
+      <path class="tz-edge-op" d="M 334 206 L 366 164" marker-end="url(#d1f2-zh-arr-op)"/>
+
+      <rect class="tz-warn" x="366" y="132" width="76" height="54" rx="7"/>
+      <text class="tz-warn-text" x="404" y="154" text-anchor="middle" font-size="9.5">Merge 3</text>
+      <text class="tz-mono" x="404" y="171" text-anchor="middle" font-size="9.5">→ xₜ₊₁</text>
+      <text class="tz-sub" x="239" y="244" text-anchor="middle" font-size="9">汇总 3 路 → 预测 xₜ₊₁（并发扫 1 遍权重）</text>
+
+      <!-- Right Panel: FlashLoop -->
+      <rect class="tz-inner" x="468" y="48" width="308" height="210" rx="12"/>
+      <text class="tz-label" x="622" y="68" text-anchor="middle" font-size="10.5" font-weight="600">② FlashLoop 残差压缩 + Lazy Update</text>
+
+      <rect class="tz-node" x="484" y="84" width="276" height="40" rx="8"/>
+      <text class="tz-mono" x="622" y="101" text-anchor="middle" font-size="9.5">K¹ = [12.43, −8.71, 3.15, 0.42]</text>
+      <text class="tz-sub" x="622" y="117" text-anchor="middle" font-size="9">基准帧 K¹ (FP16 · 跨度 21.14)</text>
+
+      <path class="tz-edge-op" d="M 622 124 L 622 146" marker-end="url(#d1f2-zh-arr-op)"/>
+      <rect class="tz-op" x="484" y="146" width="276" height="42" rx="8"/>
+      <text class="tz-op-text" x="622" y="164" text-anchor="middle" font-size="9.5">ΔK = [+0.01, 0.00, +0.05, −0.01]</text>
+      <text class="tz-sub" x="622" y="180" text-anchor="middle" font-size="9">差值残差 ΔK = K² − K¹ (跨度 0.06, 2-bit)</text>
+
+      <path class="tz-edge-warn" d="M 622 188 L 622 206" marker-end="url(#d1f2-zh-arr-warn)"/>
+      <rect class="tz-warn" x="484" y="206" width="276" height="36" rx="8"/>
+      <text class="tz-warn-text" x="622" y="228" text-anchor="middle" font-size="9.5">|Δ| &lt; τ ? → Lazy Skip (最高 6× KV)</text>
+    </svg>
+      <figcaption>左：PLT 二维时空斜向移位网格与步 $t$ 三路合并预测；右：FlashLoop 残差量化窄区间与 Lazy Skip 支路。</figcaption>
+    </figure>
+
+    <hr>
+
+    <h3 id="zh-sec-4"><span class="ch-idx">04</span>通用非 Loop 生态三类边界</h3>
+    <p>线上常规基础设施分为三类：<strong>低比特量化</strong>（KIVI 按 Key-per-Channel / Value-per-Token 分组配 FP16 残差缓冲）；<strong>有损驱逐</strong>（StreamingLLM/H₂O/SnapKV 在高精度问答与长代码中极少默认启用）；以及绝对主力的<strong>无损调度</strong>（PagedAttention、RadixAttention 与异步 KV Offloading）。</p>
+
+    <hr>
+
+    <h3 id="zh-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Albert Q. Jiang et al. (2023). <em>Mistral 7B</em> (SWA). <a href="https://arxiv.org/abs/2310.06825" target="_blank" rel="noopener">arXiv:2310.06825</a></li>
+      <li>Yutao Sun et al. (2024). <em>You Only Cache Once: Decoder-Decoder Architectures for Language Models</em> (YOCO). <a href="https://arxiv.org/abs/2405.05254" target="_blank" rel="noopener">arXiv:2405.05254</a></li>
+      <li>Songlin Yang et al. (2024). <em>Gated Delta Networks</em>. <a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a></li>
+      <li>Kimi Team (2025). <em>Kimi Linear</em>. <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a></li>
+      <li>Bohong Wu et al. (2025). <em>Parallel Loop Transformer</em> (PLT &amp; G-SWA). <a href="https://arxiv.org/abs/2510.24824" target="_blank" rel="noopener">arXiv:2510.24824</a></li>
+      <li>Yutao Sun et al. (2026). <em>Universal YOCO</em>. <a href="https://arxiv.org/abs/2604.01220" target="_blank" rel="noopener">arXiv:2604.01220</a></li>
+      <li>Wanqi Yang, Shiwei Liu et al. (2026). <em>FlashLoop</em>. <a href="https://arxiv.org/abs/2609.29812" target="_blank" rel="noopener">arXiv:2609.29812</a></li>
+      <li>Zirui Liu et al. (2024). <em>KIVI</em>. <a href="https://arxiv.org/abs/2402.02750" target="_blank" rel="noopener">arXiv:2402.02750</a></li>
+      <li>Woosuk Kwon et al. (2023). <em>PagedAttention</em> (vLLM). <a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arXiv:2309.06180</a></li>
+    </ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en" hidden>
+<p>Persistent KV Cache caps long-context concurrency (<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=en">Part C1</a>), while naive loops save weights without shrinking KV or Decode HBM reads ($R\cdot M_W/R=M_W$). Here we unify sequence mixers, YOCO, two-line LSE merging, PLT batching, and FlashLoop.</p>
+
+    <hr>
+
+    <h3 id="en-sec-1"><span class="ch-idx">01</span>Mixers &amp; The $N &gt; 512$ Linear State Crossover</h3>
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>Metric</th><th>Full Softmax</th><th>Sliding Window (SWA)</th><th>Linear Attention (Retention / GDN / KDA)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Resident state</strong></td><td>Persistent $O(N)$</td><td>Ring buffer capped at $W$, $O(1)$</td><td>Fixed matrix state, $O(1)$</td></tr>
+          <tr><td><strong>Prefill / Decode</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(NW)$ / $O(W)$</td><td>Prefill $O(NC^2 + NCd + Nd^2)$ (chunk $C$, dim $d$) / Decode $O(d^2)$</td></tr>
+          <tr><td><strong>Recall limit</strong></td><td>Exact lookup</td><td>Local window $W$</td><td>Bounded by rank-$d_k$ capacity</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>With $n_h=32, d_k=d_v=128$ FP32, a linear state layer takes <strong>2 MiB/layer</strong> vs. GQA-8 ($n_{\text{kv}}=8$, BF16) at <strong>4 KiB/(layer·token)</strong>, beating GQA only past <strong>$N &gt; 512$</strong>—explaining the <code>3:1</code> hybrids used by Qwen3-Next and Kimi Linear.</p>
+
+    <hr>
+
+    <h3 id="en-sec-2"><span class="ch-idx">02</span>YOCO: Collapsing $O(N^2)$ Prefill Rather Than Halving Layers</h3>
+    <p>Because the upper Cross-Decoder runs <em>without self-attention</em> ($\frac{\partial h_N^{(\ell)}}{\partial h_j^{(\ell')}}=0,\; \forall j&lt;N,\; \ell, \ell'&gt;L/2$), <strong>inference Prefill</strong> skips all prefix updates past layer $L/2$ and cross-attends once from final query $q_N$ onto $(K^{(L/2)}, V^{(L/2)})$—driving the <strong>30.3× TTFT speedup</strong> (180s → &lt;6s) by removing quadratic Prefill rather than halving layer count, while single-request decode still reads all $L$ weight layers.</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 286" role="img" aria-label="Unified Left-to-Right Dataflow: YOCO Single Global Cache vs. Loop LSE / G-SWA Fusion">
+      <defs>
+      <marker id="d1f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="d1f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="d1f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="d1f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="d1f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="262" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Unified Left-to-Right Dataflow: YOCO Single Global Cache vs. Loop LSE / G-SWA Fusion</text>
+
+      <!-- Top Panel: YOCO (Left-to-Right!) -->
+      <rect class="tz-inner" x="24" y="48" width="752" height="84" rx="12"/>
+      <text class="tz-label" x="42" y="68" font-size="10.5" font-weight="600">1. YOCO: One Shared Global Cache After Layer L/2</text>
+
+      <rect class="tz-node" x="42" y="78" width="186" height="42" rx="8"/>
+      <text class="tz-label" x="135" y="96" text-anchor="middle" font-size="10.5" font-weight="600">Self-Decoder (ℓ≤L/2)</text>
+      <text class="tz-mono" x="135" y="112" text-anchor="middle" font-size="9">RetNet / SWA · O(N)</text>
+
+      <path class="tz-edge-op" d="M 228 99 L 278 99" marker-end="url(#d1f1-en-arr-op)"/>
+      <rect class="tz-op" x="278" y="78" width="212" height="42" rx="8"/>
+      <text class="tz-op-text" x="384" y="103" text-anchor="middle" font-size="10.5">Single KV (K^(L/2), V^(L/2))</text>
+
+      <path class="tz-edge" d="M 490 99 L 540 99" marker-end="url(#d1f1-en-arr)"/>
+      <rect class="tz-node" x="540" y="78" width="218" height="42" rx="8"/>
+      <text class="tz-mono" x="649" y="103" text-anchor="middle" font-size="10">Cross-Decoder (q_N only)</text>
+
+      <!-- Bottom Panel: Loop Symmetric Dual FlashAttention -> LSE -->
+      <rect class="tz-inner" x="24" y="144" width="752" height="118" rx="12"/>
+      <text class="tz-label" x="42" y="164" font-size="10.5" font-weight="600">2. Loop (r ≥ 2): Symmetric Two-Branch Attention + Exact Merge</text>
+
+      <rect class="tz-node" x="42" y="192" width="60" height="42" rx="8"/>
+      <text class="tz-math-bold" x="72" y="217" text-anchor="middle" font-size="13">q⁽ʳ⁾</text>
+
+      <path class="tz-edge" d="M 102 204 L 148 188" marker-end="url(#d1f1-en-arr)"/>
+      <path class="tz-edge" d="M 102 222 L 148 238" marker-end="url(#d1f1-en-arr)"/>
+
+      <rect class="tz-node" x="148" y="168" width="224" height="36" rx="7"/>
+      <text class="tz-mono" x="260" y="190" text-anchor="middle" font-size="10">FlashAttn₁(K_global [N]) → (O₁, m₁)</text>
+
+      <rect class="tz-node" x="148" y="218" width="224" height="36" rx="7"/>
+      <text class="tz-mono" x="260" y="240" text-anchor="middle" font-size="10">FlashAttn₂(K_local⁽ʳ⁾ [W]) → (O₂, m₂)</text>
+
+      <path class="tz-edge-op" d="M 372 186 L 444 204" marker-end="url(#d1f1-en-arr-op)"/>
+      <path class="tz-edge-op" d="M 372 236 L 444 220" marker-end="url(#d1f1-en-arr-op)"/>
+
+      <rect class="tz-op" x="444" y="182" width="314" height="58" rx="9"/>
+      <text class="tz-op-text" x="601" y="205" text-anchor="middle" font-size="10.5">Exact LSE: σ(m₁−m₂)O₁ + σ(m₂−m₁)O₂</text>
+      <text class="tz-sub" x="601" y="226" text-anchor="middle" font-size="9.5">(or learned G-SWA gate gₜO₁ + (1−gₜ)O₂)</text>
+    </svg>
+      <figcaption>Unified left-to-right dataflow comparing YOCO's single mid-stack KV archive against symmetric two-branch Loop FlashAttention merging.</figcaption>
+    </figure>
+
+    <hr>
+
+    <h3 id="en-sec-3"><span class="ch-idx">03</span>Loop KV: Exact LSE Merging, PLT, and FlashLoop</h3>
+    <p>Pairing pass-1 global KV with <strong>disjoint</strong> pass-$r \ge 2$ sliding windows cuts per-layer rows ($30{,}003 \to 10{,}009$) and merges two FlashAttention outputs $(O_1, m_1), (O_2, m_2)$ without concatenation:</p>
+    $$\begin{aligned}
+    w_1 &= \frac{e^{m_1}}{e^{m_1} + e^{m_2}} = \sigma(m_1 - m_2), \qquad w_2 = \sigma(m_2 - m_1), \\
+    O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma(m_1 - m_2)\, O_1 + \sigma(m_2 - m_1)\, O_2
+    \end{aligned}$$
+    <p>Since $m_1 \sim \mathcal{O}(\log N)$ suppresses local focus on ultra-long prompts, <strong>G-SWA</strong> uses a learned gate $g_t = \sigma(w_g^\top h_t)$. <strong>PLT</strong> shifts staggered past states $x_t, h_{t-1}^{(1)}, h_{t-2}^{(2)}$ into one concurrent pass (turning C1's <code>Batch=1</code> weight read into <code>Batch=R</code> so shared core $M_W/R$ and global KV stream once per step, cutting weight traffic $R\times$ vs. an $M_W$ dense model at 1-pass latency), while $x_t$ undergoes 1 shallow pass before predicting $x_{t+1}$. <strong>FlashLoop</strong> quantizes narrow inter-loop residuals (span $21.14 \to 0.06$, zero-point $z=\min(\Delta K)$, $32$ metadata bits = 16-bit scale + zero per $G$ elements; $2.72\times$ at 4 rounds) plus Lazy Updates for up to $6\times$ KV savings and $1.64\times$ speedup (trading dequant/pack overhead and diminishing late-step refinement).</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 282" role="img" aria-label="Left: PLT 2D Spacetime Causal-Shift Grid (Step t); Right: FlashLoop Residual + Lazy Skip">
+      <defs>
+      <marker id="d1f2-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="d1f2-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="d1f2-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="d1f2-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="d1f2-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="258" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: PLT 2D Spacetime Causal-Shift Grid (Step t); Right: FlashLoop Residual + Lazy Skip</text>
+
+      <!-- Left Panel: PLT 2D Spacetime Grid -->
+      <rect class="tz-inner" x="24" y="48" width="430" height="210" rx="12"/>
+      <text class="tz-label" x="239" y="68" text-anchor="middle" font-size="10.5" font-weight="600">1. PLT 2D Grid (Joint Prediction at Step t)</text>
+
+      <!-- Column Headers -->
+      <text class="tz-mono" x="112" y="88" text-anchor="middle" font-size="9.5">step t−2</text>
+      <text class="tz-mono" x="206" y="88" text-anchor="middle" font-size="9.5">step t−1</text>
+      <text class="tz-mono" x="300" y="88" text-anchor="middle" font-size="9.5">step t (now)</text>
+
+      <!-- Row 1 (Loop 1): y=96..126 -->
+      <text class="tz-sub" x="50" y="115" text-anchor="middle" font-size="9.5">Loop 1</text>
+      <rect class="tz-node" x="78" y="96" width="68" height="28" rx="6"/>
+      <text class="tz-mono" x="112" y="114" text-anchor="middle" font-size="9.5">hₜ₋₂⁽¹⁾</text>
+
+      <rect class="tz-node" x="172" y="96" width="68" height="28" rx="6"/>
+      <text class="tz-mono" x="206" y="114" text-anchor="middle" font-size="9.5">hₜ₋₁⁽¹⁾</text>
+
+      <rect class="tz-op" x="266" y="96" width="68" height="28" rx="6"/>
+      <text class="tz-op-text" x="300" y="114" text-anchor="middle" font-size="9.5">hₜ⁽¹⁾</text>
+
+      <!-- Diagonal Causal Shift z^-1 arrows: (t-2,L1)->(t-1,L2) and (t-1,L1)->(t,L2) -->
+      <path class="tz-edge-muted" d="M 146 118 L 172 150" marker-end="url(#d1f2-en-arr-muted)"/>
+      <path class="tz-edge-op" d="M 240 118 L 266 150" marker-end="url(#d1f2-en-arr-op)"/>
+
+      <!-- Row 2 (Loop 2): y=144..172 -->
+      <text class="tz-sub" x="50" y="162" text-anchor="middle" font-size="9.5">Loop 2</text>
+      <rect class="tz-node" x="172" y="144" width="68" height="28" rx="6"/>
+      <text class="tz-mono" x="206" y="162" text-anchor="middle" font-size="9.5">hₜ₋₂⁽²⁾</text>
+
+      <rect class="tz-op" x="266" y="144" width="68" height="28" rx="6"/>
+      <text class="tz-op-text" x="300" y="162" text-anchor="middle" font-size="9.5">hₜ₋₁⁽²⁾</text>
+
+      <!-- Diagonal Causal Shift z^-1 arrow: (t-1, L2 h_(t-2)^2)->(t, L3) -->
+      <path class="tz-edge-op" d="M 240 166 L 266 198" marker-end="url(#d1f2-en-arr-op)"/>
+
+      <!-- Row 3 (Loop 3): y=192..220 -->
+      <text class="tz-sub" x="50" y="210" text-anchor="middle" font-size="9.5">Loop 3</text>
+      <rect class="tz-op" x="266" y="192" width="68" height="28" rx="6"/>
+      <text class="tz-op-text" x="300" y="210" text-anchor="middle" font-size="9.5">hₜ₋₂⁽³⁾</text>
+
+      <!-- Right-side 3-rail combiner inside Step t -->
+      <path class="tz-edge-op" d="M 334 110 L 366 156" marker-end="url(#d1f2-en-arr-op)"/>
+      <path class="tz-edge-op" d="M 334 158 L 366 158" marker-end="url(#d1f2-en-arr-op)"/>
+      <path class="tz-edge-op" d="M 334 206 L 366 164" marker-end="url(#d1f2-en-arr-op)"/>
+
+      <rect class="tz-warn" x="366" y="132" width="76" height="54" rx="7"/>
+      <text class="tz-warn-text" x="404" y="154" text-anchor="middle" font-size="9.5">Merge 3</text>
+      <text class="tz-mono" x="404" y="171" text-anchor="middle" font-size="9.5">→ xₜ₊₁</text>
+      <text class="tz-sub" x="239" y="244" text-anchor="middle" font-size="9">Merge 3 rails → predict xₜ₊₁ (1 weight sweep)</text>
+
+      <!-- Right Panel: FlashLoop -->
+      <rect class="tz-inner" x="468" y="48" width="308" height="210" rx="12"/>
+      <text class="tz-label" x="622" y="68" text-anchor="middle" font-size="10.5" font-weight="600">2. FlashLoop Residual + Lazy Skip</text>
+
+      <rect class="tz-node" x="484" y="84" width="276" height="40" rx="8"/>
+      <text class="tz-mono" x="622" y="101" text-anchor="middle" font-size="9.5">K¹ = [12.43, −8.71, 3.15, 0.42]</text>
+      <text class="tz-sub" x="622" y="117" text-anchor="middle" font-size="9">Base K¹ (FP16 · range 21.14)</text>
+
+      <path class="tz-edge-op" d="M 622 124 L 622 146" marker-end="url(#d1f2-en-arr-op)"/>
+      <rect class="tz-op" x="484" y="146" width="276" height="42" rx="8"/>
+      <text class="tz-op-text" x="622" y="164" text-anchor="middle" font-size="9.5">ΔK = [+0.01, 0.00, +0.05, −0.01]</text>
+      <text class="tz-sub" x="622" y="180" text-anchor="middle" font-size="9">Residual ΔK = K² − K¹ (range 0.06, 2-bit)</text>
+
+      <path class="tz-edge-warn" d="M 622 188 L 622 206" marker-end="url(#d1f2-en-arr-warn)"/>
+      <rect class="tz-warn" x="484" y="206" width="276" height="36" rx="8"/>
+      <text class="tz-warn-text" x="622" y="228" text-anchor="middle" font-size="9.5">|Δ| &lt; τ ? → Lazy Skip (up to 6× KV)</text>
+    </svg>
+      <figcaption>Left: PLT 2D spacetime grid with diagonal $z^{-1}$ causal shifts. Right: FlashLoop residual range contraction and Lazy Skip.</figcaption>
+    </figure>
+
+    <hr>
+
+    <h3 id="en-sec-4"><span class="ch-idx">04</span>Three Production Serving Boundaries</h3>
+    <p>Standard engines rely on <strong>per-channel/token quantization</strong> (KIVI / FP8), avoid default <strong>lossy eviction</strong> (H₂O / SnapKV) on exact reasoning tasks, and anchor throughput on <strong>lossless PagedAttention / RadixAttention / KV Offloading</strong>.</p>
+
+    <hr>
+
+    <h3 id="en-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Albert Q. Jiang et al. (2023). <em>Mistral 7B</em>. <a href="https://arxiv.org/abs/2310.06825" target="_blank" rel="noopener">arXiv:2310.06825</a></li>
+      <li>Yutao Sun et al. (2024). <em>YOCO</em>. <a href="https://arxiv.org/abs/2405.05254" target="_blank" rel="noopener">arXiv:2405.05254</a></li>
+      <li>Songlin Yang et al. (2024). <em>Gated Delta Networks</em>. <a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a></li>
+      <li>Kimi Team (2025). <em>Kimi Linear</em>. <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a></li>
+      <li>Bohong Wu et al. (2025). <em>Parallel Loop Transformer</em>. <a href="https://arxiv.org/abs/2510.24824" target="_blank" rel="noopener">arXiv:2510.24824</a></li>
+      <li>Yutao Sun et al. (2026). <em>Universal YOCO</em>. <a href="https://arxiv.org/abs/2604.01220" target="_blank" rel="noopener">arXiv:2604.01220</a></li>
+      <li>Wanqi Yang, Shiwei Liu et al. (2026). <em>FlashLoop</em>. <a href="https://arxiv.org/abs/2609.29812" target="_blank" rel="noopener">arXiv:2609.29812</a></li>
+      <li>Zirui Liu et al. (2024). <em>KIVI</em>. <a href="https://arxiv.org/abs/2402.02750" target="_blank" rel="noopener">arXiv:2402.02750</a></li>
+      <li>Woosuk Kwon et al. (2023). <em>PagedAttention</em>. <a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arXiv:2309.06180</a></li>
+    </ol>
+  </article>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '省 KV 全景与 Loop 缓存实战：SWA、YOCO、LSE 合并、PLT 与 FlashLoop', en: 'KV-Efficient Architectures and Loop Caching: SWA, YOCO, LSE Merging, PLT, and FlashLoop' };
+    var pills = { zh: '省 KV 架构与外挂记忆 · 第 01 篇', en: 'KV-Efficient & Conditional Memory · Part 01' };
+    var crumbs = { zh: '省 KV 架构与外挂记忆', en: 'KV-Efficient & Conditional Memory' };
+    function show(lang) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var c = document.getElementById('crumb-track');
+      if (t) t.textContent = titles[lang];
+      if (p) p.textContent = pills[lang];
+      if (c) c.textContent = crumbs[lang];
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        show(lang);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+        }
+      });
+    });
+    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

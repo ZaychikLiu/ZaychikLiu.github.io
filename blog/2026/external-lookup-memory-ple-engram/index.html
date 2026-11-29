@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>外挂查表记忆：从 PLE 到 Engram 的哈希门控与 PCIe 异步预取账本 / External Lookup Memory: PLE, Engram Hash Gating, and the PCIe Prefetch Budget · Feiyang Liu</title>
+  <meta name="description" content="Detailing PLE and Engram N-gram hash gating, deriving the PCIe prefetch budget (hidden <3% at decode, saturated at heavy prefill), and accounting for distributed AdamW state.">
+  <meta property="og:title" content="外挂查表记忆：从 PLE 到 Engram 的哈希门控与 PCIe 异步预取账本 / External Lookup Memory: PLE, Engram Hash Gating, and the PCIe Prefetch Budget">
+  <meta property="og:description" content="Detailing PLE and Engram N-gram hash gating, deriving the PCIe prefetch budget (hidden <3% at decode, saturated at heavy prefill), and accounting for distributed AdamW state.">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/external-lookup-memory-ple-engram/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129b">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a id="crumb-track" href="../../?cat=kv-and-memory">省 KV 架构与外挂记忆</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill" id="series-pill">省 KV 架构与外挂记忆 · 第 02 篇</span>
+    <h1 id="post-title">外挂查表记忆：从 PLE 到 Engram 的哈希门控与 PCIe 异步预取账本</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+    <div class="lang-switch" role="group" aria-label="Article language">
+      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-lang="en" aria-pressed="false">English</button>
+    </div>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#zh-sec-1">一、PLE 与 Engram 门控</a></li>
+      <li><a href="#zh-sec-2">二、PCIe 预取与训练显存账</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+    <ol>
+      <li><a href="#en-sec-1">1. PLE & Engram Gating</a></li>
+      <li><a href="#en-sec-2">2. PCIe Prefetch & Training Cost</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-sec-1">一、PLE 与 Engram 门控</a></li>
+      <li><a href="#zh-sec-2">二、PCIe 预取与训练显存账</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en" hidden>
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-sec-1">1. PLE & Engram Gating</a></li>
+      <li><a href="#en-sec-2">2. PCIe Prefetch & Training Cost</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+<p>参数共享循环缩减独立 FFN 层后，首先损失的是静态百科记忆槽位。<strong>PLE</strong>、<strong>SCONE</strong>、<strong>STEM</strong> 与 <strong>DeepSeek Engram</strong> 把静态知识拆出稠密矩阵乘，转用 $O(1)$ 外挂查表旁路配合 PCIe 异步预取。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-1"><span class="ch-idx">01</span>PLE 逐层表与 Engram N-gram 哈希门控</h3>
+    <p>PLE 直接按 <code>token_id</code> 索引每步独有嵌入表 $e_t = E^{(t)}[\text{token\_id}]$；Engram 将其扩成跨词 N-gram 多头哈希查表，先以主干态 $h_t^{(l)}$ 与 $e_t$ 各自 RMSNorm 对齐尺度计算语义过滤门控 $\alpha_t$，再叠一层因果短卷积写回残差流：</p>
+    $$\begin{aligned}
+e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
+\alpha_t &= \sigma\!\left(\frac{\mathrm{RMSNorm}(h_t^{(l)})^\top \mathrm{RMSNorm}(W_K e_t)}{\sqrt{d}}\right)
+\end{aligned}$$
+    $$\Delta h_t^{\text{mem}} = \mathrm{CausalShortConv1D}\!\big(\alpha_t \odot W_V e_t\big) + \alpha_t \odot W_V e_t$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="Engram 双轨条件记忆结构：上轨直传主干 h⁽ˡ⁾，下轨静态 N-gram 哈希异步预取并经门控汇合">
+      <defs>
+      <marker id="d2f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="d2f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="d2f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="d2f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="d2f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Engram 双轨条件记忆结构：上轨直传主干 h⁽ˡ⁾，下轨静态 N-gram 哈希异步预取并经门控汇合</text>
+
+      <!-- Top Rail: Backbone Hidden State h^(l) direct to + (NOT generated by N-gram!) -->
+      <rect class="tz-node" x="28" y="56" width="112" height="42" rx="8"/>
+      <text class="tz-math-bold" x="84" y="81" text-anchor="middle" font-size="13">h⁽ˡ⁾ (Backbone)</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 140 77 L 552 77" marker-end="url(#d2f1-zh-arr)"/>
+      <circle class="tz-circle" cx="566" cy="77" r="14"/>
+      <text class="tz-label" x="566" y="82" text-anchor="middle" font-size="15" font-weight="600">+</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 580 77 L 642 77" marker-end="url(#d2f1-zh-arr)"/>
+      <rect class="tz-node" x="642" y="54" width="128" height="46" rx="8"/>
+      <text class="tz-mono" x="706" y="75" text-anchor="middle" font-size="10.5" font-weight="600">h⁽ˡ⁺¹⁾</text>
+      <text class="tz-sub" x="706" y="91" text-anchor="middle" font-size="9">→ Attn / FFN</text>
+
+      <!-- Bottom Rail: token_ids -> Hash -> Host RAM Prefetch -> Gate -->
+      <rect class="tz-node" x="28" y="138" width="112" height="44" rx="8"/>
+      <text class="tz-label" x="84" y="164" text-anchor="middle" font-size="10.5" font-weight="600">输入 token_ids</text>
+
+      <path class="tz-edge" d="M 140 160 L 172 160" marker-end="url(#d2f1-zh-arr)"/>
+      <rect class="tz-inner" x="172" y="138" width="142" height="44" rx="8"/>
+      <text class="tz-label" x="243" y="157" text-anchor="middle" font-size="10" font-weight="600">N-gram 多头哈希</text>
+      <text class="tz-mono" x="243" y="173" text-anchor="middle" font-size="9">gₜ,ₙ mod M</text>
+
+      <path class="tz-edge-muted" d="M 314 160 L 346 160" marker-end="url(#d2f1-zh-arr-muted)"/>
+      <rect class="tz-warn" x="346" y="134" width="146" height="52" rx="8"/>
+      <text class="tz-warn-text" x="419" y="156" text-anchor="middle" font-size="10.5">Host RAM 查表</text>
+      <text class="tz-sub" x="419" y="174" text-anchor="middle" font-size="9">Decode: T_PCIe ≤ T_comp</text>
+
+      <!-- Both e_t and backbone h^(l) enter Gate! -->
+      <path class="tz-edge" d="M 492 160 L 526 160" marker-end="url(#d2f1-zh-arr)"/>
+      <path class="tz-edge" d="M 526 77 L 526 132" marker-end="url(#d2f1-zh-arr)"/>
+
+      <rect class="tz-op" x="526" y="132" width="184" height="56" rx="9"/>
+      <text class="tz-op-text" x="618" y="156" text-anchor="middle" font-size="10.5">RMSNorm 门控 αₜ(h⁽ˡ⁾, eₜ)</text>
+      <text class="tz-sub" x="618" y="175" text-anchor="middle" font-size="9">+ Causal ShortConv1D</text>
+
+      <path class="tz-edge-op" d="M 566 132 L 566 91" marker-end="url(#d2f1-zh-arr-op)"/>
+
+      <rect class="tz-inner" x="28" y="204" width="742" height="34" rx="8"/>
+      <text class="tz-sub" x="399" y="225" text-anchor="middle" font-size="9.5">训练开销：正反向仅激活 O(T·K_hash) 稀疏行梯度，但分片 AdamW 状态仍占 O(M·d_e)</text>
+    </svg>
+      <figcaption>Engram 双轨数据流：上轨直传前层主干态 $h^{(l)}$，下轨根据 <code>token_ids</code> 静态定址触发 Host RAM 预取后与 $h^{(l)}$ 共同生成门控写回。</figcaption>
+    </figure>
+
+    <hr>
+
+    <h3 id="zh-sec-2"><span class="ch-idx">02</span>PCIe 异步预取上界与训练优化器驻留账本</h3>
+    <p>因 N-gram 哈希在读取 <code>token_ids</code> 瞬间即静态确定，表权重可卸载到 Host CPU 内存并在前置层计算时异步预取，不阻塞前向的条件是：</p>
+    $$T_{\text{PCIe}} = \frac{2 \cdot T_{\text{uniq}} \cdot K_{\text{hash}} \cdot d_e}{\mathrm{BW}_{\text{PCIe}}} \;\le\; T_{\text{compute}}(\text{preceding layers})$$
+    <p>Decode（$T_{\text{uniq}} \le 64$）可在 Gen5 PCIe 下压低损耗至 <strong>3% 以内</strong>；而高并发 Prefill（$T_{\text{uniq}} \ge 8{,}192$）极易撞穿主机带宽。且即便前反向只更新稀疏行，<strong>训练态分片 AdamW 状态仍须按全表容量 $\mathcal{O}(M d_e)$ 驻留</strong>；开源复现亦提示字面哈希面对同义改写失配且在 30B–40B 以上深主干增益收敛。</p>
+
+    <hr>
+
+    <h3 id="zh-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>DeepSeek-AI (2026). <em>Engram: N-Gram Augmented Language Models with Layer-Wide Embedding Allocation</em>. <a href="https://github.com/deepseek-ai/Engram" target="_blank" rel="noopener">github.com/deepseek-ai/Engram</a></li>
+      <li>Ranran Sadhukhan et al. (2026). <em>STEM: Scaling Transformers with Embedding Modules</em>. <a href="https://arxiv.org/abs/2601.10639" target="_blank" rel="noopener">arXiv:2601.10639</a></li>
+      <li>Da Yu et al. (2025). <em>Scaling Embedding Layers in Language Models</em> (SCONE). <a href="https://arxiv.org/abs/2502.01637" target="_blank" rel="noopener">arXiv:2502.01637</a></li>
+    </ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en" hidden>
+<p>When looping or shrinking backbones cuts dense FFN capacity, encyclopedic factual recall drops first. <strong>PLE</strong>, <strong>SCONE</strong>, <strong>STEM</strong>, and <strong>DeepSeek Engram</strong> offload static lookup out of dense matrix multiplications into $O(1)$ tables prefetched asynchronously over PCIe.</p>
+
+    <hr>
+
+    <h3 id="en-sec-1"><span class="ch-idx">01</span>PLE Tables &amp; Engram N-Gram Hash Gating</h3>
+    <p>PLE indexes a decoupled embedding table per step by <code>token_id</code> ($e_t = E^{(t)}[\text{token\_id}]$). Engram generalizes indexing to multi-head N-gram hashing (normalizing case/whitespace first), filtering hash collisions against active state $h_t^{(l)}$ via RMSNorm correlation gating $\alpha_t$ and a causal short convolution:</p>
+    $$\begin{aligned}
+e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
+\alpha_t &= \sigma\!\left(\frac{\mathrm{RMSNorm}(h_t^{(l)})^\top \mathrm{RMSNorm}(W_K e_t)}{\sqrt{d}}\right)
+\end{aligned}$$
+    $$\Delta h_t^{\text{mem}} = \mathrm{CausalShortConv1D}\!\big(\alpha_t \odot W_V e_t\big) + \alpha_t \odot W_V e_t$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="Engram Dual-Rail Lookup: Backbone State h⁽ˡ⁾ Combines with PCIe-Prefetched Memory eₜ">
+      <defs>
+      <marker id="d2f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="d2f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="d2f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="d2f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="d2f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Engram Dual-Rail Lookup: Backbone State h⁽ˡ⁾ Combines with PCIe-Prefetched Memory eₜ</text>
+
+      <!-- Top Rail: Backbone Hidden State h^(l) direct to + (NOT generated by N-gram!) -->
+      <rect class="tz-node" x="28" y="56" width="112" height="42" rx="8"/>
+      <text class="tz-math-bold" x="84" y="81" text-anchor="middle" font-size="13">h⁽ˡ⁾ (Backbone)</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 140 77 L 552 77" marker-end="url(#d2f1-en-arr)"/>
+      <circle class="tz-circle" cx="566" cy="77" r="14"/>
+      <text class="tz-label" x="566" y="82" text-anchor="middle" font-size="15" font-weight="600">+</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 580 77 L 642 77" marker-end="url(#d2f1-en-arr)"/>
+      <rect class="tz-node" x="642" y="54" width="128" height="46" rx="8"/>
+      <text class="tz-mono" x="706" y="75" text-anchor="middle" font-size="10.5" font-weight="600">h⁽ˡ⁺¹⁾</text>
+      <text class="tz-sub" x="706" y="91" text-anchor="middle" font-size="9">→ Attn / FFN</text>
+
+      <!-- Bottom Rail: token_ids -> Hash -> Host RAM Prefetch -> Gate -->
+      <rect class="tz-node" x="28" y="138" width="112" height="44" rx="8"/>
+      <text class="tz-label" x="84" y="164" text-anchor="middle" font-size="10.5" font-weight="600">Input token_ids</text>
+
+      <path class="tz-edge" d="M 140 160 L 172 160" marker-end="url(#d2f1-en-arr)"/>
+      <rect class="tz-inner" x="172" y="138" width="142" height="44" rx="8"/>
+      <text class="tz-label" x="243" y="157" text-anchor="middle" font-size="10" font-weight="600">Multi-Head N-gram Hash</text>
+      <text class="tz-mono" x="243" y="173" text-anchor="middle" font-size="9">gₜ,ₙ mod M</text>
+
+      <path class="tz-edge-muted" d="M 314 160 L 346 160" marker-end="url(#d2f1-en-arr-muted)"/>
+      <rect class="tz-warn" x="346" y="134" width="146" height="52" rx="8"/>
+      <text class="tz-warn-text" x="419" y="156" text-anchor="middle" font-size="10.5">Host RAM Lookup</text>
+      <text class="tz-sub" x="419" y="174" text-anchor="middle" font-size="9">Decode: T_PCIe ≤ T_comp</text>
+
+      <!-- Both e_t and backbone h^(l) enter Gate! -->
+      <path class="tz-edge" d="M 492 160 L 526 160" marker-end="url(#d2f1-en-arr)"/>
+      <path class="tz-edge" d="M 526 77 L 526 132" marker-end="url(#d2f1-en-arr)"/>
+
+      <rect class="tz-op" x="526" y="132" width="184" height="56" rx="9"/>
+      <text class="tz-op-text" x="618" y="156" text-anchor="middle" font-size="10.5">RMSNorm Gate αₜ(h⁽ˡ⁾, eₜ)</text>
+      <text class="tz-sub" x="618" y="175" text-anchor="middle" font-size="9">+ Causal ShortConv1D</text>
+
+      <path class="tz-edge-op" d="M 566 132 L 566 91" marker-end="url(#d2f1-en-arr-op)"/>
+
+      <rect class="tz-inner" x="28" y="204" width="742" height="34" rx="8"/>
+      <text class="tz-sub" x="399" y="225" text-anchor="middle" font-size="9.5">Training constraint: sparse O(T·K_hash) grads, yet AdamW states stay resident at O(M·d_e)</text>
+    </svg>
+      <figcaption>Dual-rail Engram flow: backbone $h^{(l)}$ meets PCIe-prefetched N-gram vector $e_t$ inside an RMSNorm correlation gate and causal short convolution.</figcaption>
+    </figure>
+
+    <hr>
+
+    <h3 id="en-sec-2"><span class="ch-idx">02</span>PCIe Prefetch Budget &amp; Optimizer Memory</h3>
+    <p>Because hash keys depend solely on <code>token_ids</code>—unlike hidden-state MoE routing—tables offload to Host RAM and overlap prior layers whenever:</p>
+    $$T_{\text{PCIe}} = \frac{2 \cdot T_{\text{uniq}} \cdot K_{\text{hash}} \cdot d_e}{\mathrm{BW}_{\text{PCIe}}} \;\le\; T_{\text{compute}}(\text{preceding layers})$$
+    <p>Decode ($T_{\text{uniq}} \le 64$) hides lookup traffic within <strong>&lt;3%</strong> latency on PCIe Gen5, whereas heavy Prefills ($T_{\text{uniq}} \ge 8{,}192$) saturate host bandwidth. Even though backward passes touch sparse rows, distributed AdamW states stay pinned at $\mathcal{O}(M d_e)$ across all rows—and literal N-gram hashing misses paraphrases while saturating past 30B–40B backbones.</p>
+
+    <hr>
+
+    <h3 id="en-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>DeepSeek-AI (2026). <em>Engram: N-Gram Augmented Language Models with Layer-Wide Embedding Allocation</em>. <a href="https://github.com/deepseek-ai/Engram" target="_blank" rel="noopener">github.com/deepseek-ai/Engram</a></li>
+      <li>Ranran Sadhukhan, Sheng Cao, Harry Dong et al. (2026). <em>STEM: Scaling Transformers with Embedding Modules</em>. <a href="https://arxiv.org/abs/2601.10639" target="_blank" rel="noopener">arXiv:2601.10639</a></li>
+      <li>Da Yu et al. (2025). <em>Scaling Embedding Layers in Language Models</em> (SCONE). <a href="https://arxiv.org/abs/2502.01637" target="_blank" rel="noopener">arXiv:2502.01637</a></li>
+    </ol>
+  </article>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '外挂查表记忆：从 PLE 到 Engram 的哈希门控与 PCIe 异步预取账本', en: 'External Lookup Memory: PLE, Engram Hash Gating, and the PCIe Prefetch Budget' };
+    var pills = { zh: '省 KV 架构与外挂记忆 · 第 02 篇', en: 'KV-Efficient & Conditional Memory · Part 02' };
+    var crumbs = { zh: '省 KV 架构与外挂记忆', en: 'KV-Efficient & Conditional Memory' };
+    function show(lang) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var c = document.getElementById('crumb-track');
+      if (t) t.textContent = titles[lang];
+      if (p) p.textContent = pills[lang];
+      if (c) c.textContent = crumbs[lang];
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        show(lang);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+        }
+      });
+    });
+    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

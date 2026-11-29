@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>Transformer 为什么能循环？残差总线与 TC⁰/NC¹ 的分水岭 / Why Transformers Can Loop: Residual Buses and the TC⁰/NC¹ Boundary · Feiyang Liu</title>
+  <meta name="description" content="Residual stream subspace addressing, physical vs. effective depth across looped LLMs, Attention + FFN as a Hillis–Steele prefix permutation scan, and the TC⁰/NC¹/TC¹ separation.">
+  <meta property="og:title" content="Transformer 为什么能循环？残差总线与 TC⁰/NC¹ 的分水岭 / Why Transformers Can Loop: Residual Buses and the TC⁰/NC¹ Boundary">
+  <meta property="og:description" content="Residual stream subspace addressing, physical vs. effective depth across looped LLMs, Attention + FFN as a Hillis–Steele prefix permutation scan, and the TC⁰/NC¹/TC¹ separation.">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/why-transformers-can-loop/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129b">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a id="crumb-track" href="../../?cat=loop-models">循环与潜空间推理</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill" id="series-pill">循环与潜空间推理 · 第 01 篇</span>
+    <h1 id="post-title">Transformer 为什么能循环？残差总线与 TC⁰/NC¹ 的分水岭</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+    <div class="lang-switch" role="group" aria-label="Article language">
+      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-lang="en" aria-pressed="false">English</button>
+    </div>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#zh-sec-1">一、残差通信总线与稳定性</a></li>
+      <li><a href="#zh-sec-2">二、物理与有效深度对照</a></li>
+      <li><a href="#zh-sec-3">三、TC⁰、NC¹ 与 S₅ 分水岭</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+    <ol>
+      <li><a href="#en-sec-1">1. Residual Communication Bus</a></li>
+      <li><a href="#en-sec-2">2. Physical vs. Effective Depth</a></li>
+      <li><a href="#en-sec-3">3. TC⁰, NC¹ & S₅ Boundary</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-sec-1">一、残差通信总线与稳定性</a></li>
+      <li><a href="#zh-sec-2">二、物理与有效深度对照</a></li>
+      <li><a href="#zh-sec-3">三、TC⁰、NC¹ 与 S₅ 分水岭</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en" hidden>
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-sec-1">1. Residual Communication Bus</a></li>
+      <li><a href="#en-sec-2">2. Physical vs. Effective Depth</a></li>
+      <li><a href="#en-sec-3">3. TC⁰, NC¹ & S₅ Boundary</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+<p>在 <a href="../modern-decoder-block/">A1</a> 拆解的标准 Decoder 里，第 $l$ 层的输出离开以后，就再也不会回到同一组权重上。若把普通无跳跃网络的权重拿来反复循环，深层激活很快会旋转到浅层权重完全认不出的基底上；那么 Transformer 凭什么能原地反复运行同一套 Block，内部循环又到底能不能突破固定深度的理论能力上限？</p>
+
+    <hr>
+
+    <h3 id="zh-sec-1"><span class="ch-idx">01</span>残差通信总线：同一套权重为什么能迭代</h3>
+    <p>Pre-Norm 循环让每一轮子层更新都直接累加在贯穿全网的共享 <strong>Residual Stream（残差流）</strong> 上，所有层均从同一线性坐标空间读数并写回增量：</p>
+    $$\begin{aligned}
+H^{(t - \frac{1}{2})} &= H^{(t-1)} + \mathrm{Attn}_{\theta}\!\big(\mathrm{Norm}(H^{(t-1)})\big), \\
+H^{(t)} &= H^{(t - \frac{1}{2})} + \mathrm{FFN}_{\theta}\!\big(\mathrm{Norm}(H^{(t - \frac{1}{2})})\big)
+\end{aligned}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 306" role="img" aria-label="残差流通信总线：共享核心 R_θ 与示例轮 (t=1) 正交子空间增量轨迹">
+      <defs>
+      <marker id="b1f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b1f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b1f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b1f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b1f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="282" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">残差流通信总线：共享核心 R_θ 与示例轮 (t=1) 正交子空间增量轨迹</text>
+
+      <!-- Loop feedback bus routed cleanly in y=62 above inner frame y=82 -->
+      <path class="tz-edge-op" d="M 604 114 L 604 62 L 154 62 L 154 114" marker-end="url(#b1f1-zh-arr-op)"/>
+      <rect class="tz-label-bg" x="258" y="52" width="246" height="18" rx="4"/>
+      <text class="tz-op-text" x="381" y="65" text-anchor="middle" font-size="10">重复同一组权重 θ（条件 t &lt; K 时继续循环）</text>
+
+      <!-- Shared block enclosing frame -->
+      <rect class="tz-inner" x="116" y="82" width="526" height="172" rx="12"/>
+
+      <!-- Main Residual Bus along y=134 -->
+      <rect class="tz-node" x="22" y="114" width="70" height="40" rx="8"/>
+      <text class="tz-math" x="57" y="139" text-anchor="middle" font-size="13">H⁽⁰⁾</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 92 134 L 126 134" marker-end="url(#b1f1-zh-arr)"/>
+
+      <rect class="tz-node" x="126" y="114" width="66" height="40" rx="8"/>
+      <text class="tz-math" x="159" y="139" text-anchor="middle" font-size="13">H⁽ᵗ⁻¹⁾</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 192 134 L 288 134" marker-end="url(#b1f1-zh-arr)"/>
+
+      <circle class="tz-circle" cx="302" cy="134" r="14"/>
+      <text class="tz-label" x="302" y="139" text-anchor="middle" font-size="16" font-weight="600">+</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 316 134 L 352 134" marker-end="url(#b1f1-zh-arr)"/>
+
+      <rect class="tz-node" x="352" y="114" width="72" height="40" rx="8"/>
+      <text class="tz-math" x="388" y="139" text-anchor="middle" font-size="12.5">H⁽ᵗ⁻¹/²⁾</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 424 134 L 516 134" marker-end="url(#b1f1-zh-arr)"/>
+
+      <circle class="tz-circle" cx="530" cy="134" r="14"/>
+      <text class="tz-label" x="530" y="139" text-anchor="middle" font-size="16" font-weight="600">+</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 544 134 L 584 134" marker-end="url(#b1f1-zh-arr)"/>
+
+      <polygon class="tz-diamond" points="604,114 628,134 604,154 580,134"/>
+      <text class="tz-math-bold" x="604" y="138" text-anchor="middle" font-size="10.5">t&lt;K</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 628 134 L 664 134" marker-end="url(#b1f1-zh-arr)"/>
+      <rect class="tz-node" x="664" y="112" width="112" height="44" rx="8"/>
+      <text class="tz-mono" x="720" y="130" text-anchor="middle" font-size="10">Norm · W_U</text>
+      <text class="tz-sub" x="720" y="146" text-anchor="middle" font-size="9.5">→ 词表 Logits</text>
+
+      <!-- Sublayer 1: Norm -> Attn_theta (generous horizontal routing) -->
+      <path class="tz-edge" d="M 159 154 L 159 206 L 184 206" marker-end="url(#b1f1-zh-arr)"/>
+      <rect class="tz-node" x="184" y="188" width="54" height="36" rx="7"/>
+      <text class="tz-mono" x="211" y="210" text-anchor="middle" font-size="10">Norm</text>
+      <path class="tz-edge" d="M 238 206 L 260 206" marker-end="url(#b1f1-zh-arr)"/>
+      <rect class="tz-op" x="260" y="184" width="84" height="44" rx="8"/>
+      <text class="tz-op-text" x="302" y="205" text-anchor="middle" font-size="11.5">Attn_θ</text>
+      <text class="tz-sub" x="268" y="242" text-anchor="middle" font-size="8.5">读 col(Wᵥ) → 写 row(Wₒ) +[0,0,2,0]</text>
+      <path class="tz-edge-op" d="M 302 184 L 302 148" marker-end="url(#b1f1-zh-arr-op)"/>
+
+      <!-- Sublayer 2: Norm -> FFN_theta -->
+      <path class="tz-edge" d="M 388 154 L 388 206 L 414 206" marker-end="url(#b1f1-zh-arr)"/>
+      <rect class="tz-node" x="414" y="188" width="54" height="36" rx="7"/>
+      <text class="tz-mono" x="441" y="210" text-anchor="middle" font-size="10">Norm</text>
+      <path class="tz-edge" d="M 468 206 L 488 206" marker-end="url(#b1f1-zh-arr)"/>
+      <rect class="tz-op" x="488" y="184" width="84" height="44" rx="8"/>
+      <text class="tz-op-text" x="530" y="205" text-anchor="middle" font-size="11.5">FFN_θ</text>
+      <text class="tz-sub" x="530" y="242" text-anchor="middle" font-size="8.5">非线性写入 +[0,0,0,3]</text>
+      <path class="tz-edge-op" d="M 530 184 L 530 148" marker-end="url(#b1f1-zh-arr-op)"/>
+
+      <!-- Worked t=1 coordinate strip separated cleanly at bottom -->
+      <rect class="tz-inner" x="22" y="260" width="754" height="26" rx="6"/>
+      <text class="tz-label" x="38" y="277" font-size="10" font-weight="600">示例 t=1 轨迹：</text>
+      <text class="tz-mono" x="155" y="277" font-size="9.5">h⁽⁰⁾ = [0, 1, 0, 0]</text>
+      <text class="tz-mono" x="348" y="277" font-size="9.5">→ h⁽¹/²⁾ = [0, 1, 2, 0]</text>
+      <text class="tz-mono" x="556" y="277" font-size="9.5">→ h⁽¹⁾ = [0, 1, 2, 3]</text>
+    </svg>
+      <figcaption>残差流通信总线在泛型轮次 $t$ 上反复运行同一共享算子（下方单独标出 $t=1$ 的 4 维正交坐标增量演化轨迹）。</figcaption>
+    </figure>
+
+    <p>以单个注意力头 $h$（$d_h \ll d$）为例，其增量 $\Delta H_{\text{attn}, h} = A_h H W_V^h W_O^h$ 仅从<strong>列空间 $\mathrm{col}(W_V^h) \subset \mathbb{R}^d$ 读取信息</strong>，并将输出写回<strong>行空间 $\mathrm{row}(W_O^h) \subset \mathbb{R}^d$</strong>（Elhage et al., 2021）。由于 $d_h \ll d$，不同迭代轮次可以在近似正交的低秩通道里读写而不覆盖既有特征，从而与 Logit Lens 所观测到的“中间层可直投词表”现象相吻合。</p>
+    <p>反向传播同时呈现连乘积结构 $\frac{\partial H^{(K)}}{\partial H^{(0)}} = \prod_{t=1}^{K}(I + J_t)$。恒等项 $I$ 避开了无残差网络初始化时的奇异值连乘衰减，但<strong>并非无条件稳定保证</strong>：若雅可比矩阵存在落在以 $-1$ 为圆心的单位圆外的特征值（$|1 + \lambda_{\max}(J)| &gt; 1$），梯度仍按 $|1+\lambda_{\max}|^K$ 指数发散；而 Pre-Norm 的主干范数膨胀则会在反方向将分支梯度逐渐冻结（见 <a href="../training-stable-loop-models/">B3</a>）。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-2"><span class="ch-idx">02</span>物理层数 vs. 有效计算深度，以及必须保留 Attention 的原因</h3>
+    <p>评估 Loop 模型必须严格分开两个深度口径：$L_{\text{phys}} = L_{\text{pre}} + L_{\text{core}} + L_{\text{coda}}$ 决定静态参数显存，$L_{\text{eff}} = L_{\text{pre}} + K \cdot L_{\text{core}} + L_{\text{coda}}$ 决定推理串行计算深度：</p>
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>模型形态</th><th>物理层数 $L_{\text{phys}}$</th><th>有效深度 $L_{\text{eff}}$</th><th>架构取舍特征</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>标准 LLaMA-3 8B</strong></td><td>32 层</td><td>32 层</td><td>非共享基准对照</td></tr>
+          <tr><td><strong>经典 UT</strong> (2018)</td><td>1 层</td><td>8 层 ($1\times 8$)</td><td>全网单块共享，压缩极致但表达拥挤</td></tr>
+          <tr><td><strong>Huginn-0125</strong> (3.5B)</td><td>8 层 ($2+4+2$)</td><td>132 层 ($r=32$)</td><td>无垂直步号自治核心，测试期动态外推</td></tr>
+          <tr><td><strong>Inkling 2 Mini</strong> (26.4B/3.4B)</td><td>24 层 ($6+12+6$)</td><td>48 层 ($K=3$)</td><td>较 32 层基准省 $8/32 = 25\%$ 物理层（较 48 层省 $50\%$）</td></tr>
+          <tr><td><strong>NVIDIA Dory 1.0-4B</strong></td><td>36 层 ($8+20+8$)</td><td>36 / 56 / 96 层 ($K=1/2/4$)</td><td>厚核心循环，单步延迟以 20 层粒度跳增</td></tr>
+          <tr><td><strong>GLM-5.4</strong> (~750B)</td><td>78 层 ($26+28+24$)</td><td>106 层（中段 28 层循环 $2$ 轮）</td><td>超大规模权重共享局部深度扩展</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>此外，从 UT 到 Huginn 与 Ouro，共享循环体内部都<strong>必须同时保留 Attention 与 FFN / 局部过渡层</strong>：FFN 是严格的逐位置映射，位置间通信直径为零；只有每次循环重跑 Attention，第 $t$ 轮才能把第 $t-1$ 轮在其他词位算出中间状态重新路由到当前位置。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-3"><span class="ch-idx">03</span>深度与电路复杂性：$\mathrm{TC}^0$、$\mathrm{NC}^1$ 与 $S_5$ 分水岭</h3>
+    <p>在 $\mathcal{O}(\log n)$-bit 算术精度与 $\mathrm{DLOGTIME}$-uniformity 标准前提下（Merrill &amp; Sabharwal, 2023），固定深度 Transformer 始终停留在均匀 $\mathrm{TC}^0$ 之内：$\mathrm{NC}^0 \subsetneq \mathrm{AC}^0 \subsetneq \mathrm{TC}^0 \subseteq \mathrm{NC}^1 \subseteq \mathrm{L} \subseteq \mathrm{NL} \subseteq \mathrm{TC}^1$。单一括号匹配 <code>Dyck-1</code> 可借均匀因果均值加减计数在常数层完成，仍在 $\mathrm{TC}^0$ 内。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 284" role="img" aria-label="Uniform TC⁰ 常数并行层 vs. O(log n) 步 Hillis–Steele 因果前缀扫描">
+      <defs>
+      <marker id="b1f2-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b1f2-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b1f2-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b1f2-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b1f2-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="260" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Uniform TC⁰ 常数并行层 vs. O(log n) 步 Hillis–Steele 因果前缀扫描</text>
+
+      <!-- Left Panel: TC0 -->
+      <rect class="tz-inner" x="22" y="48" width="268" height="212" rx="12"/>
+      <text class="tz-label" x="156" y="70" text-anchor="middle" font-size="10.5" font-weight="600">① 常数深度 TC⁰（无界扇入阈值门）</text>
+
+      <rect class="tz-op" x="34" y="88" width="244" height="58" rx="8"/>
+      <text class="tz-op-text" x="156" y="111" text-anchor="middle" font-size="10.5">Σ xᵢ ≥ θ  (O(1) Depth)</text>
+      <text class="tz-sub" x="156" y="131" text-anchor="middle" font-size="9.5">1 层阈值计数：Dyck-1 括号平衡直接判定</text>
+
+      <rect class="tz-warn" x="34" y="168" width="244" height="62" rx="8"/>
+      <text class="tz-warn-text" x="156" y="191" text-anchor="middle" font-size="10.5">Non-Solvable Limit (S₅ ⊂ NC¹)</text>
+      <text class="tz-sub" x="156" y="211" text-anchor="middle" font-size="9.5">非交换复合瓶颈：无法跨 S₅ 连乘链深度</text>
+
+      <!-- Right Panel: Hillis-Steele Causal Prefix Scan -->
+      <rect class="tz-inner" x="304" y="48" width="474" height="212" rx="12"/>
+      <text class="tz-label" x="541" y="59" text-anchor="middle" font-size="10.5" font-weight="600">② 对数深度（Step k 看偏移 2^(k−1) 因果前缀）</text>
+
+      <text class="tz-sub" x="358" y="120" text-anchor="middle" font-size="9.5">步 k=1（跨距 1）</text>
+      <text class="tz-sub" x="358" y="190" text-anchor="middle" font-size="9.5">步 k=2（跨距 2）</text>
+      <rect class="tz-node" x="414" y="66" width="72" height="30" rx="6"/><text class="tz-mono" x="450" y="85" text-anchor="middle" font-size="10.5">f₁</text><path class="tz-edge-muted" d="M 450 96 L 450 136" marker-end="url(#b1f2-zh-arr-muted)"/><rect class="tz-node" x="412" y="136" width="76" height="30" rx="6"/><text class="tz-mono" x="450" y="155" text-anchor="middle" font-size="10">f₁</text><path class="tz-edge-muted" d="M 450 166 L 450 206" marker-end="url(#b1f2-zh-arr-muted)"/><rect class="tz-node" x="412" y="206" width="76" height="30" rx="6"/><text class="tz-mono" x="450" y="225" text-anchor="middle" font-size="10">f₁</text><rect class="tz-node" x="504" y="66" width="72" height="30" rx="6"/><text class="tz-mono" x="540" y="85" text-anchor="middle" font-size="10.5">f₂</text><path class="tz-edge-muted" d="M 540 96 L 540 136" marker-end="url(#b1f2-zh-arr-muted)"/><path class="tz-edge" d="M 464 96 L 526 136" marker-end="url(#b1f2-zh-arr)"/><rect class="tz-op" x="502" y="136" width="76" height="30" rx="6"/><text class="tz-op-text" x="540" y="155" text-anchor="middle" font-size="10">A=f₂∘f₁</text><path class="tz-edge-muted" d="M 540 166 L 540 206" marker-end="url(#b1f2-zh-arr-muted)"/><rect class="tz-node" x="502" y="206" width="76" height="30" rx="6"/><text class="tz-mono" x="540" y="225" text-anchor="middle" font-size="10">A</text><rect class="tz-node" x="594" y="66" width="72" height="30" rx="6"/><text class="tz-mono" x="630" y="85" text-anchor="middle" font-size="10.5">f₃</text><path class="tz-edge-muted" d="M 630 96 L 630 136" marker-end="url(#b1f2-zh-arr-muted)"/><path class="tz-edge" d="M 554 96 L 616 136" marker-end="url(#b1f2-zh-arr)"/><rect class="tz-node" x="592" y="136" width="76" height="30" rx="6"/><text class="tz-mono" x="630" y="155" text-anchor="middle" font-size="10">f₃∘f₂</text><path class="tz-edge-muted" d="M 630 166 L 630 206" marker-end="url(#b1f2-zh-arr-muted)"/><path class="tz-edge-op" d="M 468 166 L 612 206" marker-end="url(#b1f2-zh-arr-op)"/><rect class="tz-node" x="592" y="206" width="76" height="30" rx="6"/><text class="tz-mono" x="630" y="225" text-anchor="middle" font-size="10">f₃∘A</text><rect class="tz-node" x="684" y="66" width="72" height="30" rx="6"/><text class="tz-mono" x="720" y="85" text-anchor="middle" font-size="10.5">f₄</text><path class="tz-edge-muted" d="M 720 96 L 720 136" marker-end="url(#b1f2-zh-arr-muted)"/><path class="tz-edge" d="M 644 96 L 706 136" marker-end="url(#b1f2-zh-arr)"/><rect class="tz-op" x="682" y="136" width="76" height="30" rx="6"/><text class="tz-op-text" x="720" y="155" text-anchor="middle" font-size="10">B=f₄∘f₃</text><path class="tz-edge-muted" d="M 720 166 L 720 206" marker-end="url(#b1f2-zh-arr-muted)"/><path class="tz-edge-op" d="M 558 166 L 702 206" marker-end="url(#b1f2-zh-arr-op)"/><rect class="tz-op" x="682" y="206" width="76" height="30" rx="6"/><text class="tz-op-text" x="720" y="225" text-anchor="middle" font-size="10">B∘A</text>
+      <text class="tz-sub" x="541" y="252" text-anchor="middle" font-size="9.5">各列并行产齐前缀表 f₁、A、f₃∘f₂∘f₁、B∘A</text>
+    </svg>
+      <figcaption>左：常数深度 $\mathrm{TC}^0$ 仅能执行全局阈值计数，在 $S_5$ 非交换连乘前停滞；右：$\mathcal{O}(\log n)$ 步 Loop 实现 Hillis–Steele 因果前缀扫描（步 $k$ 检索左偏 $2^{k-1}$ 处置换表并复合）。</figcaption>
+    </figure>
+
+    <p>对 4 元素置换序列 $f_1:(1\,2),\; f_2:(2\,3),\; f_3:(3\,4),\; f_4:(2\,4)$，线性投影 Attention（$A_h H W_V^h W_O^h$）无法直接做非线性查表：它先从偏移 $2^{k-1}$ 搬回历史映射表进暂存子空间，再由逐位置 FFN 执行非线性查表复合 $f_2\circ f_1$ 并推进步号计数器，在因果序列上实现 <strong>Hillis–Steele 前缀扫描</strong>（步 1 跨距 $1$ 得 $A = f_2\circ f_1=[3,1,2,4],\; B=f_4\circ f_3=[1,4,2,3]$，步 2 跨距 $2$ 复合成 $B\circ A = [2,1,4,3]$）。</p>
+    <p>当规模从可解群 $S_4$ 扩大至含非阿贝尔单子群 $A_5$ 的 $S_5$ 时，<strong>Barrington 定理（1989）</strong> 确立其对 $\mathrm{NC}^1$ 完备；而 $\mathcal{O}(\log n)$ 轮 Loop 构成了对数深度的无界扇入阈值电路 <strong>$\mathrm{TC}^1$</strong>，足以借助 $\lceil\log_2 n\rceil$ 轮布尔矩阵自乘覆盖有向图可达性 $\mathrm{NL}$（Merrill &amp; Sabharwal, 2025）。</p>
+
+    <div class="tb-callout is-warn">
+      <div class="tb-callout-label">BOUNDARY CONDITIONS · 复杂性下界的三条边界</div>
+      <p>第一，$\mathrm{TC}^0 \subsetneq \mathrm{NC}^1$ 至今在理论计算机科学中仍是未获严格证明的开放猜想；第二，Universal Transformer 的图灵完备结论假设无限步与无限精度，不适用于 BF16 有限算力机器；第三，渐近下界刻画 $n \to \infty$ 的一致性，短固定长度样本仍可能由宽浅模型记忆。</p>
+    </div>
+
+    <p>确立了循环深度的理论动机后，下一个工程难题随之而来：不同难度的输入该在何时停机？见 <a href="../adaptive-halting-act-to-pondernet/">B2</a>。</p>
+
+    <hr>
+
+    <h3 id="zh-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Nelson Elhage et al. (2021). <em>A Mathematical Framework for Transformer Circuits</em>. <a href="https://transformer-circuits.pub/2021/framework/index.html" target="_blank" rel="noopener">Transformer Circuits Thread</a></li>
+      <li>nostalgebraist (2020). <em>interpreting GPT: the logit lens</em>. <a href="https://www.lesswrong.com/posts/AcKRB8wDpdaN6v6ru/interpreting-gpt-the-logit-lens" target="_blank" rel="noopener">LessWrong</a></li>
+      <li>David A. Mix Barrington (1989). <em>Bounded-Width Polynomial-Size Branching Programs Recognize Exactly Those Languages in $\mathrm{NC}^1$</em>. Journal of Computer and System Sciences, 38(1): 150–164.</li>
+      <li>Mostafa Dehghani et al. (2018). <em>Universal Transformers</em>. <a href="https://arxiv.org/abs/1807.03819" target="_blank" rel="noopener">arXiv:1807.03819</a></li>
+      <li>William Merrill &amp; Ashish Sabharwal (2023). <em>The Parallelism Tradeoff: Limitations of Log-Precision Transformers</em>. TACL 11, <a href="https://arxiv.org/abs/2207.00729" target="_blank" rel="noopener">arXiv:2207.00729</a></li>
+      <li>William Merrill &amp; Ashish Sabharwal (2024). <em>The Expressive Power of Transformers with Chain of Thought</em>. ICLR 2024, <a href="https://arxiv.org/abs/2310.07923" target="_blank" rel="noopener">arXiv:2310.07923</a></li>
+      <li>Nikunj Saunshi et al. (2025). <em>Reasoning with Latent Thoughts: On the Power of Looped Transformers</em>. <a href="https://arxiv.org/abs/2502.17416" target="_blank" rel="noopener">arXiv:2502.17416</a></li>
+      <li>William Merrill &amp; Ashish Sabharwal (2025). <em>A Little Depth Goes a Long Way: The Expressive Power of Log-Depth Transformers</em>. <a href="https://arxiv.org/abs/2503.03961" target="_blank" rel="noopener">arXiv:2503.03961</a></li>
+    </ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en" hidden>
+<p>In the standard Decoder of <a href="../modern-decoder-block/?lang=en">Part A1</a>, layer $l$'s output leaves and never returns. Repeating weights in a plain MLP causes basis mismatch and spectral blowup—so why does a Transformer tolerate dozens of weight-tied iterations, and when does looping surpass fixed-depth expressive limits?</p>
+
+    <hr>
+
+    <h3 id="en-sec-1"><span class="ch-idx">01</span>The Residual Bus &amp; Subspace Addressing</h3>
+    <p>Pre-Norm loops add increments onto one persistent linear coordinate bus shared with $W_U$:</p>
+    $$\begin{aligned}
+H^{(t - \frac{1}{2})} &= H^{(t-1)} + \mathrm{Attn}_{\theta}\!\big(\mathrm{Norm}(H^{(t-1)})\big), \\
+H^{(t)} &= H^{(t - \frac{1}{2})} + \mathrm{FFN}_{\theta}\!\big(\mathrm{Norm}(H^{(t - \frac{1}{2})})\big)
+\end{aligned}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 306" role="img" aria-label="Residual Communication Bus: Shared Block R_θ and Orthogonally Addressed Update (t=1)">
+      <defs>
+      <marker id="b1f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b1f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b1f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b1f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b1f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="282" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">Residual Communication Bus: Shared Block R_θ and Orthogonally Addressed Update (t=1)</text>
+
+      <!-- Loop feedback bus routed cleanly in y=62 above inner frame y=82 -->
+      <path class="tz-edge-op" d="M 604 114 L 604 62 L 154 62 L 154 114" marker-end="url(#b1f1-en-arr-op)"/>
+      <rect class="tz-label-bg" x="258" y="52" width="246" height="18" rx="4"/>
+      <text class="tz-op-text" x="381" y="65" text-anchor="middle" font-size="10">Iterate shared weights θ while t &lt; K</text>
+
+      <!-- Shared block enclosing frame -->
+      <rect class="tz-inner" x="116" y="82" width="526" height="172" rx="12"/>
+
+      <!-- Main Residual Bus along y=134 -->
+      <rect class="tz-node" x="22" y="114" width="70" height="40" rx="8"/>
+      <text class="tz-math" x="57" y="139" text-anchor="middle" font-size="13">H⁽⁰⁾</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 92 134 L 126 134" marker-end="url(#b1f1-en-arr)"/>
+
+      <rect class="tz-node" x="126" y="114" width="66" height="40" rx="8"/>
+      <text class="tz-math" x="159" y="139" text-anchor="middle" font-size="13">H⁽ᵗ⁻¹⁾</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 192 134 L 288 134" marker-end="url(#b1f1-en-arr)"/>
+
+      <circle class="tz-circle" cx="302" cy="134" r="14"/>
+      <text class="tz-label" x="302" y="139" text-anchor="middle" font-size="16" font-weight="600">+</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 316 134 L 352 134" marker-end="url(#b1f1-en-arr)"/>
+
+      <rect class="tz-node" x="352" y="114" width="72" height="40" rx="8"/>
+      <text class="tz-math" x="388" y="139" text-anchor="middle" font-size="12.5">H⁽ᵗ⁻¹/²⁾</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 424 134 L 516 134" marker-end="url(#b1f1-en-arr)"/>
+
+      <circle class="tz-circle" cx="530" cy="134" r="14"/>
+      <text class="tz-label" x="530" y="139" text-anchor="middle" font-size="16" font-weight="600">+</text>
+      <path class="tz-edge" stroke-width="2.2" d="M 544 134 L 584 134" marker-end="url(#b1f1-en-arr)"/>
+
+      <polygon class="tz-diamond" points="604,114 628,134 604,154 580,134"/>
+      <text class="tz-math-bold" x="604" y="138" text-anchor="middle" font-size="10.5">t&lt;K</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 628 134 L 664 134" marker-end="url(#b1f1-en-arr)"/>
+      <rect class="tz-node" x="664" y="112" width="112" height="44" rx="8"/>
+      <text class="tz-mono" x="720" y="130" text-anchor="middle" font-size="10">Norm · W_U</text>
+      <text class="tz-sub" x="720" y="146" text-anchor="middle" font-size="9.5">→ Logits</text>
+
+      <!-- Sublayer 1: Norm -> Attn_theta (generous horizontal routing) -->
+      <path class="tz-edge" d="M 159 154 L 159 206 L 184 206" marker-end="url(#b1f1-en-arr)"/>
+      <rect class="tz-node" x="184" y="188" width="54" height="36" rx="7"/>
+      <text class="tz-mono" x="211" y="210" text-anchor="middle" font-size="10">Norm</text>
+      <path class="tz-edge" d="M 238 206 L 260 206" marker-end="url(#b1f1-en-arr)"/>
+      <rect class="tz-op" x="260" y="184" width="84" height="44" rx="8"/>
+      <text class="tz-op-text" x="302" y="205" text-anchor="middle" font-size="11.5">Attn_θ</text>
+      <text class="tz-sub" x="268" y="242" text-anchor="middle" font-size="8.5">Read col(Wᵥ) → write row(Wₒ) +[0,0,2,0]</text>
+      <path class="tz-edge-op" d="M 302 184 L 302 148" marker-end="url(#b1f1-en-arr-op)"/>
+
+      <!-- Sublayer 2: Norm -> FFN_theta -->
+      <path class="tz-edge" d="M 388 154 L 388 206 L 414 206" marker-end="url(#b1f1-en-arr)"/>
+      <rect class="tz-node" x="414" y="188" width="54" height="36" rx="7"/>
+      <text class="tz-mono" x="441" y="210" text-anchor="middle" font-size="10">Norm</text>
+      <path class="tz-edge" d="M 468 206 L 488 206" marker-end="url(#b1f1-en-arr)"/>
+      <rect class="tz-op" x="488" y="184" width="84" height="44" rx="8"/>
+      <text class="tz-op-text" x="530" y="205" text-anchor="middle" font-size="11.5">FFN_θ</text>
+      <text class="tz-sub" x="530" y="242" text-anchor="middle" font-size="8.5">Channel write +[0,0,0,3]</text>
+      <path class="tz-edge-op" d="M 530 184 L 530 148" marker-end="url(#b1f1-en-arr-op)"/>
+
+      <!-- Worked t=1 coordinate strip separated cleanly at bottom -->
+      <rect class="tz-inner" x="22" y="260" width="754" height="26" rx="6"/>
+      <text class="tz-label" x="38" y="277" font-size="10" font-weight="600">Example t=1 trace:</text>
+      <text class="tz-mono" x="155" y="277" font-size="9.5">h⁽⁰⁾ = [0, 1, 0, 0]</text>
+      <text class="tz-mono" x="348" y="277" font-size="9.5">→ h⁽¹/²⁾ = [0, 1, 2, 0]</text>
+      <text class="tz-mono" x="556" y="277" font-size="9.5">→ h⁽¹⁾ = [0, 1, 2, 3]</text>
+    </svg>
+      <figcaption>Shared residual bus across generic step $t$, with a separated $t=1$ orthogonal coordinate trace shown at the bottom.</figcaption>
+    </figure>
+
+    <p>Head $h$ ($d_h \ll d$) writes $\Delta H_{\text{attn}, h} = A_h H W_V^h W_O^h$: it reads from $\mathrm{col}(W_V^h) \subset \mathbb{R}^d$ and writes into $\mathrm{row}(W_O^h) \subset \mathbb{R}^d$ (Elhage et al., 2021). With $d_h \ll d$, iterations communicate across near-orthogonal subspaces without clobbering stored features, matching the step-by-step progression visible under Logit Lens. Backpropagation expands as $\prod (I+J_t)$: eigenvalues with $|1+\lambda_{\max}(J)| &gt; 1$ still diverge exponentially, while Pre-Norm trunk growth freezes deep branch gradients (analyzed in <a href="../training-stable-loop-models/?lang=en">B3</a>).</p>
+
+    <hr>
+
+    <h3 id="en-sec-2"><span class="ch-idx">02</span>Physical vs. Effective Depth</h3>
+    <p>Keep two depths strictly separate: $L_{\text{phys}}$ determines parameter count and disk footprint, while $L_{\text{eff}} = L_{\text{pre}} + K \cdot L_{\text{core}} + L_{\text{coda}}$ sets serial latency:</p>
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>Model Architecture</th><th>Physical Layers $L_{\text{phys}}$</th><th>Effective Depth $L_{\text{eff}}$</th><th>Design Trade-off</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Standard LLaMA-3 8B</strong></td><td>32</td><td>32</td><td>Untied baseline</td></tr>
+          <tr><td><strong>Classic UT</strong> (2018)</td><td>1</td><td>8 ($1\times 8$)</td><td>Maximal tying, heavy interference</td></tr>
+          <tr><td><strong>Huginn-0125</strong> (3.5B)</td><td>8 ($2+4+2$)</td><td>132 ($r=32$)</td><td>Stepless autonomous core; extrapolates</td></tr>
+          <tr><td><strong>Inkling 2 Mini</strong> (26.4B/3.4B)</td><td>24 ($6+12+6$)</td><td>48 ($K=3$)</td><td>Saves 25% physical layers vs. 32L (50% vs. 48L)</td></tr>
+          <tr><td><strong>NVIDIA Dory 1.0-4B</strong></td><td>36 ($8+20+8$)</td><td>36 / 56 / 96 ($K=1/2/4$)</td><td>Thick 20L core step latency</td></tr>
+          <tr><td><strong>GLM-5.4</strong> (~750B)</td><td>78 ($26+28+24$)</td><td>106 (middle 28 looped $\times 2$)</td><td>Frontier selective mid-stack tying</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Both Attention and FFN must sit inside the shared loop: an FFN-only loop has zero inter-token communication diameter and cannot aggregate multi-hop evidence across tokens.</p>
+
+    <hr>
+
+    <h3 id="en-sec-3"><span class="ch-idx">03</span>Circuit Boundaries: $\mathrm{TC}^0$, $\mathrm{NC}^1$, and $\mathrm{TC}^1$</h3>
+    <p>Under $\mathcal{O}(\log n)$-bit precision and $\mathrm{DLOGTIME}$-uniformity (Merrill &amp; Sabharwal, 2023), fixed-depth Transformers stay inside uniform $\mathrm{TC}^0$ ($\mathrm{NC}^0 \subsetneq \mathrm{AC}^0 \subsetneq \mathrm{TC}^0 \subseteq \mathrm{NC}^1 \subseteq \mathrm{L} \subseteq \mathrm{NL} \subseteq \mathrm{TC}^1$). Balanced parentheses (<code>Dyck-1</code>) fit in $\mathrm{TC}^0$ via parallel threshold sums, but non-commutative permutation chaining requires $\mathcal{O}(\log n)$ associative composition steps.</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 284" role="img" aria-label="Constant-Depth TC⁰ Threshold Gate vs. O(log n) Hillis–Steele Causal Prefix Scan">
+      <defs>
+      <marker id="b1f2-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b1f2-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b1f2-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b1f2-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b1f2-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="260" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Constant-Depth TC⁰ Threshold Gate vs. O(log n) Hillis–Steele Causal Prefix Scan</text>
+
+      <!-- Left Panel: TC0 -->
+      <rect class="tz-inner" x="22" y="48" width="268" height="212" rx="12"/>
+      <text class="tz-label" x="156" y="70" text-anchor="middle" font-size="10.5" font-weight="600">1. Uniform TC⁰ (Unbounded Fan-In)</text>
+
+      <rect class="tz-op" x="34" y="88" width="244" height="58" rx="8"/>
+      <text class="tz-op-text" x="156" y="111" text-anchor="middle" font-size="10.5">Σ xᵢ ≥ θ  (O(1) Depth)</text>
+      <text class="tz-sub" x="156" y="131" text-anchor="middle" font-size="9.5">1-layer Majority counts balance: Dyck-1 passes</text>
+
+      <rect class="tz-warn" x="34" y="168" width="244" height="62" rx="8"/>
+      <text class="tz-warn-text" x="156" y="191" text-anchor="middle" font-size="10.5">Non-Solvable Limit (S₅ ⊂ NC¹)</text>
+      <text class="tz-sub" x="156" y="211" text-anchor="middle" font-size="9.5">Stalls on non-commutative S₅ word chains</text>
+
+      <!-- Right Panel: Hillis-Steele Causal Prefix Scan -->
+      <rect class="tz-inner" x="304" y="48" width="474" height="212" rx="12"/>
+      <text class="tz-label" x="541" y="59" text-anchor="middle" font-size="10.5" font-weight="600">2. O(log n) Causal Prefix Scan (offset 2^(k−1))</text>
+
+      <text class="tz-sub" x="358" y="120" text-anchor="middle" font-size="9.5">Step k=1 (offset 1)</text>
+      <text class="tz-sub" x="358" y="190" text-anchor="middle" font-size="9.5">Step k=2 (offset 2)</text>
+      <rect class="tz-node" x="414" y="66" width="72" height="30" rx="6"/><text class="tz-mono" x="450" y="85" text-anchor="middle" font-size="10.5">f₁</text><path class="tz-edge-muted" d="M 450 96 L 450 136" marker-end="url(#b1f2-en-arr-muted)"/><rect class="tz-node" x="412" y="136" width="76" height="30" rx="6"/><text class="tz-mono" x="450" y="155" text-anchor="middle" font-size="10">f₁</text><path class="tz-edge-muted" d="M 450 166 L 450 206" marker-end="url(#b1f2-en-arr-muted)"/><rect class="tz-node" x="412" y="206" width="76" height="30" rx="6"/><text class="tz-mono" x="450" y="225" text-anchor="middle" font-size="10">f₁</text><rect class="tz-node" x="504" y="66" width="72" height="30" rx="6"/><text class="tz-mono" x="540" y="85" text-anchor="middle" font-size="10.5">f₂</text><path class="tz-edge-muted" d="M 540 96 L 540 136" marker-end="url(#b1f2-en-arr-muted)"/><path class="tz-edge" d="M 464 96 L 526 136" marker-end="url(#b1f2-en-arr)"/><rect class="tz-op" x="502" y="136" width="76" height="30" rx="6"/><text class="tz-op-text" x="540" y="155" text-anchor="middle" font-size="10">A=f₂∘f₁</text><path class="tz-edge-muted" d="M 540 166 L 540 206" marker-end="url(#b1f2-en-arr-muted)"/><rect class="tz-node" x="502" y="206" width="76" height="30" rx="6"/><text class="tz-mono" x="540" y="225" text-anchor="middle" font-size="10">A</text><rect class="tz-node" x="594" y="66" width="72" height="30" rx="6"/><text class="tz-mono" x="630" y="85" text-anchor="middle" font-size="10.5">f₃</text><path class="tz-edge-muted" d="M 630 96 L 630 136" marker-end="url(#b1f2-en-arr-muted)"/><path class="tz-edge" d="M 554 96 L 616 136" marker-end="url(#b1f2-en-arr)"/><rect class="tz-node" x="592" y="136" width="76" height="30" rx="6"/><text class="tz-mono" x="630" y="155" text-anchor="middle" font-size="10">f₃∘f₂</text><path class="tz-edge-muted" d="M 630 166 L 630 206" marker-end="url(#b1f2-en-arr-muted)"/><path class="tz-edge-op" d="M 468 166 L 612 206" marker-end="url(#b1f2-en-arr-op)"/><rect class="tz-node" x="592" y="206" width="76" height="30" rx="6"/><text class="tz-mono" x="630" y="225" text-anchor="middle" font-size="10">f₃∘A</text><rect class="tz-node" x="684" y="66" width="72" height="30" rx="6"/><text class="tz-mono" x="720" y="85" text-anchor="middle" font-size="10.5">f₄</text><path class="tz-edge-muted" d="M 720 96 L 720 136" marker-end="url(#b1f2-en-arr-muted)"/><path class="tz-edge" d="M 644 96 L 706 136" marker-end="url(#b1f2-en-arr)"/><rect class="tz-op" x="682" y="136" width="76" height="30" rx="6"/><text class="tz-op-text" x="720" y="155" text-anchor="middle" font-size="10">B=f₄∘f₃</text><path class="tz-edge-muted" d="M 720 166 L 720 206" marker-end="url(#b1f2-en-arr-muted)"/><path class="tz-edge-op" d="M 558 166 L 702 206" marker-end="url(#b1f2-en-arr-op)"/><rect class="tz-op" x="682" y="206" width="76" height="30" rx="6"/><text class="tz-op-text" x="720" y="225" text-anchor="middle" font-size="10">B∘A</text>
+      <text class="tz-sub" x="541" y="252" text-anchor="middle" font-size="9.5">Produces every causal prefix f₁, A, f₃∘f₂∘f₁, B∘A</text>
+    </svg>
+      <figcaption>Left: uniform $\mathrm{TC}^0$ threshold counting passes <code>Dyck-1</code> yet stalls on $S_5$. Right: $\mathcal{O}(\log n)$ Hillis–Steele causal prefix scan with stride $2^{k-1}$ lookup.</figcaption>
+    </figure>
+
+    <p>On four transpositions $f_1:(1\,2), f_2:(2\,3), f_3:(3\,4), f_4:(2\,4)$, linear Attention ($A_h H W_V^h W_O^h$) cannot perform nonlinear table lookup directly: Attention copies the offset-$2^{k-1}$ table into a scratchpad subspace while the FFN computes the nonlinear lookup composition $f_2\circ f_1$ and increments a step counter, executing a causal <strong>Hillis–Steele prefix scan</strong> ($A=f_2\circ f_1=[3,1,2,4]$ and $B=f_4\circ f_3=[1,4,2,3]$, then $B\circ A=[2,1,4,3]$).</p>
+    <p>Because $A_5 \triangleleft S_5$ is non-abelian simple, $S_5$ word evaluation is $\mathrm{NC}^1$-complete (Barrington, 1989); $\mathcal{O}(\log n)$ loops lift $\mathrm{TC}^0$ to $\mathrm{TC}^1$ (covering $\mathrm{NC}^1$ and directed graph reachability $\mathrm{NL}$), while polynomial-length CoT spans $\mathrm{P}$.</p>
+
+    <div class="tb-callout is-warn">
+      <div class="tb-callout-label">BOUNDARY CONDITIONS · Theoretical Caveats</div>
+      <p>First, $\mathrm{TC}^0 \subsetneq \mathrm{NC}^1$ remains an unproven open conjecture; second, UT Turing-completeness assumes unbounded steps and infinite precision absent in BF16 hardware; third, circuit lower bounds hold asymptotically ($n\to\infty$) and do not forbid wide shallow memorization on fixed small inputs.</p>
+    </div>
+
+    <p>Next in <a href="../adaptive-halting-act-to-pondernet/?lang=en">Part B2</a>, we trace how looped models learn when to stop per token—from ACT's zero-gradient plateau to PonderNet's variational objective.</p>
+
+    <hr>
+
+    <h3 id="en-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Nelson Elhage et al. (2021). <em>A Mathematical Framework for Transformer Circuits</em>. <a href="https://transformer-circuits.pub/2021/framework/index.html" target="_blank" rel="noopener">Transformer Circuits Thread</a></li>
+      <li>nostalgebraist (2020). <em>interpreting GPT: the logit lens</em>. <a href="https://www.lesswrong.com/posts/AcKRB8wDpdaN6v6ru/interpreting-gpt-the-logit-lens" target="_blank" rel="noopener">LessWrong</a></li>
+      <li>David A. Mix Barrington (1989). <em>Bounded-Width Polynomial-Size Branching Programs Recognize Exactly Those Languages in $\mathrm{NC}^1$</em>. JCSS, 38(1): 150–164.</li>
+      <li>Mostafa Dehghani et al. (2018). <em>Universal Transformers</em>. <a href="https://arxiv.org/abs/1807.03819" target="_blank" rel="noopener">arXiv:1807.03819</a></li>
+      <li>William Merrill &amp; Ashish Sabharwal (2023). <em>The Parallelism Tradeoff: Limitations of Log-Precision Transformers</em>. TACL 11, <a href="https://arxiv.org/abs/2207.00729" target="_blank" rel="noopener">arXiv:2207.00729</a></li>
+      <li>William Merrill &amp; Ashish Sabharwal (2024). <em>The Expressive Power of Transformers with Chain of Thought</em>. ICLR 2024, <a href="https://arxiv.org/abs/2310.07923" target="_blank" rel="noopener">arXiv:2310.07923</a></li>
+      <li>Nikunj Saunshi et al. (2025). <em>Reasoning with Latent Thoughts: On the Power of Looped Transformers</em>. <a href="https://arxiv.org/abs/2502.17416" target="_blank" rel="noopener">arXiv:2502.17416</a></li>
+      <li>William Merrill &amp; Ashish Sabharwal (2025). <em>A Little Depth Goes a Long Way: The Expressive Power of Log-Depth Transformers</em>. <a href="https://arxiv.org/abs/2503.03961" target="_blank" rel="noopener">arXiv:2503.03961</a></li>
+    </ol>
+  </article>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: 'Transformer 为什么能循环？残差总线与 TC⁰/NC¹ 的分水岭', en: 'Why Transformers Can Loop: Residual Buses and the TC⁰/NC¹ Boundary' };
+    var pills = { zh: '循环与潜空间推理 · 第 01 篇', en: 'Looped & Latent-Depth Transformers · Part 01' };
+    var crumbs = { zh: '循环与潜空间推理', en: 'Looped & Latent-Depth Transformers' };
+    function show(lang) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var c = document.getElementById('crumb-track');
+      if (t) t.textContent = titles[lang];
+      if (p) p.textContent = pills[lang];
+      if (c) c.textContent = crumbs[lang];
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        show(lang);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+        }
+      });
+    });
+    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

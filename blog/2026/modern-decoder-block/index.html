@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>现代 Decoder Block 为什么收束成今天这样？ / Why Modern LLM Decoder Blocks Converged to Today's Design · Feiyang Liu</title>
+  <meta name="description" content="Why frontier LLMs converged on Decoder-only Pre-Norm blocks, with worked arithmetic for RMSNorm, SwiGLU width scaling, GQA KV savings, and why GQA-8 + SwiGLU shifts the classic 12d² rule.">
+  <meta property="og:title" content="现代 Decoder Block 为什么收束成今天这样？ / Why Modern LLM Decoder Blocks Converged to Today's Design">
+  <meta property="og:description" content="Why frontier LLMs converged on Decoder-only Pre-Norm blocks, with worked arithmetic for RMSNorm, SwiGLU width scaling, GQA KV savings, and why GQA-8 + SwiGLU shifts the classic 12d² rule.">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/modern-decoder-block/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129b">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a id="crumb-track" href="../../?cat=seq-primitives">序列建模基石</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill" id="series-pill">序列建模基石 · 第 01 篇</span>
+    <h1 id="post-title">现代 Decoder Block 为什么收束成今天这样？</h1>
+    <p class="post-meta"><time datetime="2026-11-26">26 November 2026</time></p>
+    <div class="lang-switch" role="group" aria-label="Article language">
+      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-lang="en" aria-pressed="false">English</button>
+    </div>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#zh-sec-1">一、并行与串行划分</a></li>
+      <li><a href="#zh-sec-2">二、为什么只留 Decoder-only</a></li>
+      <li><a href="#zh-sec-3">三、MHA、FFN 与 12d² 口诀修正</a></li>
+      <li><a href="#zh-sec-4">四、RMSNorm、SwiGLU 与 GQA</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+    <ol>
+      <li><a href="#en-sec-1">1. Prefill vs. Decode</a></li>
+      <li><a href="#en-sec-2">2. Why Decoder-Only Won</a></li>
+      <li><a href="#en-sec-3">3. Attention, FFN, and 12d²</a></li>
+      <li><a href="#en-sec-4">4. RMSNorm, SwiGLU & GQA</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-sec-1">一、并行与串行划分</a></li>
+      <li><a href="#zh-sec-2">二、为什么只留 Decoder-only</a></li>
+      <li><a href="#zh-sec-3">三、MHA、FFN 与 12d² 口诀修正</a></li>
+      <li><a href="#zh-sec-4">四、RMSNorm、SwiGLU 与 GQA</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en" hidden>
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-sec-1">1. Prefill vs. Decode</a></li>
+      <li><a href="#en-sec-2">2. Why Decoder-Only Won</a></li>
+      <li><a href="#en-sec-3">3. Attention, FFN, and 12d²</a></li>
+      <li><a href="#en-sec-4">4. RMSNorm, SwiGLU & GQA</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+<p>翻开今天任意一个主流开源大模型的权重配置文件，结构几乎长得一模一样：<strong>Decoder-only + Pre-Norm + RMSNorm + SwiGLU + GQA</strong>。这与 2017 年原始 Transformer 论文里的 <code>Encoder-Decoder + Post-LN + ReLU + MHA</code> 已经大不相同。</p>
+    <p>这种收束并不是审美巧合，而是围绕<strong>并行训练效率、深层梯度稳定性、显存带宽（KV Cache）以及单位参数的表达性价比</strong>四个工程约束逐项筛选后的结果。这篇笔记先只回答一个问题：现代 LLM 的单个计算块究竟经历了哪几步删减与替换，才长成今天这个样子？</p>
+
+    <hr>
+
+    <h3 id="zh-sec-1"><span class="ch-idx">01</span>并行与串行划分：Prefill 与 Decode 的物理分野</h3>
+    <p>假设只有一句 4 个词的序列 $X = [x_1, x_2, x_3, x_4] \in \mathbb{R}^{4\times d}$。在 RNN 里，第 $t$ 步的隐态依赖于第 $t-1$ 步输出 $h_t = f(h_{t-1}, x_t)$，序列维度的串行步数是 $O(m)$。Transformer 把词向量按行叠成矩阵，将“跨词通信”变成一次全局内积，彻底消除了计算图沿序列长度方向的链式等待：</p>
+    $$\begin{aligned}
+Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
+\mathrm{Out} &= \mathrm{Softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}} + M_{\text{causal}}\right)V
+\end{aligned}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 245" role="img" aria-label="RNN：按时间步串行依赖（串行步数 O(m)） vs Transformer：矩阵全并行（序列串行步数 O(1)）">
+      <defs>
+      <marker id="a1f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="221" rx="16"/>
+      <rect class="tz-inner" x="24" y="24" width="352" height="197" rx="12"/>
+      <text class="tz-label" x="200" y="48" text-anchor="middle" font-size="11.5" font-weight="600">RNN：按时间步串行依赖（串行步数 O(m)）</text>
+      <rect class="tz-node" x="36" y="94" width="56" height="36" rx="7"/><text class="tz-math" x="64" y="117" text-anchor="middle" font-size="13">h<tspan dy="3" font-size="9">1</tspan></text><rect class="tz-inner" x="36" y="164" width="56" height="32" rx="6"/><text class="tz-label" x="64" y="185" text-anchor="middle" font-size="11">我</text><path class="tz-edge" d="M 64 164 L 64 130" marker-end="url(#a1f1-zh-arr)"/><path class="tz-edge" d="M 92 112 L 116 112" marker-end="url(#a1f1-zh-arr)"/><rect class="tz-node" x="116" y="94" width="56" height="36" rx="7"/><text class="tz-math" x="144" y="117" text-anchor="middle" font-size="13">h<tspan dy="3" font-size="9">2</tspan></text><rect class="tz-inner" x="116" y="164" width="56" height="32" rx="6"/><text class="tz-label" x="144" y="185" text-anchor="middle" font-size="11">喜欢</text><path class="tz-edge" d="M 144 164 L 144 130" marker-end="url(#a1f1-zh-arr)"/><path class="tz-edge" d="M 172 112 L 196 112" marker-end="url(#a1f1-zh-arr)"/><rect class="tz-node" x="196" y="94" width="56" height="36" rx="7"/><text class="tz-math" x="224" y="117" text-anchor="middle" font-size="13">h<tspan dy="3" font-size="9">3</tspan></text><rect class="tz-inner" x="196" y="164" width="56" height="32" rx="6"/><text class="tz-label" x="224" y="185" text-anchor="middle" font-size="11">深度</text><path class="tz-edge" d="M 224 164 L 224 130" marker-end="url(#a1f1-zh-arr)"/><path class="tz-edge" d="M 252 112 L 276 112" marker-end="url(#a1f1-zh-arr)"/><rect class="tz-node" x="276" y="94" width="56" height="36" rx="7"/><text class="tz-math" x="304" y="117" text-anchor="middle" font-size="13">h<tspan dy="3" font-size="9">4</tspan></text><rect class="tz-inner" x="276" y="164" width="56" height="32" rx="6"/><text class="tz-label" x="304" y="185" text-anchor="middle" font-size="11">学习</text><path class="tz-edge" d="M 304 164 L 304 130" marker-end="url(#a1f1-zh-arr)"/>
+      <text class="tz-sub" x="200" y="212" text-anchor="middle" font-size="10">算完 hₜ₋₁ 才能启动第 t 步</text>
+
+      <rect class="tz-inner" x="392" y="24" width="384" height="197" rx="12"/>
+      <text class="tz-label" x="584" y="48" text-anchor="middle" font-size="11.5" font-weight="600">Transformer：矩阵全并行（序列串行步数 O(1)）</text>
+
+      <rect class="tz-node" x="412" y="74" width="96" height="114" rx="8"/>
+      <text class="tz-math" x="460" y="96" text-anchor="middle" font-size="12">X ∈ ℝ<tspan dy="-4" font-size="9">4×d</tspan></text>
+      <text class="tz-sub" x="460" y="118" text-anchor="middle" font-size="10">我 · x₁</text>
+      <text class="tz-sub" x="460" y="138" text-anchor="middle" font-size="10">喜欢 · x₂</text>
+      <text class="tz-sub" x="460" y="158" text-anchor="middle" font-size="10">深度 · x₃</text>
+      <text class="tz-sub" x="460" y="178" text-anchor="middle" font-size="10">学习 · x₄</text>
+
+      <path class="tz-edge-op" d="M 508 131 L 552 131" marker-end="url(#a1f1-zh-arr-op)"/>
+
+      <rect class="tz-op" x="552" y="84" width="204" height="94" rx="10"/>
+      <text class="tz-mono" x="654" y="109" text-anchor="middle" font-size="11" font-weight="600">Q, K, V = X W<tspan dy="3" font-size="8.5">Q,K,V</tspan></text>
+      <text class="tz-op-text" x="654" y="136" text-anchor="middle" font-size="11.5">注意力打分 S = QKᵀ/√d</text>
+      <text class="tz-op-text" x="654" y="160" text-anchor="middle" font-size="11">+ Causal Mask → Out</text>
+
+      <text class="tz-sub" x="584" y="212" text-anchor="middle" font-size="10">Prefill / 训练一拍算出全句，Decode 仍逐词生成</text>
+    </svg>
+      <figcaption>左：RNN 必须沿时间步串行传递隐态（串行深度 $O(m)$）；右：Transformer 将词序列叠成矩阵，训练与 Prefill 阶段的序列串行深度压缩为 $O(1)$，仅自回归 Decode 保持逐词推进。</figcaption>
+    </figure>
+
+    <p>只要输入序列全部已知（预训练前向，或推理阶段一次读入用户的提示词 <strong>Prefill</strong>），$QK^\top$ 一次性算出所有词对打分，再用上三角掩码 $M_{\text{causal}}$ 将未来词权重抹零。只有进入自回归 <strong>Decode（逐词生成）</strong> 时，模型才必须先采样出第 $m+1$ 个词才能送入第 $m+2$ 步。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-2"><span class="ch-idx">02</span>为什么现代通用模型只留 Decoder-only</h3>
+    <p>严格来说，Encoder 的双向注意力不仅能并行，而且没有掩码约束。但把一个 10B 模型劈成 5B Encoder 与 5B Decoder，在通用负载下立刻会遇到四个算不平的账：</p>
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>评估维度</th><th>Encoder-Decoder 分体</th><th>Decoder-only 单塔</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>极端输入/输出比下的参数利用</strong></td><td>读 10 万字只答 10 字（或短提示写长代码）时总有一半参数闲置</td><td>100% 参数同时服务于长上下文阅读与自回归生成</td></tr>
+          <tr><td><strong>多轮对话 Prefix Caching</strong></td><td>新轮对话须把上轮 Decoder 吐出的文本重新塞回 Encoder 重算</td><td>历史与新问拼成单序列，天然按前缀切片命中既有 KV Cache</td></tr>
+          <tr><td><strong>预训练梯度密度</strong></td><td>常依赖 Masked Denoising 等局部目标，有效监督比例受限</td><td>Next-Token Prediction 让序列上每个 token 均贡献梯度的 100%</td></tr>
+          <tr><td><strong>集群切分与 Kernel 工程</strong></td><td>跨注意力与双向注意力引入异构算子分支</td><td>全网仅单一对称 Block，TP/PP 与 FlashAttention 融合最干净</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Encoder 架构并没有消失，而是收缩到了双向编码真正划算的专职岗位：<strong>向量检索模型（Embedding）</strong> 以及 <strong>多模态视觉/语音前端</strong>。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-3"><span class="ch-idx">03</span>Attention 与 FFN 的分工，以及 $12d^2$ 口诀的现代修正</h3>
+    <p>在标准 Pre-Norm 解码块内，归一化被前移到两个子层的入口处，使主干保持为加性更新总线：</p>
+    $$\begin{aligned}
+A^{(l)} &= H^{(l-1)} + \mathrm{GQA}^{(l)}\big(\mathrm{RMSNorm}(H^{(l-1)})\big), \\
+H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
+\end{aligned}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 250" role="img" aria-label="现代 Pre-Norm 解码块：残差流主干与 SwiGLU 三矩阵升降维">
+      <defs>
+      <marker id="a1f2-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f2-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f2-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f2-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f2-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="226" rx="16"/>
+      <text class="tz-label" x="30" y="38" font-size="12" font-weight="600">现代 Pre-Norm 解码块：残差流主干与 SwiGLU 三矩阵升降维</text>
+
+      <!-- Residual Bus Line -->
+      <rect class="tz-node" x="24" y="54" width="76" height="36" rx="8"/>
+      <text class="tz-label" x="62" y="76" text-anchor="middle" font-size="11" font-weight="600">输入 X</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 100 72 L 296 72" marker-end="url(#a1f2-zh-arr)"/>
+      <circle class="tz-circle" cx="310" cy="72" r="14"/>
+      <text class="tz-label" x="310" y="77" text-anchor="middle" font-size="16" font-weight="600">+</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 324 72 L 664 72" marker-end="url(#a1f2-zh-arr)"/>
+      <circle class="tz-circle" cx="678" cy="72" r="14"/>
+      <text class="tz-label" x="678" y="77" text-anchor="middle" font-size="16" font-weight="600">+</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 692 72 L 716 72" marker-end="url(#a1f2-zh-arr)"/>
+      <rect class="tz-node" x="716" y="54" width="60" height="36" rx="8"/>
+      <text class="tz-label" x="746" y="76" text-anchor="middle" font-size="11" font-weight="600">输出</text>
+
+      <!-- Sublayer 1: RMSNorm + GQA -->
+      <path class="tz-edge" d="M 134 72 L 134 148 L 154 148" marker-end="url(#a1f2-zh-arr)"/>
+      <rect class="tz-node" x="154" y="130" width="72" height="36" rx="7"/>
+      <text class="tz-mono" x="190" y="152" text-anchor="middle" font-size="10">RMSNorm</text>
+      <path class="tz-edge" d="M 226 148 L 246 148" marker-end="url(#a1f2-zh-arr)"/>
+      <rect class="tz-op" x="246" y="128" width="96" height="40" rx="8"/>
+      <text class="tz-op-text" x="294" y="152" text-anchor="middle" font-size="11">GQA (Causal)</text>
+      <path class="tz-edge-op" d="M 310 128 L 310 86" marker-end="url(#a1f2-zh-arr-op)"/>
+
+      <!-- Sublayer 2: RMSNorm + SwiGLU -->
+      <path class="tz-edge" d="M 358 72 L 358 148 L 378 148" marker-end="url(#a1f2-zh-arr)"/>
+      <rect class="tz-node" x="378" y="130" width="72" height="36" rx="7"/>
+      <text class="tz-mono" x="414" y="152" text-anchor="middle" font-size="10">RMSNorm</text>
+
+      <path class="tz-edge" d="M 450 148 L 474 128" marker-end="url(#a1f2-zh-arr)"/>
+      <path class="tz-edge" d="M 450 148 L 474 190" marker-end="url(#a1f2-zh-arr)"/>
+
+      <rect class="tz-op" x="474" y="106" width="118" height="40" rx="8"/>
+      <text class="tz-op-text" x="533" y="124" text-anchor="middle" font-size="10.5">W_gate · SiLU</text>
+      <text class="tz-mono" x="533" y="139" text-anchor="middle" font-size="9.5">d_ff = 14336</text>
+
+      <rect class="tz-node" x="474" y="168" width="118" height="40" rx="8"/>
+      <text class="tz-label" x="533" y="186" text-anchor="middle" font-size="10.5">W_up (线性路)</text>
+      <text class="tz-mono" x="533" y="201" text-anchor="middle" font-size="9.5">14336 (3.5×)</text>
+
+      <path class="tz-edge" d="M 592 126 L 614 146" marker-end="url(#a1f2-zh-arr)"/>
+      <path class="tz-edge" d="M 592 188 L 614 166" marker-end="url(#a1f2-zh-arr)"/>
+
+      <circle class="tz-circle" cx="624" cy="156" r="12"/>
+      <text class="tz-label" x="624" y="161" text-anchor="middle" font-size="14" font-weight="600">⊙</text>
+
+      <path class="tz-edge" d="M 636 156 L 652 156" marker-end="url(#a1f2-zh-arr)"/>
+      <rect class="tz-node" x="652" y="134" width="98" height="44" rx="8"/>
+      <text class="tz-label" x="701" y="153" text-anchor="middle" font-size="10.5" font-weight="600">W_down (降维)</text>
+      <text class="tz-mono" x="701" y="169" text-anchor="middle" font-size="9.5">→ d_model</text>
+
+      <path class="tz-edge-op" d="M 678 134 L 678 86" marker-end="url(#a1f2-zh-arr-op)"/>
+    </svg>
+      <figcaption>Pre-Norm 把归一化移入分支入口，使两条加性总线贯通深层；右侧 SwiGLU 将升维通道拆成门控与线性两路（LLaMA-3 8B 中 $d_{\text{ff}}=14336$ 约为 $3.5\,d_{\text{model}}$）。</figcaption>
+    </figure>
+
+    <p>两类子层承担正交的功能分工：<strong>Attention 是唯一沿序列横向搬运信息的混合器（Token Mixing）</strong>，但本质上只是对历史 Value 做加权平均，缺乏非线性交互；<strong>FFN（SwiGLU）是严格的逐位置纵向加工器（Channel Mixing）</strong>，先临时升维至工作台 $d_{\text{ff}}$ 做非线性过滤，再投影回主干。而且 <strong>放大 $d_{\text{ff}}$ 完全不增加推理 KV Cache</strong>，而放大 $d_{\text{model}}$ 会同步推高 Attention、FFN 与 KV 缓存的全部成本。</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>模型</th><th>物理层数 $L$</th><th>主干维 $d_{\text{model}}$</th><th>Q / KV 头数</th><th>FFN 宽度 $d_{\text{ff}}$</th><th>单层参数分布特征</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Transformer Base</strong> (2017)</td><td>6 Enc + 6 Dec</td><td>512</td><td>8 / 8 (MHA)</td><td>2048 ($4\times$)</td><td>经典 $4d^2 + 8d^2 = 12d^2$</td></tr>
+          <tr><td><strong>LLaMA-3.2 1B</strong></td><td>16</td><td>2048</td><td>32 / 8 (GQA)</td><td>8192 ($4\times$)</td><td>小模型保留较高 FFN 宽比</td></tr>
+          <tr><td><strong>LLaMA-3 8B</strong></td><td>32</td><td>4096</td><td>32 / 8 (GQA)</td><td>14336 ($3.5\times$)</td><td>GQA 压低 Attn 至 $2.5d^2$；FFN $10.5d^2$</td></tr>
+          <tr><td><strong>Qwen2.5-32B</strong></td><td>64</td><td>5120</td><td>40 / 8 (GQA)</td><td>27648 ($5.4\times$)</td><td>深层配宽工作台，强化参数化知识</td></tr>
+          <tr><td><strong>LLaMA-3 70B / 405B</strong></td><td>80 / 126</td><td>8192 / 16384</td><td>64/8, 128/8</td><td>28672 / 53248</td><td>极致 GQA（8:1 与 16:1 分组共享）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="tb-callout is-calc">
+      <div class="tb-callout-label">CALCULATION · 为什么单层 $12d^2$ 口诀在现代模型里变了？</div>
+      <p>经典口诀 $12d^2$ 默认 MHA（$W_Q, W_K, W_V, W_O$ 各 $d^2$，计 $4d^2$）加传统两矩阵 FFN（$2 \times 4d^2 = 8d^2$）。而在 LLaMA-3 8B 的 GQA-8 + $3.5d$ SwiGLU 下：$W_Q, W_O$ 各占 $d^2$，但 $W_K, W_V$ 缩成各 $0.25d^2$，注意力总计降至 <strong>$2.5d^2$</strong>；三矩阵 SwiGLU 合计 <strong>$3 \times 3.5d^2 = 10.5d^2$</strong>，单层总参数约为 <strong>$13d^2$</strong>，其中逾八成集中在 FFN。</p>
+    </div>
+
+    <hr>
+
+    <h3 id="zh-sec-4"><span class="ch-idx">04</span>RMSNorm、SwiGLU 与 GQA 的精确账本</h3>
+    <h4>4.1 RMSNorm：砍掉减均值，省下一半归约访存</h4>
+    <p>LayerNorm 需分别统计均值 $\mu$ 与方差 $\sigma^2$；RMSNorm 删去中心化平移与偏置项 $\beta$，只保留缩放不变性：</p>
+    $$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \qquad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$
+    <p>以 $x = [3, 4],\; g=[1, 1]$ 手算：LayerNorm 先中心化为 $[-0.5, +0.5]$ 并归一化得 $[-1, +1]$；RMSNorm 直接算 $\sqrt{(9+16)/2} \approx 3.536$，输出 $[0.849, 1.131]$。深层稳定性主要源于尺度重缩放（微小均值偏移由后续线性层吸收）；由于 Norm 属于显存带宽受限算子，删去一次全局归约、$\beta$ 读写及均值反传通道后，通常可在算子层面提速 10%–40%。</p>
+
+    <h4>4.2 SwiGLU：三矩阵如何在缩宽后对齐参数预算</h4>
+    $$\mathrm{SwiGLU}(x) = \Big(\mathrm{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\Big) W_{\text{down}}, \qquad \mathrm{SiLU}(z) = \frac{z}{1 + e^{-z}}$$
+    <p>相比传统双矩阵 FFN（参数量 $2\,d\,d_{\text{ff}}$），引入第三张矩阵 $W_{\text{gate}}$ 会带来 $+50\%$ 参数开销。工程上把 $d_{\text{ff}}$ 缩至 $\frac{2}{3}$（从 $4d$ 降至 $\frac{8}{3}d \approx 2.67d$），即可在总参数严格相等的前提下（例如 $d=3072$ 时，$12288$ 宽 ReLU 与 $8192$ 宽 SwiGLU 同为 <strong>75.5M</strong>），为每个隐单元赋予软二阶乘积门控并避开 Dead ReLU 死区。</p>
+
+    <h4>4.3 GQA：分组共享键值对</h4>
+    <p>推理生成的头号带宽杀手是反复读取历史 $K, V$。以 32 个 Q 头、单头每层占 100 MB 为例，GQA-8 让每 4 个 Q 头共享 1 套 KV 头，直接将每层 KV Cache 砍掉 <strong>75%</strong> 而效果几乎持平 MHA：</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 220" role="img" aria-label="MHA、GQA 与 MQA 的头映射拓扑与单层 KV 显存对比（32 个 Q 头基线）">
+      <defs>
+      <marker id="a1f3-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f3-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f3-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f3-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f3-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="196" rx="16"/>
+      <text class="tz-label" x="30" y="38" font-size="12" font-weight="600">MHA、GQA 与 MQA 的头映射拓扑与单层 KV 显存对比（32 个 Q 头基线）</text>
+
+      <!-- Left: GQA 4:1 Group Schematic -->
+      <rect class="tz-inner" x="24" y="52" width="160" height="142" rx="12"/>
+      <rect class="tz-node" x="40" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="52" y="87" text-anchor="middle" font-size="9">Q1</text><path class="tz-edge" d="M 52 94 L 100 132" marker-end="url(#a1f3-zh-arr)"/><rect class="tz-node" x="72" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="84" y="87" text-anchor="middle" font-size="9">Q2</text><path class="tz-edge" d="M 84 94 L 100 132" marker-end="url(#a1f3-zh-arr)"/><rect class="tz-node" x="104" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="116" y="87" text-anchor="middle" font-size="9">Q3</text><path class="tz-edge" d="M 116 94 L 100 132" marker-end="url(#a1f3-zh-arr)"/><rect class="tz-node" x="136" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="148" y="87" text-anchor="middle" font-size="9">Q4</text><path class="tz-edge" d="M 148 94 L 100 132" marker-end="url(#a1f3-zh-arr)"/>
+      <rect class="tz-op" x="58" y="132" width="84" height="30" rx="6"/>
+      <text class="tz-op-text" x="100" y="151" text-anchor="middle" font-size="10.5">K, V Group 1</text>
+      <text class="tz-sub" x="104" y="182" text-anchor="middle" font-size="9.5">工业主流：精度几乎追平 MHA</text>
+
+      <!-- Right: 3 KV Footprint Bars -->
+      <rect class="tz-inner" x="200" y="52" width="576" height="142" rx="12"/>
+
+      <text class="tz-label" x="220" y="83" font-size="12" font-weight="600">MHA</text>
+      <rect class="tz-warn" x="278" y="67" width="460" height="22" rx="5"/>
+      <text class="tz-warn-text" x="292" y="82" font-size="10.5">1 对 1：3200 MB (100%)</text>
+
+      <text class="tz-label" x="220" y="127" font-size="12" font-weight="600">GQA-8</text>
+      <rect class="tz-op" x="278" y="111" width="230" height="22" rx="5"/>
+      <text class="tz-op-text" x="292" y="126" font-size="10.5">每 4 Q 共享 1 KV：800 MB (-75%)</text>
+
+      <text class="tz-label" x="220" y="171" font-size="12" font-weight="600">MQA</text>
+      <rect class="tz-node" x="278" y="155" width="42" height="22" rx="5"/>
+      <text class="tz-sub" x="330" y="170" font-size="10.5">32 Q 全共享 1 KV：100 MB (-97%)</text>
+    </svg>
+      <figcaption>32 个 Query 头在不同注意力体制下的 KV Cache 占用：GQA-8 将 3200 MB 压缩至 800 MB（-75%），规避了 MQA 仅留单组 KV 的精度抖动。</figcaption>
+    </figure>
+
+    <p>至此单个 Block 的骨架与参数账已经全部算清，但这些向量本身还没有序列顺序意识——位置编码如何注入 $Q$ 与 $K$，又为何在百万上下文里反噬模型，将在下一篇（<a href="../rope-math-and-long-context/">A2</a>）从头推导。</p>
+
+    <hr>
+
+    <h3 id="zh-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Ashish Vaswani et al. (2017). <em>Attention Is All You Need</em>. <a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">arXiv:1706.03762</a></li>
+      <li>Biao Zhang &amp; Rico Sennrich (2019). <em>Root Mean Square Layer Normalization</em> (RMSNorm). <a href="https://arxiv.org/abs/1910.07467" target="_blank" rel="noopener">arXiv:1910.07467</a></li>
+      <li>Noam Shazeer (2020). <em>GLU Variants Improve Transformer</em> (SwiGLU). <a href="https://arxiv.org/abs/2002.05202" target="_blank" rel="noopener">arXiv:2002.05202</a></li>
+      <li>Joshua Ainslie et al. (2023). <em>GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints</em>. <a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">arXiv:2305.13245</a></li>
+      <li>Aaron Grattafiori et al. / Meta (2024). <em>The Llama 3 Herd of Models</em>. <a href="https://arxiv.org/abs/2407.21783" target="_blank" rel="noopener">arXiv:2407.21783</a></li>
+    </ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en" hidden>
+<p>Inspect the config JSON of almost any frontier open-weights LLM and the architecture looks strikingly uniform: <strong>Decoder-only, Pre-Norm, RMSNorm, SwiGLU, and GQA</strong>. Almost every piece of the original 2017 Transformer (<code>Encoder-Decoder + Post-LN + ReLU + MHA</code>) has been swapped out.</p>
+    <p>That convergence was not stylistic fashion—it was driven by four physical constraints: sequence-parallel training, deep gradient stability, KV cache memory bandwidth during decoding, and capability per parameter. This post answers one focused question: what forced each structural replacement inside the core block?</p>
+
+    <hr>
+
+    <h3 id="en-sec-1"><span class="ch-idx">01</span>Prefill vs. Decode: Where Parallelism Actually Ends</h3>
+    <p>Take a 4-token sequence $X = [x_1, x_2, x_3, x_4] \in \mathbb{R}^{4\times d}$. An RNN computes $h_t = f(h_{t-1}, x_t)$, forcing $O(m)$ sequential hops along the sequence. Transformers stack all token embeddings into one matrix and express cross-token interaction as batched GEMMs:</p>
+    $$\begin{aligned}
+Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
+\mathrm{Out} &= \mathrm{Softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}} + M_{\text{causal}}\right)V
+\end{aligned}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 245" role="img" aria-label="RNN: Sequential Dependency (O(m) serial steps) vs Transformer: Batched Matmul (O(1) serial depth)">
+      <defs>
+      <marker id="a1f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="221" rx="16"/>
+      <rect class="tz-inner" x="24" y="24" width="352" height="197" rx="12"/>
+      <text class="tz-label" x="200" y="48" text-anchor="middle" font-size="11.5" font-weight="600">RNN: Sequential Dependency (O(m) serial steps)</text>
+      <rect class="tz-node" x="36" y="94" width="56" height="36" rx="7"/><text class="tz-math" x="64" y="117" text-anchor="middle" font-size="13">h<tspan dy="3" font-size="9">1</tspan></text><rect class="tz-inner" x="36" y="164" width="56" height="32" rx="6"/><text class="tz-label" x="64" y="185" text-anchor="middle" font-size="11">I</text><path class="tz-edge" d="M 64 164 L 64 130" marker-end="url(#a1f1-en-arr)"/><path class="tz-edge" d="M 92 112 L 116 112" marker-end="url(#a1f1-en-arr)"/><rect class="tz-node" x="116" y="94" width="56" height="36" rx="7"/><text class="tz-math" x="144" y="117" text-anchor="middle" font-size="13">h<tspan dy="3" font-size="9">2</tspan></text><rect class="tz-inner" x="116" y="164" width="56" height="32" rx="6"/><text class="tz-label" x="144" y="185" text-anchor="middle" font-size="11">love</text><path class="tz-edge" d="M 144 164 L 144 130" marker-end="url(#a1f1-en-arr)"/><path class="tz-edge" d="M 172 112 L 196 112" marker-end="url(#a1f1-en-arr)"/><rect class="tz-node" x="196" y="94" width="56" height="36" rx="7"/><text class="tz-math" x="224" y="117" text-anchor="middle" font-size="13">h<tspan dy="3" font-size="9">3</tspan></text><rect class="tz-inner" x="196" y="164" width="56" height="32" rx="6"/><text class="tz-label" x="224" y="185" text-anchor="middle" font-size="11">deep</text><path class="tz-edge" d="M 224 164 L 224 130" marker-end="url(#a1f1-en-arr)"/><path class="tz-edge" d="M 252 112 L 276 112" marker-end="url(#a1f1-en-arr)"/><rect class="tz-node" x="276" y="94" width="56" height="36" rx="7"/><text class="tz-math" x="304" y="117" text-anchor="middle" font-size="13">h<tspan dy="3" font-size="9">4</tspan></text><rect class="tz-inner" x="276" y="164" width="56" height="32" rx="6"/><text class="tz-label" x="304" y="185" text-anchor="middle" font-size="11">learn</text><path class="tz-edge" d="M 304 164 L 304 130" marker-end="url(#a1f1-en-arr)"/>
+      <text class="tz-sub" x="200" y="212" text-anchor="middle" font-size="10">Step t stalls until hₜ₋₁ finishes</text>
+
+      <rect class="tz-inner" x="392" y="24" width="384" height="197" rx="12"/>
+      <text class="tz-label" x="584" y="48" text-anchor="middle" font-size="11.5" font-weight="600">Transformer: Batched Matmul (O(1) serial depth)</text>
+
+      <rect class="tz-node" x="412" y="74" width="96" height="114" rx="8"/>
+      <text class="tz-math" x="460" y="96" text-anchor="middle" font-size="12">X ∈ ℝ<tspan dy="-4" font-size="9">4×d</tspan></text>
+      <text class="tz-sub" x="460" y="118" text-anchor="middle" font-size="10">I · x₁</text>
+      <text class="tz-sub" x="460" y="138" text-anchor="middle" font-size="10">love · x₂</text>
+      <text class="tz-sub" x="460" y="158" text-anchor="middle" font-size="10">deep · x₃</text>
+      <text class="tz-sub" x="460" y="178" text-anchor="middle" font-size="10">learn · x₄</text>
+
+      <path class="tz-edge-op" d="M 508 131 L 552 131" marker-end="url(#a1f1-en-arr-op)"/>
+
+      <rect class="tz-op" x="552" y="84" width="204" height="94" rx="10"/>
+      <text class="tz-mono" x="654" y="109" text-anchor="middle" font-size="11" font-weight="600">Q, K, V = X W<tspan dy="3" font-size="8.5">Q,K,V</tspan></text>
+      <text class="tz-op-text" x="654" y="136" text-anchor="middle" font-size="11.5">Attention S = QKᵀ/√d</text>
+      <text class="tz-op-text" x="654" y="160" text-anchor="middle" font-size="11">+ Causal Mask → Out</text>
+
+      <text class="tz-sub" x="584" y="212" text-anchor="middle" font-size="10">Prefill/train runs in 1 step; decode stays 1 token/step</text>
+    </svg>
+      <figcaption>Left: an RNN must propagate hidden state step-by-step ($O(m)$ serial depth). Right: Transformer training and prompt Prefill compute all token pairs in $O(1)$ sequence-wise serial depth; only autoregressive Decode runs token-by-token.</figcaption>
+    </figure>
+
+    <p>Whenever all tokens are present upfront—during pretraining or prompt <strong>Prefill</strong>—$QK^\top$ evaluates every pair simultaneously, while the upper-triangular mask $M_{\text{causal}}$ zeroes out future weights. Autoregressive <strong>Decode</strong> runs one token at a time purely because token $m+1$ is unknown until step $m$ finishes sampling.</p>
+
+    <hr>
+
+    <h3 id="en-sec-2"><span class="ch-idx">02</span>Why General LLMs Dropped the Encoder</h3>
+    <p>A bidirectional Encoder is actually *more* parallel than a causal Decoder on inputs. Splitting a 10B budget equally across an Encoder and a Decoder, however, creates four structural handicaps on general-purpose workloads:</p>
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>Axis</th><th>Encoder-Decoder</th><th>Decoder-Only</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Skewed I/O ratios</strong></td><td>100K input / 10 output tokens (or short prompt / 5K code) leaves half the weights cold</td><td>100% of weights engage in both comprehension and generation</td></tr>
+          <tr><td><strong>Multi-turn Prefix Cache</strong></td><td>Must re-encode prior Decoder replies bidirectionally from scratch</td><td>Seamless append onto existing prefix KV blocks in serving engines</td></tr>
+          <tr><td><strong>Training loss density</strong></td><td>Span corruption supervises only masked positions</td><td>Next-token prediction supervises 100% of sequence tokens</td></tr>
+          <tr><td><strong>Distributed simplicity</strong></td><td>Heterogeneous cross-attention & bidirectional kernels</td><td>One uniform block simplifies TP/PP sharding and FlashAttention fusion</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Encoders moved to workloads where bidirectionality pays off cleanly: dense retrieval embeddings and multimodal vision/audio encoders.</p>
+
+    <hr>
+
+    <h3 id="en-sec-3"><span class="ch-idx">03</span>Attention vs. FFN, and Updating the $12d^2$ Rule</h3>
+    <p>Pre-Norm moves normalization to the branch entry so the backbone stays an additive residual highway:</p>
+    $$\begin{aligned}
+A^{(l)} &= H^{(l-1)} + \mathrm{GQA}^{(l)}\big(\mathrm{RMSNorm}(H^{(l-1)})\big), \\
+H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
+\end{aligned}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 250" role="img" aria-label="Modern Pre-Norm Block: Residual Bus &amp; SwiGLU Expansion">
+      <defs>
+      <marker id="a1f2-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f2-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f2-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f2-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f2-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="226" rx="16"/>
+      <text class="tz-label" x="30" y="38" font-size="12" font-weight="600">Modern Pre-Norm Block: Residual Bus &amp; SwiGLU Expansion</text>
+
+      <!-- Residual Bus Line -->
+      <rect class="tz-node" x="24" y="54" width="76" height="36" rx="8"/>
+      <text class="tz-label" x="62" y="76" text-anchor="middle" font-size="11" font-weight="600">Input X</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 100 72 L 296 72" marker-end="url(#a1f2-en-arr)"/>
+      <circle class="tz-circle" cx="310" cy="72" r="14"/>
+      <text class="tz-label" x="310" y="77" text-anchor="middle" font-size="16" font-weight="600">+</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 324 72 L 664 72" marker-end="url(#a1f2-en-arr)"/>
+      <circle class="tz-circle" cx="678" cy="72" r="14"/>
+      <text class="tz-label" x="678" y="77" text-anchor="middle" font-size="16" font-weight="600">+</text>
+
+      <path class="tz-edge" stroke-width="2.2" d="M 692 72 L 716 72" marker-end="url(#a1f2-en-arr)"/>
+      <rect class="tz-node" x="716" y="54" width="60" height="36" rx="8"/>
+      <text class="tz-label" x="746" y="76" text-anchor="middle" font-size="11" font-weight="600">Output</text>
+
+      <!-- Sublayer 1: RMSNorm + GQA -->
+      <path class="tz-edge" d="M 134 72 L 134 148 L 154 148" marker-end="url(#a1f2-en-arr)"/>
+      <rect class="tz-node" x="154" y="130" width="72" height="36" rx="7"/>
+      <text class="tz-mono" x="190" y="152" text-anchor="middle" font-size="10">RMSNorm</text>
+      <path class="tz-edge" d="M 226 148 L 246 148" marker-end="url(#a1f2-en-arr)"/>
+      <rect class="tz-op" x="246" y="128" width="96" height="40" rx="8"/>
+      <text class="tz-op-text" x="294" y="152" text-anchor="middle" font-size="11">GQA (Causal)</text>
+      <path class="tz-edge-op" d="M 310 128 L 310 86" marker-end="url(#a1f2-en-arr-op)"/>
+
+      <!-- Sublayer 2: RMSNorm + SwiGLU -->
+      <path class="tz-edge" d="M 358 72 L 358 148 L 378 148" marker-end="url(#a1f2-en-arr)"/>
+      <rect class="tz-node" x="378" y="130" width="72" height="36" rx="7"/>
+      <text class="tz-mono" x="414" y="152" text-anchor="middle" font-size="10">RMSNorm</text>
+
+      <path class="tz-edge" d="M 450 148 L 474 128" marker-end="url(#a1f2-en-arr)"/>
+      <path class="tz-edge" d="M 450 148 L 474 190" marker-end="url(#a1f2-en-arr)"/>
+
+      <rect class="tz-op" x="474" y="106" width="118" height="40" rx="8"/>
+      <text class="tz-op-text" x="533" y="124" text-anchor="middle" font-size="10.5">W_gate · SiLU</text>
+      <text class="tz-mono" x="533" y="139" text-anchor="middle" font-size="9.5">d_ff = 14336</text>
+
+      <rect class="tz-node" x="474" y="168" width="118" height="40" rx="8"/>
+      <text class="tz-label" x="533" y="186" text-anchor="middle" font-size="10.5">W_up (Linear)</text>
+      <text class="tz-mono" x="533" y="201" text-anchor="middle" font-size="9.5">14336 (3.5×)</text>
+
+      <path class="tz-edge" d="M 592 126 L 614 146" marker-end="url(#a1f2-en-arr)"/>
+      <path class="tz-edge" d="M 592 188 L 614 166" marker-end="url(#a1f2-en-arr)"/>
+
+      <circle class="tz-circle" cx="624" cy="156" r="12"/>
+      <text class="tz-label" x="624" y="161" text-anchor="middle" font-size="14" font-weight="600">⊙</text>
+
+      <path class="tz-edge" d="M 636 156 L 652 156" marker-end="url(#a1f2-en-arr)"/>
+      <rect class="tz-node" x="652" y="134" width="98" height="44" rx="8"/>
+      <text class="tz-label" x="701" y="153" text-anchor="middle" font-size="10.5" font-weight="600">W_down (Proj)</text>
+      <text class="tz-mono" x="701" y="169" text-anchor="middle" font-size="9.5">→ d_model</text>
+
+      <path class="tz-edge-op" d="M 678 134 L 678 86" marker-end="url(#a1f2-en-arr-op)"/>
+    </svg>
+      <figcaption>Pre-Norm keeps the residual path unscaled while SwiGLU expands activations onto a wide workbench ($d_{\text{ff}}=14336 \approx 3.5\,d_{\text{model}}$ in LLaMA-3 8B) via gated multiplication.</figcaption>
+    </figure>
+
+    <p>The division of labor is orthogonal. <strong>Attention is the only token mixer</strong>, yet it only computes weighted averages of Values. <strong>SwiGLU FFN is pure per-token channel mixing</strong>, expanding representations into $d_{\text{ff}}$ to act as associative knowledge slots. Better yet, widening $d_{\text{ff}}$ adds <strong>zero KV cache memory</strong> at inference, whereas widening $d_{\text{model}}$ multiplies Attention, FFN, and KV costs together.</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>Model</th><th>Layers $L$</th><th>$d_{\text{model}}$</th><th>Q / KV Heads</th><th>$d_{\text{ff}}$</th><th>Parameter Allocation</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Transformer Base</strong> (2017)</td><td>6 Enc + 6 Dec</td><td>512</td><td>8 / 8 (MHA)</td><td>2048 ($4\times$)</td><td>Classic $4d^2 + 8d^2 = 12d^2$</td></tr>
+          <tr><td><strong>LLaMA-3.2 1B</strong></td><td>16</td><td>2048</td><td>32 / 8 (GQA)</td><td>8192 ($4\times$)</td><td>High relative FFN ratio</td></tr>
+          <tr><td><strong>LLaMA-3 8B</strong></td><td>32</td><td>4096</td><td>32 / 8 (GQA)</td><td>14336 ($3.5\times$)</td><td>GQA cuts Attn to $2.5d^2$; FFN $10.5d^2$</td></tr>
+          <tr><td><strong>Qwen2.5-32B</strong></td><td>64</td><td>5120</td><td>40 / 8 (GQA)</td><td>27648 ($5.4\times$)</td><td>Deep stack + wide FFN slots</td></tr>
+          <tr><td><strong>LLaMA-3 70B / 405B</strong></td><td>80 / 126</td><td>8192 / 16384</td><td>64/8, 128/8</td><td>28672 / 53248</td><td>8:1 and 16:1 GQA sharing</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="tb-callout is-calc">
+      <div class="tb-callout-label">CALCULATION · Updating the $12d^2$ Per-Layer Shortcut</div>
+      <p>The textbook $12d^2$ estimate assumes full MHA ($4d^2$) plus a two-matrix $4d$ FFN ($8d^2$). Under LLaMA-3 8B's GQA-8 and $3.5d$ SwiGLU, $W_Q$ and $W_O$ remain $d^2$ each while $W_K, W_V$ drop to $0.25d^2$ each (<strong>$2.5d^2$</strong> total for Attention), whereas three SwiGLU matrices take <strong>$3 \times 3.5d^2 = 10.5d^2$</strong>—putting a modern layer around <strong>$13d^2$</strong>, with &gt;80% inside the FFN.</p>
+    </div>
+
+    <hr>
+
+    <h3 id="en-sec-4"><span class="ch-idx">04</span>RMSNorm, SwiGLU, and GQA by the Numbers</h3>
+    <h4>4.1 RMSNorm</h4>
+    $$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \qquad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$
+    <p>On $x = [3, 4],\; g=[1, 1]$, LayerNorm centers to $[-0.5, +0.5]$ and yields $[-1, +1]$; RMSNorm divides directly by $\sqrt{12.5} \approx 3.536$ to give $[0.849, 1.131]$. Deep training stability depends on scale normalization rather than mean subtraction. Because normalization is memory-bandwidth bound, dropping one reduction pass, $\beta$ reads/writes, and mean backward gradients yields 10%–40% kernel speedups.</p>
+
+    <h4>4.2 SwiGLU</h4>
+    $$\mathrm{SwiGLU}(x) = \Big(\mathrm{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\Big) W_{\text{down}}, \qquad \mathrm{SiLU}(z) = \frac{z}{1 + e^{-z}}$$
+    <p>Shrinking $d_{\text{ff}}$ by $\frac{2}{3}$ (from $4d$ to $\frac{8}{3}d$) keeps total parameter count identical to a two-matrix FFN ($3 \times \frac{2}{3} = 2$: at $d=3072$, both ReLU-12288 and SwiGLU-8192 equal <strong>75.5M</strong> params) while enabling multiplicative soft AND gating and eliminating Dead ReLUs.</p>
+
+    <h4>4.3 GQA</h4>
+    <p>Decode throughput is gated by reading KV caches from HBM. At 32 Q heads and 100 MB per KV head per layer, GQA-8 assigns 4 Q heads per shared KV head, cutting per-layer KV footprint by <strong>75%</strong> (3200 MB → 800 MB) without MQA's accuracy fragility.</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 220" role="img" aria-label="Head-Group Wiring &amp; KV Cache Footprint for MHA, GQA, and MQA (32 Q Heads)">
+      <defs>
+      <marker id="a1f3-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f3-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f3-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f3-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f3-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="196" rx="16"/>
+      <text class="tz-label" x="30" y="38" font-size="12" font-weight="600">Head-Group Wiring &amp; KV Cache Footprint for MHA, GQA, and MQA (32 Q Heads)</text>
+
+      <!-- Left: GQA 4:1 Group Schematic -->
+      <rect class="tz-inner" x="24" y="52" width="160" height="142" rx="12"/>
+      <rect class="tz-node" x="40" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="52" y="87" text-anchor="middle" font-size="9">Q1</text><path class="tz-edge" d="M 52 94 L 100 132" marker-end="url(#a1f3-en-arr)"/><rect class="tz-node" x="72" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="84" y="87" text-anchor="middle" font-size="9">Q2</text><path class="tz-edge" d="M 84 94 L 100 132" marker-end="url(#a1f3-en-arr)"/><rect class="tz-node" x="104" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="116" y="87" text-anchor="middle" font-size="9">Q3</text><path class="tz-edge" d="M 116 94 L 100 132" marker-end="url(#a1f3-en-arr)"/><rect class="tz-node" x="136" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="148" y="87" text-anchor="middle" font-size="9">Q4</text><path class="tz-edge" d="M 148 94 L 100 132" marker-end="url(#a1f3-en-arr)"/>
+      <rect class="tz-op" x="58" y="132" width="84" height="30" rx="6"/>
+      <text class="tz-op-text" x="100" y="151" text-anchor="middle" font-size="10.5">K, V Group 1</text>
+      <text class="tz-sub" x="104" y="182" text-anchor="middle" font-size="9.5">Serving default: ~MHA quality</text>
+
+      <!-- Right: 3 KV Footprint Bars -->
+      <rect class="tz-inner" x="200" y="52" width="576" height="142" rx="12"/>
+
+      <text class="tz-label" x="220" y="83" font-size="12" font-weight="600">MHA</text>
+      <rect class="tz-warn" x="278" y="67" width="460" height="22" rx="5"/>
+      <text class="tz-warn-text" x="292" y="82" font-size="10.5">1-to-1: 3200 MB (100%)</text>
+
+      <text class="tz-label" x="220" y="127" font-size="12" font-weight="600">GQA-8</text>
+      <rect class="tz-op" x="278" y="111" width="230" height="22" rx="5"/>
+      <text class="tz-op-text" x="292" y="126" font-size="10.5">4 Q per KV group: 800 MB (-75%)</text>
+
+      <text class="tz-label" x="220" y="171" font-size="12" font-weight="600">MQA</text>
+      <rect class="tz-node" x="278" y="155" width="42" height="22" rx="5"/>
+      <text class="tz-sub" x="330" y="170" font-size="10.5">32 Q share 1 KV: 100 MB (-97%)</text>
+    </svg>
+      <figcaption>Grouped-Query Attention wiring and KV footprint per layer (32 Q heads): GQA-8 saves 75% KV memory over MHA while tracking MHA quality closely.</figcaption>
+    </figure>
+
+    <p>With the block mechanics pinned down, next in <a href="../rope-math-and-long-context/?lang=en">Part A2</a> we derive RoPE from scratch—and see how relative rotations backfire under long contexts and MLA.</p>
+
+    <hr>
+
+    <h3 id="en-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Ashish Vaswani et al. (2017). <em>Attention Is All You Need</em>. <a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">arXiv:1706.03762</a></li>
+      <li>Biao Zhang &amp; Rico Sennrich (2019). <em>Root Mean Square Layer Normalization</em> (RMSNorm). <a href="https://arxiv.org/abs/1910.07467" target="_blank" rel="noopener">arXiv:1910.07467</a></li>
+      <li>Noam Shazeer (2020). <em>GLU Variants Improve Transformer</em> (SwiGLU). <a href="https://arxiv.org/abs/2002.05202" target="_blank" rel="noopener">arXiv:2002.05202</a></li>
+      <li>Joshua Ainslie et al. (2023). <em>GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints</em>. <a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">arXiv:2305.13245</a></li>
+      <li>Aaron Grattafiori et al. / Meta (2024). <em>The Llama 3 Herd of Models</em>. <a href="https://arxiv.org/abs/2407.21783" target="_blank" rel="noopener">arXiv:2407.21783</a></li>
+    </ol>
+  </article>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '现代 Decoder Block 为什么收束成今天这样？', en: 'Why Modern LLM Decoder Blocks Converged to Today\'s Design' };
+    var pills = { zh: '序列建模基石 · 第 01 篇', en: 'Sequence Modeling Primitives · Part 01' };
+    var crumbs = { zh: '序列建模基石', en: 'Sequence Modeling Primitives' };
+    function show(lang) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var c = document.getElementById('crumb-track');
+      if (t) t.textContent = titles[lang];
+      if (p) p.textContent = pills[lang];
+      if (c) c.textContent = crumbs[lang];
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        show(lang);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+        }
+      });
+    });
+    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

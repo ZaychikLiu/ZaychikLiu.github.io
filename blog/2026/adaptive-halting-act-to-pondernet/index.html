@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>自适应停机为什么难训？从 ACT 梯度断崖到 PonderNet 变分推导 / Why Adaptive Halting Breaks Gradients: From ACT to PonderNet · Feiyang Liu</title>
+  <meta name="description" content="Deriving ACT's terminal zero-gradient and discontinuity flaws, exposing state-averaging variance loopholes via Jensen's inequality, and deriving PonderNet's Negative ELBO objective.">
+  <meta property="og:title" content="自适应停机为什么难训？从 ACT 梯度断崖到 PonderNet 变分推导 / Why Adaptive Halting Breaks Gradients: From ACT to PonderNet">
+  <meta property="og:description" content="Deriving ACT's terminal zero-gradient and discontinuity flaws, exposing state-averaging variance loopholes via Jensen's inequality, and deriving PonderNet's Negative ELBO objective.">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/adaptive-halting-act-to-pondernet/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129b">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a id="crumb-track" href="../../?cat=loop-models">循环与潜空间推理</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill" id="series-pill">循环与潜空间推理 · 第 02 篇</span>
+    <h1 id="post-title">自适应停机为什么难训？从 ACT 梯度断崖到 PonderNet 变分推导</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+    <div class="lang-switch" role="group" aria-label="Article language">
+      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-lang="en" aria-pressed="false">English</button>
+    </div>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#zh-sec-1">一、ACT 构造与偏导断崖</a></li>
+      <li><a href="#zh-sec-2">二、Jensen 不等式拆穿状态抵消</a></li>
+      <li><a href="#zh-sec-3">三、PonderNet 负 ELBO 推导</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+    <ol>
+      <li><a href="#en-sec-1">1. ACT & Zero Terminal Gradients</a></li>
+      <li><a href="#en-sec-2">2. Jensen's State-Averaging Trap</a></li>
+      <li><a href="#en-sec-3">3. PonderNet Negative ELBO</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-sec-1">一、ACT 构造与偏导断崖</a></li>
+      <li><a href="#zh-sec-2">二、Jensen 不等式拆穿状态抵消</a></li>
+      <li><a href="#zh-sec-3">三、PonderNet 负 ELBO 推导</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en" hidden>
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-sec-1">1. ACT & Zero Terminal Gradients</a></li>
+      <li><a href="#en-sec-2">2. Jensen's State-Averaging Trap</a></li>
+      <li><a href="#en-sec-3">3. PonderNet Negative ELBO</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+<p><a href="../why-transformers-can-loop/">B1</a> 确立了按对数深度伸缩计算步数的理论空间，但工程上随即面对动态停机问题：简单词 2 步停、难题跑满步数。Universal Transformer 引入 Graves（2016）的 <strong>ACT（Adaptive Computation Time）</strong>，但它在阈值面上留着难以忽视的梯度病态——直到 <strong>PonderNet</strong> 用离散隐变量重推才彻底理顺。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-1"><span class="ch-idx">01</span>ACT 构造与两条求导露出的硬伤</h3>
+    <p>为避免硬阈值 <code>if h_t &gt; 0.9: halt</code> 导致停机门控梯度处处为零，UT 先于每轮入口注入解析二维正弦时空坐标 $H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$（代价是引入 $t \cdot \mathrm{PE}(p)$ 的残差累加漂移），再构造前缀累加与截断余数输出（设临界门槛为 $1-\epsilon$）：</p>
+    $$N = \min\left\{ n \in \{1,\dots,T_{\max}\} \;\middle|\; \sum_{t=1}^{n} h_t \ge 1 - \epsilon \right\}, \qquad R = 1 - \sum_{t=1}^{N-1} h_t$$
+    $$\rho = N + R = N + 1 - \sum_{t=1}^{N-1} h_t, \qquad H_{\text{out}} = \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 302" role="img" aria-label="ACT 双轨流：实线传隐藏张量 H⁽ᵗ⁾，虚线传标量停机概率与余数 R">
+      <defs>
+      <marker id="b2f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b2f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b2f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b2f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b2f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="278" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">ACT 双轨流：实线传隐藏张量 H⁽ᵗ⁾，虚线传标量停机概率与余数 R</text>
+
+      <!-- Top horizontal Tensor Track at y=104 -->
+      <rect class="tz-node" x="26" y="84" width="84" height="40" rx="8"/>
+      <text class="tz-math" x="68" y="108" text-anchor="middle" font-size="12">输入 H⁽ᵗ⁻¹⁾</text>
+      <path class="tz-edge" d="M 110 104 L 146 104" marker-end="url(#b2f1-zh-arr)"/>
+
+      <!-- Coordinate injection separate from loop wire -->
+      <rect class="tz-warn" x="122" y="42" width="76" height="28" rx="6"/>
+      <text class="tz-warn-text" x="160" y="60" text-anchor="middle" font-size="10">时空编码 Pᵗ</text>
+      <path class="tz-edge-warn" d="M 160 70 L 160 90" marker-end="url(#b2f1-zh-arr-warn)"/>
+
+      <circle class="tz-circle" cx="160" cy="104" r="14"/>
+      <text class="tz-label" x="160" y="109" text-anchor="middle" font-size="15" font-weight="600">+</text>
+
+      <path class="tz-edge" stroke-width="2" d="M 174 104 L 222 104" marker-end="url(#b2f1-zh-arr)"/>
+      <rect class="tz-op" x="222" y="80" width="110" height="48" rx="9"/>
+      <text class="tz-op-text" x="277" y="108" text-anchor="middle" font-size="12.5">共享块 T_θ</text>
+
+      <!-- Main tensor H^(t) travels horizontally right to accumulator & loop-back -->
+      <path class="tz-edge" stroke-width="2" d="M 332 104 L 444 104" marker-end="url(#b2f1-zh-arr)"/>
+      <text class="tz-math" x="382" y="96" text-anchor="middle" font-size="11">H⁽ᵗ⁾</text>
+
+      <!-- Loop return line cleanly above diamond & coords via y=44 on right half -->
+      <path class="tz-edge-op" d="M 382 104 L 382 48 L 204 48 L 204 98 L 174 98" marker-end="url(#b2f1-zh-arr-op)"/>
+      <rect class="tz-label-bg" x="234" y="38" width="112" height="16" rx="3"/>
+      <text class="tz-op-text" x="290" y="49" text-anchor="middle" font-size="9">继续 (Σh &lt; 1−ε)</text>
+
+      <!-- Accumulator Output Box (wide 304px box, zero overflow!) -->
+      <rect class="tz-node" x="444" y="68" width="322" height="72" rx="10"/>
+      <text class="tz-label" x="605" y="88" text-anchor="middle" font-size="11" font-weight="600">混合输出与加权算例</text>
+      <text class="tz-mono" x="605" y="108" text-anchor="middle" font-size="10.5">H_out = Σ hₜH⁽ᵗ⁾ + R H⁽ᴺ⁾</text>
+      <text class="tz-sub" x="605" y="128" text-anchor="middle" font-size="9.5">例：h=[0.4,0.4,0.5] → N=3, R=0.2, ρ=3.20</text>
+
+      <!-- Bottom Dashed Control Flow (Scalar Halting Probability) -->
+      <path class="tz-edge-muted" d="M 277 128 L 277 174" marker-end="url(#b2f1-zh-arr-muted)"/>
+      <rect class="tz-node" x="206" y="174" width="142" height="40" rx="8"/>
+      <text class="tz-mono" x="277" y="198" text-anchor="middle" font-size="10.5">hₜ = σ(wₕᵀH⁽ᵗ⁾+b)</text>
+
+      <path class="tz-edge-muted" d="M 348 194 L 400 194" marker-end="url(#b2f1-zh-arr-muted)"/>
+      <polygon class="tz-diamond" points="444,166 488,194 444,222 400,194"/>
+      <text class="tz-math-bold" x="444" y="198" text-anchor="middle" font-size="11">Σh ≥ 1−ε</text>
+
+      <path class="tz-edge-warn" d="M 488 194 L 542 194" marker-end="url(#b2f1-zh-arr-warn)"/>
+      <rect class="tz-warn" x="542" y="174" width="224" height="40" rx="8"/>
+      <text class="tz-warn-text" x="654" y="198" text-anchor="middle" font-size="10.5">停机余数 R = 1 − Σ hₜ</text>
+      <!-- Scalar weight feed arrow straight up to H_out box -->
+      <path class="tz-edge-warn" d="M 654 174 L 654 140" marker-end="url(#b2f1-zh-arr-warn)"/>
+
+      <rect class="tz-inner" x="26" y="236" width="740" height="40" rx="8"/>
+      <text class="tz-sub" x="396" y="260" text-anchor="middle" font-size="10">∂ρ/∂h_N = 0 · ∂H_out/∂h_N = 0（第 N 步停机门对任务损失与惩罚均无直接梯度）</text>
+    </svg>
+      <figcaption>ACT 双轨计算流：实线传输隐藏态张量 $H^{(t)}$，虚线计算标量停机率 $h_t$ 并触发截断余数 $R$，彻底避免将隐藏态穿过停机头。</figcaption>
+    </figure>
+
+    <p>将 $R$ 代回定义并对早步 $t &lt; N$ 与触发停机的第 $N$ 步分别求偏导，问题立刻暴露：</p>
+    $$\begin{aligned}
+    \frac{\partial \rho}{\partial h_t} &= -1 \;\; (t &lt; N), \qquad \frac{\partial H_{\text{out}}}{\partial h_t} = H^{(t)} - H^{(N)} \;\; (t &lt; N), \\
+    \frac{\partial \rho}{\partial h_N} &= 0, \qquad\quad\;\; \frac{\partial H_{\text{out}}}{\partial h_N} = 0
+    \end{aligned}$$
+    <p>真正决定停机的第 $N$ 步对代价 $\rho$ 与输出均收到精确零梯度；而一旦前 $N-1$ 步之和跨过 $1-\epsilon$，步数跳跌引发幅度高达 $1 - h_{N-1}$ 的不可微阶跃断崖。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-2"><span class="ch-idx">02</span>用 Jensen 不等式一眼拆穿状态混合的作弊空间</h3>
+    <p>设真值 $y=0$、均方误差 $(\hat{y}-y)^2$，权重 $p_1=p_2=0.5$ 而前两步分别输出荒谬预测 $\hat{y}_1=+10,\; \hat{y}_2=-10$。按 ACT 先混合再算一次 Loss，混合均值为 $0$（惩罚为 <strong>0</strong>）；而逐轮独立评估再求期望的差值恰好是条件方差（$\bar{y} = \mathbb{E}_p[\hat{y}_t]$）：</p>
+    $$\underbrace{\sum_{t=1}^{N} p_t (\hat{y}_t - y)^2}_{\text{PonderNet：}\mathrm{Bias}^2 + \mathrm{Var}} \;-\; \underbrace{\left(\sum_{t=1}^{N} p_t \hat{y}_t - y\right)^2}_{\text{ACT 混合：仅 }\mathrm{Bias}^2} \;=\; \mathrm{Var}_{p}(\hat{y}_t) = 100 \ge 0$$
+    <p>严格凸函数的 <strong>Jensen 不等式</strong>证明 ACT 的状态混合直接抹平了步间方差，助长中间步相互抵消作弊；PonderNet 则强迫每一高权重步骤独立产出可用预测。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-3"><span class="ch-idx">03</span>PonderNet：条件生存链与负 ELBO 两步推导</h3>
+    <p>每轮同步产出独立预测 $\hat{y}_n$ 与条件危险率 $\lambda_n = \sigma(w_h^\top H^{(n)} + b_h)$（且 $\lambda_{N_{\max}}=1$），诱导归一化的边际停机分布 $p_n = \lambda_n \prod_{j=1}^{n-1}(1-\lambda_j)$。配上截断几何先验 $p_G(n;\lambda_p)$，对 $-\log p_\theta(y\mid x)$ 乘除 $q_\phi(n\mid x)=p_n$ 后再套一次针对严格凸函数 $-\log(\cdot)$ 的 <strong>Jensen 不等式</strong>（恰好与第 2 节遥相呼应）：</p>
+    $$\begin{aligned}
+    -\log p_\theta(y \mid x) &= -\log \sum_{n=1}^{N_{\max}} q_\phi(n \mid x)\, \frac{p_G(n; \lambda_p)\, p_\theta(y \mid x, n)}{q_\phi(n \mid x)} \\
+    &\le \sum_{n=1}^{N_{\max}} p_n \mathcal{L}_{\text{CE}}(\hat{y}_n, y) \;+\; D_{\mathrm{KL}}\!\big(q_\phi(\cdot \mid x) \,\|\, p_G(\cdot; \lambda_p)\big)
+    \end{aligned}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 282" role="img" aria-label="PonderNet：顶轨状态演进与独立词表损失 + 底轨条件生存链 → 负 ELBO 优化目标">
+      <defs>
+      <marker id="b2f2-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b2f2-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b2f2-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b2f2-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b2f2-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="258" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">PonderNet：顶轨状态演进与独立词表损失 + 底轨条件生存链 → 负 ELBO 优化目标</text>
+
+      <rect class="tz-node" x="30" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="86" y="77" text-anchor="middle" font-size="9.5">H⁽1⁾ = T_θ(H⁽0⁾)</text><text class="tz-sub" x="86" y="93" text-anchor="middle" font-size="9">ŷ1 → L1</text><path class="tz-edge-muted" d="M 86 102 L 86 142" marker-end="url(#b2f2-zh-arr-muted)"/><rect class="tz-op" x="36" y="142" width="100" height="44" rx="8"/><text class="tz-op-text" x="86" y="160" text-anchor="middle" font-size="10">λ₁=0.2</text><text class="tz-mono" x="86" y="177" text-anchor="middle" font-size="10">p₁=0.20</text><path class="tz-edge-op" d="M 86 186 L 86 214" marker-end="url(#b2f2-zh-arr-op)"/><path class="tz-edge" stroke-width="2" d="M 142 80 L 168 80" marker-end="url(#b2f2-zh-arr)"/><path class="tz-edge-muted" d="M 136 164 L 174 164" marker-end="url(#b2f2-zh-arr-muted)"/><rect class="tz-node" x="168" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="224" y="77" text-anchor="middle" font-size="9.5">H⁽2⁾ = T_θ(H⁽1⁾)</text><text class="tz-sub" x="224" y="93" text-anchor="middle" font-size="9">ŷ2 → L2</text><path class="tz-edge-muted" d="M 224 102 L 224 142" marker-end="url(#b2f2-zh-arr-muted)"/><rect class="tz-op" x="174" y="142" width="100" height="44" rx="8"/><text class="tz-op-text" x="224" y="160" text-anchor="middle" font-size="10">λ₂=0.5</text><text class="tz-mono" x="224" y="177" text-anchor="middle" font-size="10">p₂=0.40</text><path class="tz-edge-op" d="M 224 186 L 224 214" marker-end="url(#b2f2-zh-arr-op)"/><path class="tz-edge" stroke-width="2" d="M 280 80 L 306 80" marker-end="url(#b2f2-zh-arr)"/><path class="tz-edge-muted" d="M 274 164 L 312 164" marker-end="url(#b2f2-zh-arr-muted)"/><rect class="tz-node" x="306" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="362" y="77" text-anchor="middle" font-size="9.5">H⁽3⁾ = T_θ(H⁽2⁾)</text><text class="tz-sub" x="362" y="93" text-anchor="middle" font-size="9">ŷ3 → L3</text><path class="tz-edge-muted" d="M 362 102 L 362 142" marker-end="url(#b2f2-zh-arr-muted)"/><rect class="tz-op" x="312" y="142" width="100" height="44" rx="8"/><text class="tz-op-text" x="362" y="160" text-anchor="middle" font-size="10">λ₃=1.0</text><text class="tz-mono" x="362" y="177" text-anchor="middle" font-size="10">p₃=0.40</text><path class="tz-edge-op" d="M 362 186 L 362 214" marker-end="url(#b2f2-zh-arr-op)"/>
+
+      <!-- Bottom aggregation bus connecting p_n L_n directly into ELBO card -->
+      <path class="tz-edge-op" d="M 86 214 L 470 214 L 470 184 L 488 184" marker-end="url(#b2f2-zh-arr-op)"/>
+      <text class="tz-sub" x="224" y="232" text-anchor="middle" font-size="9.5">λ_N = 1 强制归一: Σpₙ = 1</text>
+
+      <!-- Right Negative ELBO Objective Panel (explicitly connected!) -->
+      <rect class="tz-warn" x="488" y="62" width="282" height="176" rx="12"/>
+      <text class="tz-warn-text" x="629" y="90" text-anchor="middle" font-size="11">优化目标：负 ELBO（变分自由能）</text>
+      <text class="tz-mono" x="629" y="122" text-anchor="middle" font-size="11" font-weight="600">L = Σ pₙ Lₙ + β · D_KL(q_φ ‖ p_G)</text>
+      <text class="tz-sub" x="629" y="152" text-anchor="middle" font-size="10">惩罚偏差 Bias² + 步间方差 Var</text>
+      <rect class="tz-inner" x="498" y="176" width="262" height="44" rx="8"/>
+      <text class="tz-mono" x="629" y="202" text-anchor="middle" font-size="9.2">例：p=[0.2, 0.4, 0.4], L=[10, 5, 0] → 4.0</text>
+    </svg>
+      <figcaption>PonderNet 完整图景：顶轨每步独立投影求损失 $L_n$，底轨由危险率 $\lambda_n$ 连乘形成边际分布 $p_n$，共同汇聚入右侧<strong>负 ELBO（变分自由能）</strong>目标。</figcaption>
+    </figure>
+
+    <p>先验参数 $\lambda_p$ 必须锁为常数（均值步数 $1/\lambda_p$）；以右删失折叠 $N_{\max}=2, \lambda_p=0.5$ 为例，$[0.7,0.3]$ 对应 $\mathrm{KL}\approx 0.082$，而早期塌缩 $[0.99,0.01]$ 飙升至 $\mathbf{0.637}$。另需区分<strong>训练先验 KL</strong>与<strong>推理收敛 KL</strong>：后者度量相邻轮词表分布漂移 $D_{\mathrm{KL}}(P_t \,\|\, P_{t-1})$（如 $P_2=[0.6,0.1,0.3] \to P_3=[0.95,0.01,0.04]$ 时为 $0.333$，收敛至 $P_4=[0.951,0.01,0.039]$ 时降至 $1.31\times 10^{-5}$）。</p>
+    <p>停机准则清晰后，下一篇（<a href="../training-stable-loop-models/">B3</a>）解决深循环训练本身的尺度与梯度陷阱。</p>
+
+    <hr>
+
+    <h3 id="zh-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Alex Graves (2016). <em>Adaptive Computation Time for Recurrent Neural Networks</em>. <a href="https://arxiv.org/abs/1603.08983" target="_blank" rel="noopener">arXiv:1603.08983</a></li>
+      <li>Mostafa Dehghani et al. (2018). <em>Universal Transformers</em>. <a href="https://arxiv.org/abs/1807.03819" target="_blank" rel="noopener">arXiv:1807.03819</a></li>
+      <li>Andrea Banino, Jan Balaguer &amp; Charles Blundell (2021). <em>PonderNet: Learning to Ponder</em>. <a href="https://arxiv.org/abs/2107.05407" target="_blank" rel="noopener">arXiv:2107.05407</a></li>
+      <li>Jonas Geiping et al. (2025). <em>Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach</em> (Huginn-0125). <a href="https://arxiv.org/abs/2502.05171" target="_blank" rel="noopener">arXiv:2502.05171</a></li>
+      <li>Rui-Jie Zhu et al. (2025). <em>Scaling Latent Reasoning via Looped Language Models</em> (Ouro). <a href="https://arxiv.org/abs/2510.25741" target="_blank" rel="noopener">arXiv:2510.25741</a></li>
+    </ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en" hidden>
+<p><a href="../why-transformers-can-loop/?lang=en">Part B1</a> established why deep loops can transcend constant-depth circuits, immediately raising adaptive halting: easy tokens stop early, hard tokens run longer. Universal Transformer imported Graves's <strong>ACT</strong>, yet left subtle gradient traps only fully untangled by <strong>PonderNet</strong>.</p>
+
+    <hr>
+
+    <h3 id="en-sec-1"><span class="ch-idx">01</span>ACT Construction and Terminal Gradient Blindness</h3>
+    <p>Beside additive sinusoidal coordinates $H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$ (enabling step extrapolation at the price of linear coordinate drift), ACT accumulates halting gates until threshold $1-\epsilon$:</p>
+    $$\begin{aligned}
+    N &= \min\left\{ n \in \{1,\dots,T_{\max}\} \;\middle|\; \sum_{t=1}^{n} h_t \ge 1 - \epsilon \right\}, \qquad R = 1 - \sum_{t=1}^{N-1} h_t, \\
+    \rho &= N + R = N + 1 - \sum_{t=1}^{N-1} h_t, \qquad H_{\text{out}} = \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
+    \end{aligned}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 302" role="img" aria-label="ACT Dual-Rail Graph: Solid Tensor Flow vs. Dashed Scalar Halting Control">
+      <defs>
+      <marker id="b2f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b2f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b2f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b2f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b2f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="278" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">ACT Dual-Rail Graph: Solid Tensor Flow vs. Dashed Scalar Halting Control</text>
+
+      <!-- Top horizontal Tensor Track at y=104 -->
+      <rect class="tz-node" x="26" y="84" width="84" height="40" rx="8"/>
+      <text class="tz-math" x="68" y="108" text-anchor="middle" font-size="12">State H⁽ᵗ⁻¹⁾</text>
+      <path class="tz-edge" d="M 110 104 L 146 104" marker-end="url(#b2f1-en-arr)"/>
+
+      <!-- Coordinate injection separate from loop wire -->
+      <rect class="tz-warn" x="122" y="42" width="76" height="28" rx="6"/>
+      <text class="tz-warn-text" x="160" y="60" text-anchor="middle" font-size="10">Coords Pᵗ</text>
+      <path class="tz-edge-warn" d="M 160 70 L 160 90" marker-end="url(#b2f1-en-arr-warn)"/>
+
+      <circle class="tz-circle" cx="160" cy="104" r="14"/>
+      <text class="tz-label" x="160" y="109" text-anchor="middle" font-size="15" font-weight="600">+</text>
+
+      <path class="tz-edge" stroke-width="2" d="M 174 104 L 222 104" marker-end="url(#b2f1-en-arr)"/>
+      <rect class="tz-op" x="222" y="80" width="110" height="48" rx="9"/>
+      <text class="tz-op-text" x="277" y="108" text-anchor="middle" font-size="12.5">Block T_θ</text>
+
+      <!-- Main tensor H^(t) travels horizontally right to accumulator & loop-back -->
+      <path class="tz-edge" stroke-width="2" d="M 332 104 L 444 104" marker-end="url(#b2f1-en-arr)"/>
+      <text class="tz-math" x="382" y="96" text-anchor="middle" font-size="11">H⁽ᵗ⁾</text>
+
+      <!-- Loop return line cleanly above diamond & coords via y=44 on right half -->
+      <path class="tz-edge-op" d="M 382 104 L 382 48 L 204 48 L 204 98 L 174 98" marker-end="url(#b2f1-en-arr-op)"/>
+      <rect class="tz-label-bg" x="234" y="38" width="112" height="16" rx="3"/>
+      <text class="tz-op-text" x="290" y="49" text-anchor="middle" font-size="9">Loop (Σh &lt; 1−ε)</text>
+
+      <!-- Accumulator Output Box (wide 304px box, zero overflow!) -->
+      <rect class="tz-node" x="444" y="68" width="322" height="72" rx="10"/>
+      <text class="tz-label" x="605" y="88" text-anchor="middle" font-size="11" font-weight="600">Weighted Output &amp; Example</text>
+      <text class="tz-mono" x="605" y="108" text-anchor="middle" font-size="10.5">H_out = Σ hₜH⁽ᵗ⁾ + R H⁽ᴺ⁾</text>
+      <text class="tz-sub" x="605" y="128" text-anchor="middle" font-size="9.5">h=[0.4,0.4,0.5] → N=3, R=0.2, ρ=3.20</text>
+
+      <!-- Bottom Dashed Control Flow (Scalar Halting Probability) -->
+      <path class="tz-edge-muted" d="M 277 128 L 277 174" marker-end="url(#b2f1-en-arr-muted)"/>
+      <rect class="tz-node" x="206" y="174" width="142" height="40" rx="8"/>
+      <text class="tz-mono" x="277" y="198" text-anchor="middle" font-size="10.5">hₜ = σ(wₕᵀH⁽ᵗ⁾+b)</text>
+
+      <path class="tz-edge-muted" d="M 348 194 L 400 194" marker-end="url(#b2f1-en-arr-muted)"/>
+      <polygon class="tz-diamond" points="444,166 488,194 444,222 400,194"/>
+      <text class="tz-math-bold" x="444" y="198" text-anchor="middle" font-size="11">Σh ≥ 1−ε</text>
+
+      <path class="tz-edge-warn" d="M 488 194 L 542 194" marker-end="url(#b2f1-en-arr-warn)"/>
+      <rect class="tz-warn" x="542" y="174" width="224" height="40" rx="8"/>
+      <text class="tz-warn-text" x="654" y="198" text-anchor="middle" font-size="10.5">Remainder R = 1 − Σ hₜ</text>
+      <!-- Scalar weight feed arrow straight up to H_out box -->
+      <path class="tz-edge-warn" d="M 654 174 L 654 140" marker-end="url(#b2f1-en-arr-warn)"/>
+
+      <rect class="tz-inner" x="26" y="236" width="740" height="40" rx="8"/>
+      <text class="tz-sub" x="396" y="260" text-anchor="middle" font-size="10">∂ρ/∂h_N = 0 and ∂H_out/∂h_N = 0 (the triggering N-th halting gate receives zero direct gradient)</text>
+    </svg>
+      <figcaption>Dual-rail ACT computation: solid rails carry hidden tensors $H^{(t)}$ directly without passing through the scalar halting head.</figcaption>
+    </figure>
+
+    <p>Differentiating after substituting $R$ reveals why the $N$-th gate learns nothing and boundary crossings jump by $1-h_{N-1}$:</p>
+    $$\begin{aligned}
+    \frac{\partial \rho}{\partial h_t} &= -1 \;\; (t &lt; N), \qquad \frac{\partial H_{\text{out}}}{\partial h_t} = H^{(t)} - H^{(N)} \;\; (t &lt; N), \\
+    \frac{\partial \rho}{\partial h_N} &= 0, \qquad\quad\;\; \frac{\partial H_{\text{out}}}{\partial h_N} = 0
+    \end{aligned}$$
+
+    <hr>
+
+    <h3 id="en-sec-2"><span class="ch-idx">02</span>Exposing State Cancellation via Jensen's Inequality</h3>
+    <p>On $y=0$, $p=[0.5, 0.5]$, and predictions $\hat{y}_1=+10, \hat{y}_2=-10$, mixing states before computing squared loss drops the loss to <strong>0</strong>, masking $\mathrm{Var}_p(\hat{y}_t)=100$:</p>
+    $$\underbrace{\sum_{t=1}^{N} p_t (\hat{y}_t - y)^2}_{\text{PonderNet: }\mathrm{Bias}^2 + \mathrm{Var}} \;-\; \underbrace{\left(\sum_{t=1}^{N} p_t \hat{y}_t - y\right)^2}_{\text{ACT Mix: }\mathrm{Bias}^2\text{ only}} \;=\; \mathrm{Var}_{p}(\hat{y}_t) = 100 \ge 0$$
+
+    <hr>
+
+    <h3 id="en-sec-3"><span class="ch-idx">03</span>PonderNet: Two-Step Negative ELBO Derivation</h3>
+    <p>PonderNet links hazard rates $\lambda_n = \sigma(w_h^\top H^{(n)}+b_h)$ ($\lambda_{N_{\max}}=1$) into marginal halting weights $p_n = \lambda_n\prod_{j&lt;n}(1-\lambda_j)$ and applies <strong>Jensen's inequality</strong> to strictly convex $-\log(\cdot)$ against fixed geometric prior $p_G(n;\lambda_p)$:</p>
+    $$\begin{aligned}
+    -\log p_\theta(y \mid x) &= -\log \sum_{n=1}^{N_{\max}} q_\phi(n \mid x)\, \frac{p_G(n; \lambda_p)\, p_\theta(y \mid x, n)}{q_\phi(n \mid x)} \\
+    &\le \sum_{n=1}^{N_{\max}} p_n \mathcal{L}_{\text{CE}}(\hat{y}_n, y) \;+\; D_{\mathrm{KL}}\!\big(q_\phi(\cdot \mid x) \,\|\, p_G(\cdot; \lambda_p)\big)
+    \end{aligned}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 282" role="img" aria-label="PonderNet: Top Per-Step Loss Track + Bottom Survival Chain → Negative ELBO Objective">
+      <defs>
+      <marker id="b2f2-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b2f2-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b2f2-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b2f2-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b2f2-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="258" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">PonderNet: Top Per-Step Loss Track + Bottom Survival Chain → Negative ELBO Objective</text>
+
+      <rect class="tz-node" x="30" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="86" y="77" text-anchor="middle" font-size="9.5">H⁽1⁾ = T_θ(H⁽0⁾)</text><text class="tz-sub" x="86" y="93" text-anchor="middle" font-size="9">ŷ1 → L1</text><path class="tz-edge-muted" d="M 86 102 L 86 142" marker-end="url(#b2f2-en-arr-muted)"/><rect class="tz-op" x="36" y="142" width="100" height="44" rx="8"/><text class="tz-op-text" x="86" y="160" text-anchor="middle" font-size="10">λ₁=0.2</text><text class="tz-mono" x="86" y="177" text-anchor="middle" font-size="10">p₁=0.20</text><path class="tz-edge-op" d="M 86 186 L 86 214" marker-end="url(#b2f2-en-arr-op)"/><path class="tz-edge" stroke-width="2" d="M 142 80 L 168 80" marker-end="url(#b2f2-en-arr)"/><path class="tz-edge-muted" d="M 136 164 L 174 164" marker-end="url(#b2f2-en-arr-muted)"/><rect class="tz-node" x="168" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="224" y="77" text-anchor="middle" font-size="9.5">H⁽2⁾ = T_θ(H⁽1⁾)</text><text class="tz-sub" x="224" y="93" text-anchor="middle" font-size="9">ŷ2 → L2</text><path class="tz-edge-muted" d="M 224 102 L 224 142" marker-end="url(#b2f2-en-arr-muted)"/><rect class="tz-op" x="174" y="142" width="100" height="44" rx="8"/><text class="tz-op-text" x="224" y="160" text-anchor="middle" font-size="10">λ₂=0.5</text><text class="tz-mono" x="224" y="177" text-anchor="middle" font-size="10">p₂=0.40</text><path class="tz-edge-op" d="M 224 186 L 224 214" marker-end="url(#b2f2-en-arr-op)"/><path class="tz-edge" stroke-width="2" d="M 280 80 L 306 80" marker-end="url(#b2f2-en-arr)"/><path class="tz-edge-muted" d="M 274 164 L 312 164" marker-end="url(#b2f2-en-arr-muted)"/><rect class="tz-node" x="306" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="362" y="77" text-anchor="middle" font-size="9.5">H⁽3⁾ = T_θ(H⁽2⁾)</text><text class="tz-sub" x="362" y="93" text-anchor="middle" font-size="9">ŷ3 → L3</text><path class="tz-edge-muted" d="M 362 102 L 362 142" marker-end="url(#b2f2-en-arr-muted)"/><rect class="tz-op" x="312" y="142" width="100" height="44" rx="8"/><text class="tz-op-text" x="362" y="160" text-anchor="middle" font-size="10">λ₃=1.0</text><text class="tz-mono" x="362" y="177" text-anchor="middle" font-size="10">p₃=0.40</text><path class="tz-edge-op" d="M 362 186 L 362 214" marker-end="url(#b2f2-en-arr-op)"/>
+
+      <!-- Bottom aggregation bus connecting p_n L_n directly into ELBO card -->
+      <path class="tz-edge-op" d="M 86 214 L 470 214 L 470 184 L 488 184" marker-end="url(#b2f2-en-arr-op)"/>
+      <text class="tz-sub" x="224" y="232" text-anchor="middle" font-size="9.5">λ_N = 1 guarantees Σpₙ = 1</text>
+
+      <!-- Right Negative ELBO Objective Panel (explicitly connected!) -->
+      <rect class="tz-warn" x="488" y="62" width="282" height="176" rx="12"/>
+      <text class="tz-warn-text" x="629" y="90" text-anchor="middle" font-size="11">Objective: Negative ELBO (Variational Free Energy)</text>
+      <text class="tz-mono" x="629" y="122" text-anchor="middle" font-size="11" font-weight="600">L = Σ pₙ Lₙ + β · D_KL(q_φ ‖ p_G)</text>
+      <text class="tz-sub" x="629" y="152" text-anchor="middle" font-size="10">Penalizes both Bias² and Step Variance</text>
+      <rect class="tz-inner" x="498" y="176" width="262" height="44" rx="8"/>
+      <text class="tz-mono" x="629" y="202" text-anchor="middle" font-size="9.2">p=[0.2, 0.4, 0.4], L=[10, 5, 0] → L_rec=4.0</text>
+    </svg>
+      <figcaption>PonderNet architecture: independent per-step heads evaluate $L_n$ on top while the bottom hazard chain feeds weights $p_n$ into the <strong>Negative ELBO</strong> objective.</figcaption>
+    </figure>
+
+    <p>Keep $\lambda_p$ strictly fixed as a constant target (mean $1/\lambda_p$; under right-censored $N_{\max}=2, \lambda_p=0.5$, $[0.7, 0.3]$ gives $\mathrm{KL}\approx 0.082$ while collapse $[0.99, 0.01]$ spikes to $\mathbf{0.637}$), and note that test-time convergence halting measures logit drift $D_{\mathrm{KL}}(P_t \,\|\, P_{t-1})$ ($0.333$ jumping to $1.31\times 10^{-5}$ near convergence) rather than training prior KL. Next in <a href="../training-stable-loop-models/?lang=en">Part B3</a>, we stabilize deep loop dynamics.</p>
+
+    <hr>
+
+    <h3 id="en-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Alex Graves (2016). <em>Adaptive Computation Time for Recurrent Neural Networks</em>. <a href="https://arxiv.org/abs/1603.08983" target="_blank" rel="noopener">arXiv:1603.08983</a></li>
+      <li>Mostafa Dehghani et al. (2018). <em>Universal Transformers</em>. <a href="https://arxiv.org/abs/1807.03819" target="_blank" rel="noopener">arXiv:1807.03819</a></li>
+      <li>Andrea Banino, Jan Balaguer &amp; Charles Blundell (2021). <em>PonderNet: Learning to Ponder</em>. <a href="https://arxiv.org/abs/2107.05407" target="_blank" rel="noopener">arXiv:2107.05407</a></li>
+      <li>Jonas Geiping et al. (2025). <em>Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach</em> (Huginn-0125). <a href="https://arxiv.org/abs/2502.05171" target="_blank" rel="noopener">arXiv:2502.05171</a></li>
+      <li>Rui-Jie Zhu et al. (2025). <em>Scaling Latent Reasoning via Looped Language Models</em> (Ouro). <a href="https://arxiv.org/abs/2510.25741" target="_blank" rel="noopener">arXiv:2510.25741</a></li>
+    </ol>
+  </article>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '自适应停机为什么难训？从 ACT 梯度断崖到 PonderNet 变分推导', en: 'Why Adaptive Halting Breaks Gradients: From ACT to PonderNet' };
+    var pills = { zh: '循环与潜空间推理 · 第 02 篇', en: 'Looped & Latent-Depth Transformers · Part 02' };
+    var crumbs = { zh: '循环与潜空间推理', en: 'Looped & Latent-Depth Transformers' };
+    function show(lang) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var c = document.getElementById('crumb-track');
+      if (t) t.textContent = titles[lang];
+      if (p) p.textContent = pills[lang];
+      if (c) c.textContent = crumbs[lang];
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        show(lang);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+        }
+      });
+    });
+    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

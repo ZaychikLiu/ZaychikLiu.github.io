@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>动态计算为什么在 GPU 上总是不提速？Roofline 脊点与五种调度路线 / Why Dynamic Depth Rarely Speeds Up GPUs: The Roofline Ridge and Five Scheduling Patterns · Feiyang Liu</title>
+  <meta name="description" content="Deriving the H100 BF16 Roofline ridge B_crit≈295, explaining why torch.nonzero and compaction lose below B_crit, and comparing MoD, Continuous Depth Batching, and Null Experts.">
+  <meta property="og:title" content="动态计算为什么在 GPU 上总是不提速？Roofline 脊点与五种调度路线 / Why Dynamic Depth Rarely Speeds Up GPUs: The Roofline Ridge and Five Scheduling Patterns">
+  <meta property="og:description" content="Deriving the H100 BF16 Roofline ridge B_crit≈295, explaining why torch.nonzero and compaction lose below B_crit, and comparing MoD, Continuous Depth Batching, and Null Experts.">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/dynamic-compute-roofline-scheduling/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129b">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a id="crumb-track" href="../../?cat=llm-systems">LLM 推理系统算术</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill" id="series-pill">LLM 推理系统算术 · 第 03 篇</span>
+    <h1 id="post-title">动态计算为什么在 GPU 上总是不提速？Roofline 脊点与五种调度路线</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+    <div class="lang-switch" role="group" aria-label="Article language">
+      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-lang="en" aria-pressed="false">English</button>
+    </div>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#zh-sec-1">一、Roofline 脊点 B_crit</a></li>
+      <li><a href="#zh-sec-2">二、五条调度路线对比</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+    <ol>
+      <li><a href="#en-sec-1">1. Ridge Point & nonzero Trap</a></li>
+      <li><a href="#en-sec-2">2. Five Scheduling Patterns</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-sec-1">一、Roofline 脊点 B_crit</a></li>
+      <li><a href="#zh-sec-2">二、五条调度路线对比</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en" hidden>
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-sec-1">1. Ridge Point & nonzero Trap</a></li>
+      <li><a href="#en-sec-2">2. Five Scheduling Patterns</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+<p>自适应计算论文动辄展示 FLOPs 减半，部署进真实 GPU 推理引擎却经常端到端零提速。决定稀疏跳步能否转化为真实壁钟加速的，不是理论浮点运算量，而是硬件算术强度脊点 $B_{\text{crit}}$。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-1"><span class="ch-idx">01</span>算术强度脊点 $B_{\text{crit}}$ 与 <code>torch.nonzero</code> 双杀陷阱</h3>
+    <p>对 $[B, d_{\text{in}}]\times [d_{\text{in}}, d_{\text{out}}]$（BF16 $b_w=2$），算术强度 $\mathrm{AI}(B) \approx 2B/b_w$；令算力耗时等于 HBM 读权重耗时，即得 <strong>H100 SXM5（989 TFLOP/s, 3.35 TB/s）脊点 $B_{\text{crit}} \approx \mathbf{295\text{ tokens}}$</strong>。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="H100 SXM5 BF16 硬件 Roofline 模型与动态计算调度定位">
+      <defs>
+      <marker id="c3f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c3f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c3f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c3f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c3f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">H100 SXM5 BF16 硬件 Roofline 模型与动态计算调度定位</text>
+
+      <!-- Roofline Axes -->
+      <line x1="88" y1="210" x2="754" y2="210" stroke="var(--tz-edge-muted)" stroke-width="1.4"/>
+      <line x1="88" y1="54" x2="88" y2="210" stroke="var(--tz-edge-muted)" stroke-width="1.4"/>
+      <text class="tz-sub" x="421" y="238" text-anchor="middle" font-size="10">算术强度 AI ≈ 2B/b_w (FLOP / Byte)</text>
+      <text class="tz-sub" x="52" y="132" text-anchor="middle" font-size="9.5" transform="rotate(-90 52 132)">算力吞吐 (TFLOP/s)</text>
+
+      <!-- Roofline Curve: slope from (88, 206) up to ridge (440, 80), flat roof (440, 80) -> (740, 80) -->
+      <path class="tz-edge-op" stroke-width="3" d="M 94 204 L 440 80 L 742 80"/>
+
+      <!-- Ridge vertical dashed guide -->
+      <line x1="440" y1="80" x2="440" y2="210" stroke="var(--crimson)" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <circle cx="440" cy="80" r="5" fill="var(--crimson)"/>
+      <text x="440" y="68" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--crimson)">脊点 B_crit ≈ 295 tokens</text>
+
+      <text class="tz-op-text" x="242" y="120" text-anchor="middle" font-size="10" transform="rotate(-19.5 242 120)">显存带宽受限斜坡 (3.35 TB/s)</text>
+      <text class="tz-op-text" x="596" y="68" text-anchor="middle" font-size="10">Tensor Core 算力封顶 (989 TFLOP/s)</text>
+
+      <!-- Operating point 1: Decode / Early Exit -->
+      <circle cx="152" cy="183" r="5.5" fill="var(--tz-warn-stroke)"/>
+      <rect class="tz-warn" x="170" y="156" width="194" height="42" rx="7"/>
+      <text class="tz-warn-text" x="267" y="173" text-anchor="middle" font-size="9.5">Decode (B=1) / 早停 αB</text>
+      <text class="tz-sub" x="267" y="189" text-anchor="middle" font-size="8.5">仍受带宽斜坡卡死</text>
+
+      <!-- Operating point 2: CDB / Large Batch -->
+      <circle cx="596" cy="80" r="5.5" fill="var(--tz-op-stroke)"/>
+      <rect class="tz-node" x="514" y="106" width="184" height="42" rx="7"/>
+      <text class="tz-label" x="606" y="123" text-anchor="middle" font-size="9.5" font-weight="600">CDB / Prefill (B &gt; B_crit)</text>
+      <text class="tz-sub" x="606" y="139" text-anchor="middle" font-size="8.5">逼近算力屋顶</text>
+      <path class="tz-edge" d="M 596 106 L 596 86" marker-end="url(#c3f1-zh-arr)"/>
+    </svg>
+      <figcaption>H100 SXM5 BF16 Roofline 曲线：低批大小（包括早停压缩后的 $\alpha B$）依然落在显存带宽斜坡上；唯有跨过 $B_{\text{crit}} \approx 295$，节省 FLOPs 才开始转化为壁钟加速。</figcaption>
+    </figure>
+
+    <p>若仅剩 $\alpha \in (0, 1)$ 比例词活跃并试图用 <code>torch.nonzero</code> + Gather/Scatter 做紧凑重排，在 Decode 区间会遭双重反噬：（1）动态长度引发阻塞式 D2H 同步并毁掉 CUDA Graph；（2）只要 $\alpha B &gt; 0$ 仍需从 HBM 读完一整遍共享权重，反而白添 $4\alpha B d b_w$ 重排访存。唯有算力受限区才可能满足净盈亏平衡：</p>
+    $$\frac{2(1-\alpha)\, B\, P_{\text{block}}}{F_{\text{peak}}} \;>\; \frac{4\alpha\, B\, d\, b_w}{\mathrm{BW}_{\text{HBM}}} + T_{\text{sync}}$$
+
+    <hr>
+
+    <h3 id="zh-sec-2"><span class="ch-idx">02</span>五条工程调度路线对照</h3>
+    <ol>
+      <li><strong>序列级固定循环 / 按请求分档</strong>：100% 静态张量形状与 CUDA Graph 兼容，当前工业最稳妥基线；</li>
+      <li><strong>MoD（Raposo et al., 2024）</strong>：Top-$C$ 容量锁死形状但破坏自回归因果律并漏写 KV Cache，主流仍在非因果 ViT/扩散模型；</li>
+      <li><strong>Token Compaction</strong>：高批且高跳过率（$\alpha B \gg B_{\text{crit}}$）才合算；</li>
+      <li><strong>Continuous Depth Batching</strong>：将不同轮次样本拼入同一矩阵填满 $B_{\text{crit}}$，代价是二维 <code>(req_id, loop_step)</code> 分页 KV 内核复杂度高；</li>
+      <li><strong>MoE 空专家（LongCat-Flash 560B）</strong>：仅跳过 FFN 专家计算而<strong>完整保留所有 Self-Attention 与 KV Cache</strong>，靠 Z-Loss/MuP 稳训与 EP 负载均衡落地。</li>
+    </ol>
+
+    <hr>
+
+    <h3 id="zh-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Horace He (2022). <em>Making Deep Learning Go Brrrr From First Principles</em>. <a href="https://horace.io/brrr_intro.html" target="_blank" rel="noopener">horace.io</a></li>
+      <li>Google DeepMind (2024). <em>How to Scale Your Model: A Systems View of LLMs on TPUs</em>. <a href="https://jax-ml.github.io/scaling-book/" target="_blank" rel="noopener">jax-ml.github.io/scaling-book</a></li>
+      <li>David Raposo et al. (2024). <em>Mixture-of-Depths: Dynamically Allocating Compute in Transformer-based Language Models</em>. <a href="https://arxiv.org/abs/2404.02258" target="_blank" rel="noopener">arXiv:2404.02258</a></li>
+      <li>Meituan LongCat Team, Bayan, Bei Li et al. (2025). <em>LongCat-Flash Technical Report</em>. <a href="https://arxiv.org/abs/2509.01322" target="_blank" rel="noopener">arXiv:2509.01322</a></li>
+    </ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en" hidden>
+<p>Adaptive-depth benchmarks frequently showcase 50% theoretical FLOP drops that yield zero end-to-end wall-clock speedup on real GPUs. The hardware Roofline ridge point decides when sparsity turns into actual latency savings.</p>
+
+    <hr>
+
+    <h3 id="en-sec-1"><span class="ch-idx">01</span>The Roofline Ridge Point &amp; <code>torch.nonzero</code> Trap</h3>
+    <p>For <code>[B, d_in] × [d_in, d_out]</code> (BF16 $b_w=2$), $\mathrm{AI}(B) \approx 2B/b_w$; equating Tensor Core compute time against HBM weight-stream time puts the <strong>H100 SXM5 (989 TFLOP/s, 3.35 TB/s) ridge at $B_{\text{crit}} \approx \mathbf{295\text{ tokens}}$</strong>.</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="NVIDIA H100 SXM5 BF16 Hardware Roofline &amp; Dynamic Scheduling Regimes">
+      <defs>
+      <marker id="c3f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c3f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c3f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c3f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c3f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">NVIDIA H100 SXM5 BF16 Hardware Roofline &amp; Dynamic Scheduling Regimes</text>
+
+      <!-- Roofline Axes -->
+      <line x1="88" y1="210" x2="754" y2="210" stroke="var(--tz-edge-muted)" stroke-width="1.4"/>
+      <line x1="88" y1="54" x2="88" y2="210" stroke="var(--tz-edge-muted)" stroke-width="1.4"/>
+      <text class="tz-sub" x="421" y="238" text-anchor="middle" font-size="10">Arithmetic Intensity AI ≈ 2B/b_w (FLOP/Byte)</text>
+      <text class="tz-sub" x="52" y="132" text-anchor="middle" font-size="9.5" transform="rotate(-90 52 132)">Throughput (TFLOP/s)</text>
+
+      <!-- Roofline Curve: slope from (88, 206) up to ridge (440, 80), flat roof (440, 80) -> (740, 80) -->
+      <path class="tz-edge-op" stroke-width="3" d="M 94 204 L 440 80 L 742 80"/>
+
+      <!-- Ridge vertical dashed guide -->
+      <line x1="440" y1="80" x2="440" y2="210" stroke="var(--crimson)" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <circle cx="440" cy="80" r="5" fill="var(--crimson)"/>
+      <text x="440" y="68" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--crimson)">Ridge B_crit ≈ 295 tokens</text>
+
+      <text class="tz-op-text" x="242" y="120" text-anchor="middle" font-size="10" transform="rotate(-19.5 242 120)">HBM Bandwidth Slope (3.35 TB/s)</text>
+      <text class="tz-op-text" x="596" y="68" text-anchor="middle" font-size="10">Tensor Core Compute Ceiling (989 TFLOP/s)</text>
+
+      <!-- Operating point 1: Decode / Early Exit -->
+      <circle cx="152" cy="183" r="5.5" fill="var(--tz-warn-stroke)"/>
+      <rect class="tz-warn" x="170" y="156" width="194" height="42" rx="7"/>
+      <text class="tz-warn-text" x="267" y="173" text-anchor="middle" font-size="9.5">Decode (B=1) &amp; Early-Exit αB</text>
+      <text class="tz-sub" x="267" y="189" text-anchor="middle" font-size="8.5">Pinned on BW slope</text>
+
+      <!-- Operating point 2: CDB / Large Batch -->
+      <circle cx="596" cy="80" r="5.5" fill="var(--tz-op-stroke)"/>
+      <rect class="tz-node" x="514" y="106" width="184" height="42" rx="7"/>
+      <text class="tz-label" x="606" y="123" text-anchor="middle" font-size="9.5" font-weight="600">CDB / Prefill (B &gt; B_crit)</text>
+      <text class="tz-sub" x="606" y="139" text-anchor="middle" font-size="8.5">Compute-bound</text>
+      <path class="tz-edge" d="M 596 106 L 596 86" marker-end="url(#c3f1-en-arr)"/>
+    </svg>
+      <figcaption>NVIDIA H100 SXM5 BF16 Roofline: low-batch decoding (including compacted $\alpha B$) stays pinned on the HBM slope; FLOP reductions pay off only past $B_{\text{crit}} \approx 295$.</figcaption>
+    </figure>
+
+    <p>Below $B_{\text{crit}}$, Token Compaction (<code>torch.nonzero</code> + Gather/Scatter) suffers two hits: dynamic shapes break static CUDA Graphs via blocking D2H syncs, and whenever $\alpha B &gt; 0$ the GPU still streams the entire weight matrix from HBM while paying $4\alpha B d b_w$ extra copy traffic. Net gains appear only in the compute-bound regime:</p>
+    $$\frac{2(1-\alpha)\, B\, P_{\text{block}}}{F_{\text{peak}}} &gt; \frac{4\alpha\, B\, d\, b_w}{\mathrm{BW}_{\text{HBM}}} + T_{\text{sync}}$$
+
+    <hr>
+
+    <h3 id="en-sec-2"><span class="ch-idx">02</span>Five Engineering Scheduling Routes</h3>
+    <ol>
+      <li><strong>Sequence-level fixed loops / tiered queues</strong>: 100% static shapes, zero host sync, full CUDA Graph compatibility;</li>
+      <li><strong>MoD (Raposo et al., 2024)</strong>: static Top-$C$ capacity breaks autoregressive causality and skips historical KV Cache writes, fitting non-causal ViTs/diffusion far better;</li>
+      <li><strong>Token Compaction</strong>: viable only when $\alpha B \gg B_{\text{crit}}$ with missing KV states handled;</li>
+      <li><strong>Continuous Depth Batching</strong>: refills exited slots across active loop steps to clear $B_{\text{crit}}$, requiring 2D <code>(req_id, loop_step)</code> paged KV indexing;</li>
+      <li><strong>MoE Null Experts (LongCat-Flash 560B)</strong>: drops FFN compute while <strong>preserving all Self-Attention and KV Cache layers</strong>, shifting focus onto Z-Loss/MuP stability and EP balance.</li>
+    </ol>
+
+    <hr>
+
+    <h3 id="en-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Horace He (2022). <em>Making Deep Learning Go Brrrr From First Principles</em>. <a href="https://horace.io/brrr_intro.html" target="_blank" rel="noopener">horace.io</a></li>
+      <li>Google DeepMind (2024). <em>How to Scale Your Model: A Systems View of LLMs on TPUs</em>. <a href="https://jax-ml.github.io/scaling-book/" target="_blank" rel="noopener">jax-ml.github.io/scaling-book</a></li>
+      <li>David Raposo et al. (2024). <em>Mixture-of-Depths: Dynamically Allocating Compute in Transformer-based Language Models</em>. <a href="https://arxiv.org/abs/2404.02258" target="_blank" rel="noopener">arXiv:2404.02258</a></li>
+      <li>Meituan LongCat Team, Bayan, Bei Li et al. (2025). <em>LongCat-Flash Technical Report</em>. <a href="https://arxiv.org/abs/2509.01322" target="_blank" rel="noopener">arXiv:2509.01322</a></li>
+    </ol>
+  </article>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '动态计算为什么在 GPU 上总是不提速？Roofline 脊点与五种调度路线', en: 'Why Dynamic Depth Rarely Speeds Up GPUs: The Roofline Ridge and Five Scheduling Patterns' };
+    var pills = { zh: 'LLM 推理系统算术 · 第 03 篇', en: 'LLM Inference Systems · Part 03' };
+    var crumbs = { zh: 'LLM 推理系统算术', en: 'LLM Inference Systems' };
+    function show(lang) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var c = document.getElementById('crumb-track');
+      if (t) t.textContent = titles[lang];
+      if (p) p.textContent = pills[lang];
+      if (c) c.textContent = crumbs[lang];
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        show(lang);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+        }
+      });
+    });
+    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

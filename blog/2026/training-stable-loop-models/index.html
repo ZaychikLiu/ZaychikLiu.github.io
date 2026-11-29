@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>现代 Loop 怎么训稳？Pre-Norm 范数失控、Sandwich Norm 与 TBPTT 的真实张力 / Stabilizing Deep Looped Transformers: Pre-Norm Drift, Sandwich Norm, and TBPTT · Feiyang Liu</title>
+  <meta name="description" content="Deriving Pre-Norm norm drift, RMSNorm's quotient-rule Jacobian, Sandwich Norm contraction vs. the identity highway, and TBPTT(k=8) under empirical limit-cycle dynamics.">
+  <meta property="og:title" content="现代 Loop 怎么训稳？Pre-Norm 范数失控、Sandwich Norm 与 TBPTT 的真实张力 / Stabilizing Deep Looped Transformers: Pre-Norm Drift, Sandwich Norm, and TBPTT">
+  <meta property="og:description" content="Deriving Pre-Norm norm drift, RMSNorm's quotient-rule Jacobian, Sandwich Norm contraction vs. the identity highway, and TBPTT(k=8) under empirical limit-cycle dynamics.">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/training-stable-loop-models/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129b">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a id="crumb-track" href="../../?cat=loop-models">循环与潜空间推理</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill" id="series-pill">循环与潜空间推理 · 第 03 篇</span>
+    <h1 id="post-title">现代 Loop 怎么训稳？Pre-Norm 范数失控、Sandwich Norm 与 TBPTT 的真实张力</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+    <div class="lang-switch" role="group" aria-label="Article language">
+      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-lang="en" aria-pressed="false">English</button>
+    </div>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#zh-sec-1">一、前向膨胀与出口 Norm 陷阱</a></li>
+      <li><a href="#zh-sec-2">二、Sandwich Norm 的收缩张力</a></li>
+      <li><a href="#zh-sec-3">三、TBPTT(k) 与极限环矛盾</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+    <ol>
+      <li><a href="#en-sec-1">1. Norm Drift & Output-Norm Trap</a></li>
+      <li><a href="#en-sec-2">2. Sandwich Norm Tension</a></li>
+      <li><a href="#en-sec-3">3. TBPTT(k) & Limit Cycles</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-sec-1">一、前向膨胀与出口 Norm 陷阱</a></li>
+      <li><a href="#zh-sec-2">二、Sandwich Norm 的收缩张力</a></li>
+      <li><a href="#zh-sec-3">三、TBPTT(k) 与极限环矛盾</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en" hidden>
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-sec-1">1. Norm Drift & Output-Norm Trap</a></li>
+      <li><a href="#en-sec-2">2. Sandwich Norm Tension</a></li>
+      <li><a href="#en-sec-3">3. TBPTT(k) & Limit Cycles</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+<p><a href="../why-transformers-can-loop/">B1</a> 刚夸完 Pre-Norm 在残差主干留出了一条直通的恒等高速路 $I$。既然路已经修好，为什么把循环 32 轮的 Loop 模型直接用标准 Pre-Norm 训起来，深层反而会慢慢“失活”？根因在于 Pre-Norm 只管住了分支入口，却对主干范数的线性膨胀视而不见。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-1"><span class="ch-idx">01</span>前向膨胀与雅可比求导：Pre-Norm 在哪两个地方失效</h3>
+    <p>展开更新式 $h_t = h_{t-1} + \Delta_t,\; \Delta_t = f_\theta(\mathrm{RMSNorm}(h_{t-1}))$ 的模长平方：</p>
+    $$\|h_t\|_2^2 = \|h_{t-1}\|_2^2 + 2\langle h_{t-1}, \Delta_t\rangle + \|\Delta_t\|_2^2$$
+    <p>因分支输入锁在半径 $\sqrt{d}$ 球面上，增量 $\|\Delta_t\|_2$ 维持在 $\Theta(1)$。非共享层随机初始化时更新近正交，范数按 $\Theta(\sqrt{t})$ 增长；可权重共享连续调用同一 $f_\theta$ 会让交叉项持续为正（例如 $h_0=[1,1]$ 每步加对齐增量 $[1,1]$，第 32 步 $h_{32}=[33,33]$ 时新增量占主干模长只剩 $1/33 \approx \mathbf{3.03\%}$），主干范数飙升至 $\Theta(t)$。设 $\tilde{h}_{t-1}=\mathrm{RMSNorm}(h_{t-1})$，由链式法则 $\frac{\partial\Delta_t}{\partial h_{t-1}} = J_{f_\theta}(\tilde{h}_{t-1})\frac{\partial\mathrm{RMSNorm}(h_{t-1})}{\partial h_{t-1}}$ 与商法则（$\gamma=\mathbf{1}$）：</p>
+    $$\frac{\partial \mathrm{RMSNorm}(h)}{\partial h} = \frac{\sqrt{d}}{\|h\|_2}\left(I - \frac{h h^\top}{\|h\|_2^2}\right) \implies \left\|\frac{\partial \Delta_t}{\partial h_{t-1}}\right\|_2 = \mathcal{O}\!\left(\frac{1}{\|h_{t-1}\|_2}\right)$$
+    <p>前向上分支退化成微扰（<em>Curse of Depth</em>，Sun et al., 2025）；反向上尽管 $I$ 可传梯度，但位于 <code>lm_head</code> 前的全局 <strong><code>RMSNorm(h_K)</code> 导数会整体砍掉 $1/\|h_K\|_2$</strong>，且由于训练步数 $r\in[8,64]$ 跨批剧烈浮动，AdamW 历史二阶矩无法抵消瞬时缩放，固定 $1/\sqrt{2L}$ 缩尺也彻底失灵。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-2"><span class="ch-idx">02</span>Sandwich Norm 是如何亲手拆掉恒等高速路的</h3>
+    <p>除了 DeepNorm / DeepLoop（Li et al., 2026 将绑定残差指数律从 $N^{1/4}$ 收紧至 $\alpha=(2N)^{1/2},\; \beta=(8N)^{-1/2}$）外，<strong>Huginn-0125</strong> 定义 $\tilde{h}_{t-1}=\mathrm{RMSNorm}_{\text{pre}}(h_{t-1})$，在每个残差和外部再加 <code>RMSNorm_post</code> 并配合 QK-Norm 限幅：</p>
+    $$\begin{aligned}
+    h_{t-\frac{1}{2}} &= \mathrm{RMSNorm}_{\text{post}}\!\Big(h_{t-1} + \mathrm{Attn}_\theta\big(\tilde{h}_{t-1}\big)\Big), \\
+    Q &= \mathrm{RMSNorm}(W_Q \tilde{h}_{t-1}),\qquad K = \mathrm{RMSNorm}(W_K \tilde{h}_{t-1})
+    \end{aligned}$$
+    <p>设前一步已归一化至 $\mathrm{RMS}(h_{t-1})=1$，当前正交增量的分支 RMS 为 $\sigma$，则相加后长度变为 $\sqrt{1+\sigma^2}$，再由外层 Norm 除回 $1$——按照刚推出的导数，<strong>每步都在把穿过残差流的反向梯度收缩 $\frac{1}{\sqrt{1+\sigma^2}}$ 倍（且切掉径向分量）</strong>，实质上亲手拆掉了无阻尼高速路 $I$。Huginn 敢用这招，全靠下面第 3 节把反传锁死在极短的末 $k=8$ 步之内。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-3"><span class="ch-idx">03</span>自治核心、TBPTT($k$) 与极限环 vs. Neumann 级数的张力</h3>
+    <p>Huginn 删掉垂直 <code>step_embed</code>，每步用 <code>Adapter([s; e])</code> 拼接固定的题干特征 $e$，并在训练期按对数正态-泊松采样步数 $r \sim \mathrm{Poisson}(e^\tau)+1,\; \tau\sim\mathcal{N}(\log\bar{r}-\frac{1}{2}\sigma^2,\sigma^2)$（$\mathbb{E}[e^\tau]=\bar{r}=31 \implies \mathbb{E}[r]=32$）。若轨迹收敛至压缩不动点 $s^*=F_\theta(s^*; e)$（$\rho(J_F)&lt;1$），由隐函数定理（DEQ）展开梯度级数：</p>
+    $$\frac{\partial s^*}{\partial \theta} = \left(I - J_F\right)^{-1} \frac{\partial F_\theta(s^*; e)}{\partial \theta} = \sum_{m=0}^{\infty} J_F^m \frac{\partial F_\theta(s^*; e)}{\partial \theta}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 350" role="img" aria-label="一、三段式无步号自治核心（Prelude → Core × r → Coda）">
+      <defs>
+      <marker id="b3f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b3f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b3f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b3f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b3f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <!-- Top Panel (y=12..166) -->
+      <rect class="tz-outer" x="12" y="12" width="776" height="154" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">一、三段式无步号自治核心（Prelude → Core × r → Coda）</text>
+
+      <rect class="tz-node" x="26" y="70" width="112" height="46" rx="8"/>
+      <text class="tz-label" x="82" y="90" text-anchor="middle" font-size="11" font-weight="600">Prelude P(x)</text>
+      <text class="tz-sub" x="82" y="106" text-anchor="middle" font-size="9">输出固定特征 e</text>
+
+      <rect class="tz-node" x="26" y="124" width="112" height="30" rx="7"/>
+      <text class="tz-mono" x="82" y="143" text-anchor="middle" font-size="9.5">s⁽⁰⁾ ~ N(0, σ₀²)</text>
+
+      <!-- Inner Recurrent Frame y=64..156; Loop path routed at y=50 cleanly BELOW title y=34 -->
+      <rect class="tz-inner" x="160" y="64" width="466" height="92" rx="12"/>
+      <path class="tz-edge" d="M 564 82 L 564 48 L 240 48 L 240 84" marker-end="url(#b3f1-zh-arr)"/>
+      <rect class="tz-label-bg" x="304" y="39" width="196" height="16" rx="4"/>
+      <text class="tz-sub" x="402" y="51" text-anchor="middle" font-size="9">r 步自治循环（无 step_embed）</text>
+
+      <path class="tz-edge" d="M 138 92 L 184 92" marker-end="url(#b3f1-zh-arr)"/>
+      <path class="tz-edge" d="M 138 139 L 210 139 L 210 124" marker-end="url(#b3f1-zh-arr)"/>
+
+      <rect class="tz-node" x="184" y="84" width="114" height="40" rx="8"/>
+      <text class="tz-mono" x="241" y="102" text-anchor="middle" font-size="10">Adapter([s; e])</text>
+      <text class="tz-sub" x="241" y="116" text-anchor="middle" font-size="8.5">拼接融合 e</text>
+
+      <path class="tz-edge" d="M 298 104 L 330 104" marker-end="url(#b3f1-zh-arr)"/>
+      <rect class="tz-op" x="330" y="80" width="184" height="48" rx="9"/>
+      <text class="tz-op-text" x="422" y="101" text-anchor="middle" font-size="11">R_θ(· ; e) Core</text>
+      <text class="tz-sub" x="422" y="117" text-anchor="middle" font-size="9">Sandwich Norm + QK-Norm</text>
+
+      <path class="tz-edge-op" d="M 514 104 L 542 104" marker-end="url(#b3f1-zh-arr-op)"/>
+      <polygon class="tz-diamond" points="564,82 586,104 564,126 542,104"/>
+      <text class="tz-math-bold" x="564" y="108" text-anchor="middle" font-size="10.5">t&lt;r</text>
+
+      <path class="tz-edge" d="M 586 104 L 648 104" marker-end="url(#b3f1-zh-arr)"/>
+      <rect class="tz-node" x="648" y="82" width="124" height="44" rx="8"/>
+      <text class="tz-mono" x="710" y="108" text-anchor="middle" font-size="10.5">Coda → W_U</text>
+
+      <!-- Bottom Panel: Unrolled Forward (L->R) vs Backward Gradient (R->L)! -->
+      <rect class="tz-outer" x="12" y="180" width="776" height="158" rx="16"/>
+      <text class="tz-label" x="28" y="202" font-size="11.5" font-weight="600">二、时间展开计算图：前向流（紫线向右）vs. TBPTT(k=8) 反向梯度流（绿/红线向左）</text>
+
+      <!-- Time-unrolled nodes along y=224..258 -->
+      <rect class="tz-node" x="32" y="222" width="76" height="36" rx="7"/>
+      <text class="tz-mono" x="70" y="244" text-anchor="middle" font-size="10.5">P(x)→e</text>
+
+      <path class="tz-edge" d="M 108 240 L 146 240" marker-end="url(#b3f1-zh-arr)"/>
+      <rect class="tz-inner" x="146" y="222" width="144" height="36" rx="7"/>
+      <text class="tz-mono" x="218" y="244" text-anchor="middle" font-size="10">s⁽¹⁾ → … → s⁽ʳ⁻ᵏ⁾</text>
+
+      <!-- Forward edge passes cleanly from no_grad segment into last k steps (NOT blocked!) -->
+      <path class="tz-edge" stroke-width="2" d="M 290 240 L 386 240" marker-end="url(#b3f1-zh-arr)"/>
+      <text class="tz-sub" x="338" y="228" text-anchor="middle" font-size="9">前向传播 (steps 1 … r)</text>
+
+      <rect class="tz-op" x="386" y="220" width="194" height="40" rx="8"/>
+      <text class="tz-op-text" x="483" y="244" text-anchor="middle" font-size="10.5">s⁽ʳ⁻ᵏ⁺¹⁾ → … → s⁽ʳ⁾</text>
+
+      <path class="tz-edge" stroke-width="2" d="M 580 240 L 648 240" marker-end="url(#b3f1-zh-arr)"/>
+      <rect class="tz-warn" x="648" y="222" width="120" height="36" rx="8"/>
+      <text class="tz-warn-text" x="708" y="244" text-anchor="middle" font-size="11">Loss L(s⁽ʳ⁾)</text>
+
+      <!-- RIGHT-TO-LEFT BACKWARD GRADIENT ARROWS (y=282) -->
+      <path class="tz-edge-op" stroke-width="2.2" d="M 708 258 L 708 282 L 580 282" marker-end="url(#b3f1-zh-arr-op)"/>
+      <path class="tz-edge-op" stroke-width="2.2" d="M 580 282 L 386 282" marker-end="url(#b3f1-zh-arr-op)"/>
+      <text class="tz-op-text" x="483" y="298" text-anchor="middle" font-size="9.5">末 k=8 步截断反传 ≡ Σ J_Fᵐ ∂F/∂θ</text>
+
+      <!-- Red Stop-Grad Wall between s^(r-k) and s^(r-k+1) -->
+      <line x1="342" y1="266" x2="342" y2="298" stroke="var(--crimson)" stroke-width="3" stroke-linecap="round"/>
+      <text x="292" y="286" text-anchor="end" font-size="10" font-weight="600" fill="var(--crimson)">Stop-Grad 阻断墙</text>
+
+      <!-- Direct gradient bypass via fixed feature e back to Prelude P -->
+      <path class="tz-edge-warn" stroke-dasharray="5 3" d="M 540 282 L 540 318 L 70 318 L 70 258" marker-end="url(#b3f1-zh-arr-warn)"/>
+      <rect class="tz-label-bg" x="172" y="308" width="286" height="18" rx="4"/>
+      <text class="tz-warn-text" x="315" y="321" text-anchor="middle" font-size="9.5">Loss 经固定特征 e 旁路直连更新 Prelude P</text>
+    </svg>
+      <figcaption>上：三段式无步号自治循环；下：展开时间图明确区分<strong>向右前向特征流</strong>与<strong>向左 TBPTT($k=8$) 反向梯度流</strong>（在 $r-k$ 处遇到 <code>Stop-Grad</code> 阻断墙，同时靠固定特征 $e$ 旁路维持 Prelude 更新）。</figcaption>
+    </figure>
+
+    <p>将前 $r-k$ 步置于 <code>torch.no_grad()</code>、仅保留末 $k=8$ 步激活，代数上对应截断 Neumann 级数前 $k$ 项（误差 $\mathcal{O}(\rho^k)$）。不过必须诚实指出一项张力：Geiping 等人实测发现 Huginn 隐态轨迹常表现为<strong>稳定极限环（limit cycle）或周期轨道</strong>而非单点不动点——这使严格不动点级数更多充当局部直觉类比，实际训练机制仍有待更细致的动力学刻画。</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>反传策略</th><th>激活缓存显存</th><th>单步等效通行数</th><th>代价与约束</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Full BPTT</strong></td><td>$\mathcal{O}(r \cdot M_{\text{core}})$</td><td>$3r$</td><td>无偏，但显存随 $r$ 线性溢出</td></tr>
+          <tr><td><strong>Checkpointing</strong></td><td>$\mathcal{O}(M_{\text{core}} + r\cdot Bnd)$</td><td>$4r$</td><td>无偏，适用 $K=2\text{–}4$ 浅循环（Ouro / SMELT）</td></tr>
+          <tr><td><strong>TBPTT($k$)</strong></td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r+2k$（$r=32,k=8$ 无梯度占 $50\%$ 耗时）</td><td>显存封顶，$k$ 步短视偏差且需 DP 同步 $r$</td></tr>
+          <tr><td><strong>DEQ 隐函数求根</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>求根 + 线性方程求解</td><td>大模型注意力雅可比病态与收拢脆弱</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>训稳单个模型后，下一篇（<a href="../are-loop-models-worth-it/">B4</a>）正面检验关键一问：同等算力预算下，Loop 到底赢没赢？</p>
+
+    <hr>
+
+    <h3 id="zh-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Jonas Geiping et al. (2025). <em>Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach</em> (Huginn-0125). <a href="https://arxiv.org/abs/2502.05171" target="_blank" rel="noopener">arXiv:2502.05171</a></li>
+      <li>Wenfang Sun et al. (2025). <em>The Curse of Depth in Large Language Models</em>. <a href="https://arxiv.org/abs/2502.05795" target="_blank" rel="noopener">arXiv:2502.05795</a></li>
+      <li>Hongyu Wang et al. (2022). <em>DeepNet: Scaling Transformers to 1,000 Layers</em>. <a href="https://arxiv.org/abs/2203.00555" target="_blank" rel="noopener">arXiv:2203.00555</a></li>
+      <li>Shuzhen Li et al. (2026). <em>DeepLoop: Depth Scaling for Looped Transformers</em>. <a href="https://arxiv.org/abs/2607.13491" target="_blank" rel="noopener">arXiv:2607.13491</a></li>
+      <li>Mostafa Dehghani et al. (2023). <em>Scaling Vision Transformers to 22 Billion Parameters</em> (QK-Norm). <a href="https://arxiv.org/abs/2302.05442" target="_blank" rel="noopener">arXiv:2302.05442</a></li>
+      <li>Shaojie Bai, J. Zico Kolter &amp; Vladlen Koltun (2019). <em>Deep Equilibrium Models</em> (DEQ). <a href="https://arxiv.org/abs/1909.01377" target="_blank" rel="noopener">arXiv:1909.01377</a></li>
+    </ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en" hidden>
+<p>In <a href="../why-transformers-can-loop/?lang=en">Part B1</a> we credited Pre-Norm residuals with keeping an identity gradient highway $I$ intact. Why do 32-step loops under standard Pre-Norm still fade into near-identity perturbations? Because Pre-Norm normalizes branch inputs while leaving trunk norms unconstrained.</p>
+
+    <hr>
+
+    <h3 id="en-sec-1"><span class="ch-idx">01</span>Forward Drift &amp; The Output-Norm Gradient Trap</h3>
+    <p>Squaring norms on $h_t = h_{t-1} + \Delta_t$ ($\Delta_t = f_\theta(\mathrm{RMSNorm}(h_{t-1}))$):</p>
+    $$\|h_t\|_2^2 = \|h_{t-1}\|_2^2 + 2\langle h_{t-1}, \Delta_t\rangle + \|\Delta_t\|_2^2$$
+    <p>Weight-tied iterations steer $\Delta_t$ along dominant singular axes so $\langle h_{t-1},\Delta_t\rangle &gt; 0$ grows trunk norm as $\Theta(t)$ (reaching $1/33 \approx \mathbf{3.03\%}$ relative update at step 32 on $[1,1]$ increments). Letting $\tilde{h}_{t-1} = \mathrm{RMSNorm}(h_{t-1})$, chain rule $\frac{\partial \Delta_t}{\partial h_{t-1}} = J_{f_\theta}(\tilde{h}_{t-1})\,\frac{\partial \mathrm{RMSNorm}(h_{t-1})}{\partial h_{t-1}}$ paired with RMSNorm's quotient rule ($\gamma=\mathbf{1}$) gives:</p>
+    $$\frac{\partial \mathrm{RMSNorm}(h)}{\partial h} = \frac{\sqrt{d}}{\|h\|_2}\left(I - \frac{h h^\top}{\|h\|_2^2}\right) \implies \left\|\frac{\partial \Delta_t}{\partial h_{t-1}}\right\|_2 = \mathcal{O}\!\left(\frac{1}{\|h_{t-1}\|_2}\right)$$
+    <p>Meanwhile, logits pass through the final global <strong><code>RMSNorm(h_K)</code></strong> before <code>lm_head</code>, dividing the entire backward signal by $1/\|h_K\|_2$. Because stochastic recurrence depth $r \in [8, 64]$ swings $\|h_K\|_2$ wildly across steps and batches, AdamW's running second moment cannot normalize away this step-varying factor, and static $1/\sqrt{2L}$ scaling fails.</p>
+
+    <hr>
+
+    <h3 id="en-sec-2"><span class="ch-idx">02</span>Sandwich Norm vs. The Identity Highway</h3>
+    <p>Beyond DeepNorm / DeepLoop (Li et al., 2026 tighten weight-tied residual scaling from $N^{1/4}$ to $\alpha=(2N)^{1/2},\; \beta=(8N)^{-1/2}$), <strong>Huginn-0125</strong> defines $\tilde{h}_{t-1}=\mathrm{RMSNorm}_{\text{pre}}(h_{t-1})$ and wraps residual sums inside <code>RMSNorm_post</code> plus QK-Norm:</p>
+    $$\begin{aligned}
+    h_{t-\frac{1}{2}} &= \mathrm{RMSNorm}_{\text{post}}\!\Big(h_{t-1} + \mathrm{Attn}_\theta\big(\tilde{h}_{t-1}\big)\Big), \\
+    Q &= \mathrm{RMSNorm}(W_Q \tilde{h}_{t-1}),\qquad K = \mathrm{RMSNorm}(W_K \tilde{h}_{t-1})
+    \end{aligned}$$
+    <p>If normalized trunk state $\mathrm{RMS}(h_{t-1})=1$ adds an orthogonal update of RMS $\sigma$, post-norm rescales $\sqrt{1+\sigma^2} \to 1$, shrinking backward trunk gradients by $1/\sqrt{1+\sigma^2}$ every step—deliberately tearing down $I$ and relying on the $k=8$ TBPTT truncation below.</p>
+
+    <hr>
+
+    <h3 id="en-sec-3"><span class="ch-idx">03</span>TBPTT($k$) and the Limit-Cycle Tension</h3>
+    <p>Huginn drops vertical <code>step_embed</code>, concatenates fixed prompt encoding $e$ via <code>Adapter([s; e])</code> at every step, and samples $r \sim \mathrm{Poisson}(e^\tau)+1$ with $\tau \sim \mathcal{N}(\log\bar{r}-\frac{1}{2}\sigma^2, \sigma^2)$ ($\bar{r}=31 \implies \mathbb{E}[r]=32$). Whenever iterates converge to $s^*=F_\theta(s^*;e)$ ($\rho(J_F)&lt;1$), implicit differentiation expands into a Neumann series:</p>
+    $$\frac{\partial s^*}{\partial \theta} = \left(I - J_F\right)^{-1} \frac{\partial F_\theta(s^*; e)}{\partial \theta} = \sum_{m=0}^{\infty} J_F^m \frac{\partial F_\theta(s^*; e)}{\partial \theta}$$
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 350" role="img" aria-label="1. Stepless Three-Stage Loop (Prelude → Core × r → Coda)">
+      <defs>
+      <marker id="b3f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="b3f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="b3f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="b3f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="b3f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <!-- Top Panel (y=12..166) -->
+      <rect class="tz-outer" x="12" y="12" width="776" height="154" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">1. Stepless Three-Stage Loop (Prelude → Core × r → Coda)</text>
+
+      <rect class="tz-node" x="26" y="70" width="112" height="46" rx="8"/>
+      <text class="tz-label" x="82" y="90" text-anchor="middle" font-size="11" font-weight="600">Prelude P(x)</text>
+      <text class="tz-sub" x="82" y="106" text-anchor="middle" font-size="9">Fixed condition e</text>
+
+      <rect class="tz-node" x="26" y="124" width="112" height="30" rx="7"/>
+      <text class="tz-mono" x="82" y="143" text-anchor="middle" font-size="9.5">s⁽⁰⁾ ~ N(0, σ₀²)</text>
+
+      <!-- Inner Recurrent Frame y=64..156; Loop path routed at y=50 cleanly BELOW title y=34 -->
+      <rect class="tz-inner" x="160" y="64" width="466" height="92" rx="12"/>
+      <path class="tz-edge" d="M 564 82 L 564 48 L 240 48 L 240 84" marker-end="url(#b3f1-en-arr)"/>
+      <rect class="tz-label-bg" x="304" y="39" width="196" height="16" rx="4"/>
+      <text class="tz-sub" x="402" y="51" text-anchor="middle" font-size="9">r autonomous steps (no step_embed)</text>
+
+      <path class="tz-edge" d="M 138 92 L 184 92" marker-end="url(#b3f1-en-arr)"/>
+      <path class="tz-edge" d="M 138 139 L 210 139 L 210 124" marker-end="url(#b3f1-en-arr)"/>
+
+      <rect class="tz-node" x="184" y="84" width="114" height="40" rx="8"/>
+      <text class="tz-mono" x="241" y="102" text-anchor="middle" font-size="10">Adapter([s; e])</text>
+      <text class="tz-sub" x="241" y="116" text-anchor="middle" font-size="8.5">Fuse [s; e]</text>
+
+      <path class="tz-edge" d="M 298 104 L 330 104" marker-end="url(#b3f1-en-arr)"/>
+      <rect class="tz-op" x="330" y="80" width="184" height="48" rx="9"/>
+      <text class="tz-op-text" x="422" y="101" text-anchor="middle" font-size="11">R_θ(· ; e) Core</text>
+      <text class="tz-sub" x="422" y="117" text-anchor="middle" font-size="9">Sandwich Norm + QK-Norm</text>
+
+      <path class="tz-edge-op" d="M 514 104 L 542 104" marker-end="url(#b3f1-en-arr-op)"/>
+      <polygon class="tz-diamond" points="564,82 586,104 564,126 542,104"/>
+      <text class="tz-math-bold" x="564" y="108" text-anchor="middle" font-size="10.5">t&lt;r</text>
+
+      <path class="tz-edge" d="M 586 104 L 648 104" marker-end="url(#b3f1-en-arr)"/>
+      <rect class="tz-node" x="648" y="82" width="124" height="44" rx="8"/>
+      <text class="tz-mono" x="710" y="108" text-anchor="middle" font-size="10.5">Coda → W_U</text>
+
+      <!-- Bottom Panel: Unrolled Forward (L->R) vs Backward Gradient (R->L)! -->
+      <rect class="tz-outer" x="12" y="180" width="776" height="158" rx="16"/>
+      <text class="tz-label" x="28" y="202" font-size="11.5" font-weight="600">2. Unrolled Computation Graph: Forward Flow (Right) vs. TBPTT(k=8) Gradients (Left)</text>
+
+      <!-- Time-unrolled nodes along y=224..258 -->
+      <rect class="tz-node" x="32" y="222" width="76" height="36" rx="7"/>
+      <text class="tz-mono" x="70" y="244" text-anchor="middle" font-size="10.5">P(x)→e</text>
+
+      <path class="tz-edge" d="M 108 240 L 146 240" marker-end="url(#b3f1-en-arr)"/>
+      <rect class="tz-inner" x="146" y="222" width="144" height="36" rx="7"/>
+      <text class="tz-mono" x="218" y="244" text-anchor="middle" font-size="10">s⁽¹⁾ → … → s⁽ʳ⁻ᵏ⁾</text>
+
+      <!-- Forward edge passes cleanly from no_grad segment into last k steps (NOT blocked!) -->
+      <path class="tz-edge" stroke-width="2" d="M 290 240 L 386 240" marker-end="url(#b3f1-en-arr)"/>
+      <text class="tz-sub" x="338" y="228" text-anchor="middle" font-size="9">Forward states (steps 1 … r)</text>
+
+      <rect class="tz-op" x="386" y="220" width="194" height="40" rx="8"/>
+      <text class="tz-op-text" x="483" y="244" text-anchor="middle" font-size="10.5">s⁽ʳ⁻ᵏ⁺¹⁾ → … → s⁽ʳ⁾</text>
+
+      <path class="tz-edge" stroke-width="2" d="M 580 240 L 648 240" marker-end="url(#b3f1-en-arr)"/>
+      <rect class="tz-warn" x="648" y="222" width="120" height="36" rx="8"/>
+      <text class="tz-warn-text" x="708" y="244" text-anchor="middle" font-size="11">Loss L(s⁽ʳ⁾)</text>
+
+      <!-- RIGHT-TO-LEFT BACKWARD GRADIENT ARROWS (y=282) -->
+      <path class="tz-edge-op" stroke-width="2.2" d="M 708 258 L 708 282 L 580 282" marker-end="url(#b3f1-en-arr-op)"/>
+      <path class="tz-edge-op" stroke-width="2.2" d="M 580 282 L 386 282" marker-end="url(#b3f1-en-arr-op)"/>
+      <text class="tz-op-text" x="483" y="298" text-anchor="middle" font-size="9.5">Last k=8 backprop ≡ Σ J_Fᵐ ∂F/∂θ</text>
+
+      <!-- Red Stop-Grad Wall between s^(r-k) and s^(r-k+1) -->
+      <line x1="342" y1="266" x2="342" y2="298" stroke="var(--crimson)" stroke-width="3" stroke-linecap="round"/>
+      <text x="292" y="286" text-anchor="end" font-size="10" font-weight="600" fill="var(--crimson)">Stop-Grad Wall</text>
+
+      <!-- Direct gradient bypass via fixed feature e back to Prelude P -->
+      <path class="tz-edge-warn" stroke-dasharray="5 3" d="M 540 282 L 540 318 L 70 318 L 70 258" marker-end="url(#b3f1-en-arr-warn)"/>
+      <rect class="tz-label-bg" x="172" y="308" width="286" height="18" rx="4"/>
+      <text class="tz-warn-text" x="315" y="321" text-anchor="middle" font-size="9.5">Direct gradient bypass via e updates Prelude P</text>
+    </svg>
+      <figcaption>Top: stepless three-stage loop. Bottom: unrolled graph separating <strong>left-to-right forward states</strong> from <strong>right-to-left TBPTT($k=8$) gradients</strong>, stopped at step $r-k$ while $e$ bypasses directly to Prelude $P$.</figcaption>
+    </figure>
+
+    <p>Running steps $1 \dots r-k$ under <code>torch.no_grad()</code> and retaining activations only for the final $k=8$ steps mimics an order-$k$ Neumann truncation ($\mathcal{O}(\rho^k)$ error), while fixed $e$ passes direct gradients back to Prelude $P$. Empirical Huginn trajectories frequently follow <strong>stable limit cycles rather than single fixed points $s^*$</strong>, meaning TBPTT($k$) acts pragmatically as a truncated trajectory refiner rather than literal DEQ inversion.</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr><th>Backprop Strategy</th><th>Activation VRAM</th><th>Step Compute (1× = core fwd)</th><th>Trade-Off &amp; Scope</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Full BPTT</strong></td><td>$\mathcal{O}(r \cdot M_{\text{core}})$</td><td>$3r$</td><td>Unbiased, linear VRAM blowup in $r$</td></tr>
+          <tr><td><strong>Checkpointing</strong></td><td>$\mathcal{O}(M_{\text{core}} + r\cdot Bnd)$</td><td>$4r$</td><td>Unbiased for shallow $K=2\text{–}4$ loops (Ouro / SMELT)</td></tr>
+          <tr><td><strong>TBPTT($k$)</strong></td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r+2k$ (50% in <code>no_grad</code> at $r=32,k=8$)</td><td>Bounded VRAM; horizon bias &amp; DP sync of $r$</td></tr>
+          <tr><td><strong>DEQ Implicit Solve</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>Root find + linear solve</td><td>Attention Jacobians ill-conditioned at scale</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Next: <a href="../are-loop-models-worth-it/?lang=en">Part B4</a> audits whether loops actually win under matched compute budgets.</p>
+
+    <hr>
+
+    <h3 id="en-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Jonas Geiping et al. (2025). <em>Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach</em> (Huginn-0125). <a href="https://arxiv.org/abs/2502.05171" target="_blank" rel="noopener">arXiv:2502.05171</a></li>
+      <li>Wenfang Sun et al. (2025). <em>The Curse of Depth in Large Language Models</em>. <a href="https://arxiv.org/abs/2502.05795" target="_blank" rel="noopener">arXiv:2502.05795</a></li>
+      <li>Hongyu Wang et al. (2022). <em>DeepNet: Scaling Transformers to 1,000 Layers</em>. <a href="https://arxiv.org/abs/2203.00555" target="_blank" rel="noopener">arXiv:2203.00555</a></li>
+      <li>Shuzhen Li, Yifan Zhang, Jiacheng Guo et al. (2026). <em>DeepLoop: Depth Scaling for Looped Transformers</em>. <a href="https://arxiv.org/abs/2607.13491" target="_blank" rel="noopener">arXiv:2607.13491</a></li>
+      <li>Mostafa Dehghani et al. (2023). <em>Scaling Vision Transformers to 22 Billion Parameters</em> (QK-Norm). <a href="https://arxiv.org/abs/2302.05442" target="_blank" rel="noopener">arXiv:2302.05442</a></li>
+      <li>Shaojie Bai, J. Zico Kolter &amp; Vladlen Koltun (2019). <em>Deep Equilibrium Models</em> (DEQ). <a href="https://arxiv.org/abs/1909.01377" target="_blank" rel="noopener">arXiv:1909.01377</a></li>
+    </ol>
+  </article>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '现代 Loop 怎么训稳？Pre-Norm 范数失控、Sandwich Norm 与 TBPTT 的真实张力', en: 'Stabilizing Deep Looped Transformers: Pre-Norm Drift, Sandwich Norm, and TBPTT' };
+    var pills = { zh: '循环与潜空间推理 · 第 03 篇', en: 'Looped & Latent-Depth Transformers · Part 03' };
+    var crumbs = { zh: '循环与潜空间推理', en: 'Looped & Latent-Depth Transformers' };
+    function show(lang) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var c = document.getElementById('crumb-track');
+      if (t) t.textContent = titles[lang];
+      if (p) p.textContent = pills[lang];
+      if (c) c.textContent = crumbs[lang];
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        show(lang);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+        }
+      });
+    });
+    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

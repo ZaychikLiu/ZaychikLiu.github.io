@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>32K Prefill 的瞬时激活账本与 Chunked Prefill 的二次重读代价 / 32K Prefill Activation Lifecycles and the Quadratic IO Cost of Chunked Prefill · Feiyang Liu</title>
+  <meta name="description" content="Operator-by-operator 32K Prefill memory lifecycle on 70B GQA-8, showing how Chunked Prefill cuts peak activations M× at the cost of M× weight scans and (N²/2C)κ KV rereads.">
+  <meta property="og:title" content="32K Prefill 的瞬时激活账本与 Chunked Prefill 的二次重读代价 / 32K Prefill Activation Lifecycles and the Quadratic IO Cost of Chunked Prefill">
+  <meta property="og:description" content="Operator-by-operator 32K Prefill memory lifecycle on 70B GQA-8, showing how Chunked Prefill cuts peak activations M× at the cost of M× weight scans and (N²/2C)κ KV rereads.">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129b">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a id="crumb-track" href="../../?cat=llm-systems">LLM 推理系统算术</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill" id="series-pill">LLM 推理系统算术 · 第 02 篇</span>
+    <h1 id="post-title">32K Prefill 的瞬时激活账本与 Chunked Prefill 的二次重读代价</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+    <div class="lang-switch" role="group" aria-label="Article language">
+      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-lang="en" aria-pressed="false">English</button>
+    </div>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#zh-sec-1">一、32K 逐算子生命周期</a></li>
+      <li><a href="#zh-sec-2">二、Chunked Prefill 三笔账</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+    <ol>
+      <li><a href="#en-sec-1">1. 32K Tensor Lifecycle</a></li>
+      <li><a href="#en-sec-2">2. Chunked Prefill IO Cost</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-sec-1">一、32K 逐算子生命周期</a></li>
+      <li><a href="#zh-sec-2">二、Chunked Prefill 三笔账</a></li>
+      <li><a href="#zh-references">References</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en" hidden>
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-sec-1">1. 32K Tensor Lifecycle</a></li>
+      <li><a href="#en-sec-2">2. Chunked Prefill IO Cost</a></li>
+      <li><a href="#en-references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+<p>即使静态容量账算下来放得下 70B 权重与 10 GiB KV，跑一条 8 并发 32K Prefill 还是经常中途 OOM。问题出在生命周期完全不同的两类张量：SwiGLU 撑起的瞬时激活高塔，与跨层累加的持久 KV 池。</p>
+
+    <hr>
+
+    <h3 id="zh-sec-1"><span class="ch-idx">01</span>TP 分片视角下的 32K Prefill 逐算子生命周期</h3>
+    <p>以 80 层 70B GQA-8（$d=8192, d_{\text{ffn}}=28672$, BF16, TP=$T_p$）处理 $N=32{,}768$ 为例：FlashAttention 用片上 SRAM 分块绕过了 $128\text{ GiB}$（FP32 $256\text{ GiB}$）全局分数矩阵；SwiGLU Gate+Up（各 $1.75\text{ GiB}$）叠残差构成约 <strong>$4.5\text{--}5\text{ GiB}$</strong>（$\div T_p$）的单层瞬时峰值并在出层后原地释放给下层复用；而真正跨 80 层线性堆到 <strong>$10\text{ GiB}$</strong> 的是持久 KV Cache，出口 LM Head 切片仅耗时与占位 <strong>$256\text{ KiB}$</strong>（避开 $8\text{–}16\text{ GiB}$ 全量 logits）。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 282" role="img" aria-label="70B (TP=T_p) 第 ℓ 层 32K Prefill 张量生命周期：瞬时池复用 vs. 持久 KV 线性累加">
+      <defs>
+      <marker id="c2f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c2f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c2f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c2f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c2f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="258" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">70B (TP=T_p) 第 ℓ 层 32K Prefill 张量生命周期：瞬时池复用 vs. 持久 KV 线性累加</text>
+
+      <!-- Per-layer transient arena enclosure -->
+      <rect class="tz-inner" x="24" y="48" width="548" height="146" rx="12" stroke-dasharray="5 3"/>
+      <text class="tz-sub" x="298" y="68" text-anchor="middle" font-size="9.5">单层瞬时激活池（逐层覆盖复用，不随层数 L 累乘）</text>
+
+      <rect class="tz-node" x="38" y="88" width="128" height="58" rx="8"/>
+      <text class="tz-label" x="102" y="110" text-anchor="middle" font-size="10.5" font-weight="600">Q, K, V 投影</text>
+      <text class="tz-mono" x="102" y="128" text-anchor="middle" font-size="9">K,V: 128M/层 (÷T_p)</text>
+
+      <path class="tz-edge" d="M 166 117 L 194 117" marker-end="url(#c2f1-zh-arr)"/>
+
+      <rect class="tz-op" x="194" y="88" width="144" height="58" rx="9"/>
+      <text class="tz-op-text" x="266" y="110" text-anchor="middle" font-size="11">FlashAttention</text>
+      <text class="tz-sub" x="266" y="128" text-anchor="middle" font-size="9">SRAM 分块避 O(N²)</text>
+
+      <path class="tz-edge" d="M 338 117 L 366 117" marker-end="url(#c2f1-zh-arr)"/>
+
+      <rect class="tz-warn" x="366" y="84" width="190" height="66" rx="9"/>
+      <text class="tz-warn-text" x="461" y="108" text-anchor="middle" font-size="10.5">SwiGLU FFN 峰值</text>
+      <text class="tz-mono" x="461" y="128" text-anchor="middle" font-size="9">Gate+Up ~4.5–5 GiB (÷T_p)</text>
+
+      <!-- Reuse arc at bottom of arena y=172 -->
+      <path class="tz-edge-muted" d="M 461 150 L 461 174 L 266 174" marker-end="url(#c2f1-zh-arr-muted)"/>
+      <text class="tz-sub" x="364" y="186" text-anchor="middle" font-size="8.5">Free &amp; Reuse next layer</text>
+
+      <!-- Exit arrow straight from FFN right edge x=556 out of arena (ZERO 10px gap!) to LM Head x=596 -->
+      <path class="tz-edge" stroke-width="2" d="M 556 117 L 596 117" marker-end="url(#c2f1-zh-arr)"/>
+
+      <!-- Widened LM Head Box (180px wide, 2-line clean formula!) -->
+      <rect class="tz-node" x="596" y="82" width="178" height="70" rx="9"/>
+      <text class="tz-label" x="685" y="103" text-anchor="middle" font-size="10.5" font-weight="600">LM Head 末位切片</text>
+      <text class="tz-mono" x="685" y="121" text-anchor="middle" font-size="9.5">[1, 8192] × V_128K</text>
+      <text class="tz-sub" x="685" y="139" text-anchor="middle" font-size="9">仅 256 KiB (避全量 8-16G)</text>
+
+      <!-- KV write branch directly from Q,K,V projection down to Persistent Pool -->
+      <path class="tz-edge-op" stroke-width="2" d="M 102 146 L 102 224 L 136 224" marker-end="url(#c2f1-zh-arr-op)"/>
+      <rect class="tz-op" x="136" y="206" width="638" height="44" rx="9"/>
+      <text class="tz-op-text" x="455" y="232" text-anchor="middle" font-size="10.5">持久 HBM KV Cache 池：Σ K,V = 80 × 128 MiB = 10 GiB (单卡 10/T_p GiB)</text>
+    </svg>
+      <figcaption><code>Q, K, V 投影</code> 分流持久化 KV 池；虚线框内瞬时激活池由 80 层循环复用，不跨层累加。</figcaption>
+    </figure>
+
+    <hr>
+
+    <h3 id="zh-sec-2"><span class="ch-idx">02</span>Chunked Prefill：削平峰值背后的二次 KV 重读代价</h3>
+    <p>将长度 $N$ 拆为 $M=N/C$ 块（如 $16 \times 2048$，Sarathi-Serve）可把 SwiGLU 峰值从 $\sim 5\text{ GiB}$ 压至 $\sim 300\text{ MiB}$ 并顺带搭车推进 Decode 消除 ITL 尖刺。但它付出三笔清晰代价：（1）持久 KV 仍为 $10\text{ GiB}$；（2）第 $m$ 块须从 HBM 重读前 $m-1$ 块历史 KV，构成三角形累加流量 $\frac{M(M-1)}{2}C\kappa \approx \frac{N^2}{2C}\kappa$；（3）每块均须重读一遍权重 $M_W$，迫使 $C \ge B_{\text{crit}}$（$512\text{–}2048$）。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 246" role="img" aria-label="Full Prefill vs. Chunked Prefill：用三角形历史 KV 重读楼梯换取激活削峰">
+      <defs>
+      <marker id="c2f2-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c2f2-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c2f2-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c2f2-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c2f2-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="222" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Full Prefill vs. Chunked Prefill：用三角形历史 KV 重读楼梯换取激活削峰</text>
+
+      <!-- Left: Full Prefill Tall Activation Tower -->
+      <rect class="tz-inner" x="24" y="46" width="276" height="174" rx="12"/>
+      <text class="tz-label" x="162" y="66" text-anchor="middle" font-size="10.5" font-weight="600">Full Prefill (1 次全长扫权重)</text>
+      <rect class="tz-warn" x="108" y="78" width="108" height="100" rx="8"/>
+      <text class="tz-warn-text" x="162" y="124" text-anchor="middle" font-size="10">~5 GiB</text>
+      <text class="tz-sub" x="162" y="142" text-anchor="middle" font-size="8.5">峰值激活 ~5 GiB (高塔)</text>
+      <text class="tz-sub" x="162" y="206" text-anchor="middle" font-size="9.5">历史 KV 读取 1 遍 · 权重读 1 遍</text>
+
+      <!-- Right: Chunked Prefill Flat Activation + Triangular KV Reread Staircase -->
+      <rect class="tz-inner" x="314" y="46" width="462" height="174" rx="12"/>
+      <text class="tz-label" x="545" y="66" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (M 块 × C=2048)</text>
+      <text class="tz-op-text" x="545" y="106" text-anchor="middle" font-size="9.5">瞬时激活压平至 1/M (~300 MiB)</text>
+      <rect class="tz-node" x="344" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="344" y="170" width="42" height="8" rx="3"/><text class="tz-mono" x="365" y="192" text-anchor="middle" font-size="8.5">C1</text><rect class="tz-node" x="396" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="396" y="162" width="42" height="16" rx="3"/><text class="tz-mono" x="417" y="192" text-anchor="middle" font-size="8.5">C2</text><rect class="tz-node" x="448" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="448" y="154" width="42" height="24" rx="3"/><text class="tz-mono" x="469" y="192" text-anchor="middle" font-size="8.5">C3</text><rect class="tz-node" x="500" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="500" y="146" width="42" height="32" rx="3"/><text class="tz-mono" x="521" y="192" text-anchor="middle" font-size="8.5">C4</text><rect class="tz-node" x="552" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="552" y="138" width="42" height="40" rx="3"/><text class="tz-mono" x="573" y="192" text-anchor="middle" font-size="8.5">C5</text><rect class="tz-node" x="604" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="604" y="130" width="42" height="48" rx="3"/><text class="tz-mono" x="625" y="192" text-anchor="middle" font-size="8.5">C6</text><rect class="tz-node" x="656" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="656" y="122" width="42" height="56" rx="3"/><text class="tz-mono" x="677" y="192" text-anchor="middle" font-size="8.5">C7</text><rect class="tz-node" x="708" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="708" y="114" width="42" height="64" rx="3"/><text class="tz-mono" x="729" y="192" text-anchor="middle" font-size="8.5">C8</text>
+      <text class="tz-warn-text" x="545" y="210" text-anchor="middle" font-size="9">代价：三角楼梯面积 ≈ (N²/2C)·κ 重读历史 KV，权重读 M 遍（需 C ≥ B_crit）</text>
+    </svg>
+      <figcaption>Chunked Prefill 用右侧阶梯状递增的历史 KV 重读流量 $(N^2/2C)\kappa$ 与 $M$ 遍权重加载，换取 $M\times$ 的激活削峰与平稳 ITL。</figcaption>
+    </figure>
+
+    <p>下一篇（<a href="../dynamic-compute-roofline-scheduling/">C3</a>）用 Roofline 模型定量解释 $C \ge B_{\text{crit}}$ 以及为何按词早停在 GPU 上经常不提速。</p>
+
+    <hr>
+
+    <h3 id="zh-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Tri Dao et al. (2022). <em>FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</em>. <a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">arXiv:2205.14135</a></li>
+      <li>Amey Agrawal et al. (2024). <em>Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve</em> (Chunked Prefill). <a href="https://arxiv.org/abs/2403.02310" target="_blank" rel="noopener">arXiv:2403.02310</a></li>
+      <li>Woosuk Kwon et al. (2023). <em>Efficient Memory Management for Large Language Model Serving with PagedAttention</em> (vLLM). <a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arXiv:2309.06180</a></li>
+    </ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en" hidden>
+<p>Static VRAM budgets may comfortably fit 70B weights and 10 GiB KV, yet batches of 32K prompts still crash mid-prefill. Two dynamic tensor pools explain why: transient per-layer SwiGLU spikes and the quadratic IO cost of flattening them.</p>
+
+    <hr>
+
+    <h3 id="en-sec-1"><span class="ch-idx">01</span>Layer-$\ell$ 32K Prefill Lifecycle Under TP Sharding</h3>
+    <p>On an 80-layer 70B GQA-8 model ($N=32{,}768$, $d=8192, d_{\text{ffn}}=28672$, BF16, TP=$T_p$), FlashAttention stays in SRAM to avoid $128\text{–}256\text{ GiB}$ score tensors; SwiGLU Gate+Up (1.75 GiB each) drives a <strong>~4.5–5 GiB</strong> ($\div T_p$) transient peak immediately reclaimed between layers (MoE Top-$k$ cloning scales the row budget accordingly); persistent KV stacks linearly across 80 layers to <strong>10 GiB</strong>; and final-token slicing at LM Head uses <strong>256 KiB</strong> instead of $8\text{–}16\text{ GiB}$.</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 282" role="img" aria-label="70B (TP=T_p) Layer-ℓ 32K Prefill Lifecycle: Reusable Arena vs. Persistent KV">
+      <defs>
+      <marker id="c2f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c2f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c2f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c2f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c2f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="258" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">70B (TP=T_p) Layer-ℓ 32K Prefill Lifecycle: Reusable Arena vs. Persistent KV</text>
+
+      <!-- Per-layer transient arena enclosure -->
+      <rect class="tz-inner" x="24" y="48" width="548" height="146" rx="12" stroke-dasharray="5 3"/>
+      <text class="tz-sub" x="298" y="68" text-anchor="middle" font-size="9.5">Per-layer transient activation arena (reused across all L layers)</text>
+
+      <rect class="tz-node" x="38" y="88" width="128" height="58" rx="8"/>
+      <text class="tz-label" x="102" y="110" text-anchor="middle" font-size="10.5" font-weight="600">Q, K, V Proj</text>
+      <text class="tz-mono" x="102" y="128" text-anchor="middle" font-size="9">K,V: 128M/L (÷T_p)</text>
+
+      <path class="tz-edge" d="M 166 117 L 194 117" marker-end="url(#c2f1-en-arr)"/>
+
+      <rect class="tz-op" x="194" y="88" width="144" height="58" rx="9"/>
+      <text class="tz-op-text" x="266" y="110" text-anchor="middle" font-size="11">FlashAttention</text>
+      <text class="tz-sub" x="266" y="128" text-anchor="middle" font-size="9">SRAM tile (no O(N²))</text>
+
+      <path class="tz-edge" d="M 338 117 L 366 117" marker-end="url(#c2f1-en-arr)"/>
+
+      <rect class="tz-warn" x="366" y="84" width="190" height="66" rx="9"/>
+      <text class="tz-warn-text" x="461" y="108" text-anchor="middle" font-size="10.5">SwiGLU FFN Peak</text>
+      <text class="tz-mono" x="461" y="128" text-anchor="middle" font-size="9">Gate+Up ~4.5–5 GiB (÷T_p)</text>
+
+      <!-- Reuse arc at bottom of arena y=172 -->
+      <path class="tz-edge-muted" d="M 461 150 L 461 174 L 266 174" marker-end="url(#c2f1-en-arr-muted)"/>
+      <text class="tz-sub" x="364" y="186" text-anchor="middle" font-size="8.5">Free &amp; Reuse next layer</text>
+
+      <!-- Exit arrow straight from FFN right edge x=556 out of arena (ZERO 10px gap!) to LM Head x=596 -->
+      <path class="tz-edge" stroke-width="2" d="M 556 117 L 596 117" marker-end="url(#c2f1-en-arr)"/>
+
+      <!-- Widened LM Head Box (180px wide, 2-line clean formula!) -->
+      <rect class="tz-node" x="596" y="82" width="178" height="70" rx="9"/>
+      <text class="tz-label" x="685" y="103" text-anchor="middle" font-size="10.5" font-weight="600">LM Head Last Slice</text>
+      <text class="tz-mono" x="685" y="121" text-anchor="middle" font-size="9.5">[1, 8192] × V_128K</text>
+      <text class="tz-sub" x="685" y="139" text-anchor="middle" font-size="9">256 KiB (vs. 8–16G full)</text>
+
+      <!-- KV write branch directly from Q,K,V projection down to Persistent Pool -->
+      <path class="tz-edge-op" stroke-width="2" d="M 102 146 L 102 224 L 136 224" marker-end="url(#c2f1-en-arr-op)"/>
+      <rect class="tz-op" x="136" y="206" width="638" height="44" rx="9"/>
+      <text class="tz-op-text" x="455" y="232" text-anchor="middle" font-size="10.5">Persistent HBM KV Pool: 80 × 128 MiB = 10 GiB total (10/T_p GiB/GPU)</text>
+    </svg>
+      <figcaption>The <code>Q, K, V</code> projection appends to the persistent HBM KV pool while the dashed transient activation arena is freed and reused every layer.</figcaption>
+    </figure>
+
+    <hr>
+
+    <h3 id="en-sec-2"><span class="ch-idx">02</span>Chunked Prefill: Quadratic KV Rereads vs. Flat Peaks</h3>
+    <p>Splitting length $N$ into $M=N/C$ chunks (e.g., $16 \times 2048$, Sarathi-Serve) slashes transient peaks $1/M$ (~5 GiB → ~300 MiB) and lets Decode piggyback without ITL spikes. Its three IO costs: (1) total persistent KV stays 10 GiB; (2) chunk $m$ re-reads $(m-1)C$ prior KV tokens from HBM for triangular IO $\frac{M(M-1)}{2}C\kappa \approx \frac{N^2}{2C}\kappa$; and (3) every chunk reloads weights ($M\cdot M_W$), keeping $C \ge B_{\text{crit}}$ (512–2048).</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 800 246" role="img" aria-label="Full vs. Chunked Prefill: Trading Triangular History KV Rereads for Flat Activation Peaks">
+      <defs>
+      <marker id="c2f2-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c2f2-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c2f2-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c2f2-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c2f2-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="222" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Full vs. Chunked Prefill: Trading Triangular History KV Rereads for Flat Activation Peaks</text>
+
+      <!-- Left: Full Prefill Tall Activation Tower -->
+      <rect class="tz-inner" x="24" y="46" width="276" height="174" rx="12"/>
+      <text class="tz-label" x="162" y="66" text-anchor="middle" font-size="10.5" font-weight="600">Full Prefill (1× weight scan)</text>
+      <rect class="tz-warn" x="108" y="78" width="108" height="100" rx="8"/>
+      <text class="tz-warn-text" x="162" y="124" text-anchor="middle" font-size="10">~5 GiB</text>
+      <text class="tz-sub" x="162" y="142" text-anchor="middle" font-size="8.5">Peak activation ~5 GiB</text>
+      <text class="tz-sub" x="162" y="206" text-anchor="middle" font-size="9.5">1× KV sweep · 1× weight sweep</text>
+
+      <!-- Right: Chunked Prefill Flat Activation + Triangular KV Reread Staircase -->
+      <rect class="tz-inner" x="314" y="46" width="462" height="174" rx="12"/>
+      <text class="tz-label" x="545" y="66" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (M chunks × C=2048)</text>
+      <text class="tz-op-text" x="545" y="106" text-anchor="middle" font-size="9.5">Peak flattened 1/M (~300 MiB)</text>
+      <rect class="tz-node" x="344" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="344" y="170" width="42" height="8" rx="3"/><text class="tz-mono" x="365" y="192" text-anchor="middle" font-size="8.5">C1</text><rect class="tz-node" x="396" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="396" y="162" width="42" height="16" rx="3"/><text class="tz-mono" x="417" y="192" text-anchor="middle" font-size="8.5">C2</text><rect class="tz-node" x="448" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="448" y="154" width="42" height="24" rx="3"/><text class="tz-mono" x="469" y="192" text-anchor="middle" font-size="8.5">C3</text><rect class="tz-node" x="500" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="500" y="146" width="42" height="32" rx="3"/><text class="tz-mono" x="521" y="192" text-anchor="middle" font-size="8.5">C4</text><rect class="tz-node" x="552" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="552" y="138" width="42" height="40" rx="3"/><text class="tz-mono" x="573" y="192" text-anchor="middle" font-size="8.5">C5</text><rect class="tz-node" x="604" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="604" y="130" width="42" height="48" rx="3"/><text class="tz-mono" x="625" y="192" text-anchor="middle" font-size="8.5">C6</text><rect class="tz-node" x="656" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="656" y="122" width="42" height="56" rx="3"/><text class="tz-mono" x="677" y="192" text-anchor="middle" font-size="8.5">C7</text><rect class="tz-node" x="708" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="708" y="114" width="42" height="64" rx="3"/><text class="tz-mono" x="729" y="192" text-anchor="middle" font-size="8.5">C8</text>
+      <text class="tz-warn-text" x="545" y="210" text-anchor="middle" font-size="9">Cost: Triangular reread staircase ≈ (N²/2C)·κ + M× weight reads (needs C ≥ B_crit)</text>
+    </svg>
+      <figcaption>Full Prefill pays one weight sweep under a ~5 GiB peak; Chunked Prefill flattens the peak at the cost of a triangular historical KV reread staircase.</figcaption>
+    </figure>
+
+    <p>Next: <a href="../dynamic-compute-roofline-scheduling/?lang=en">Part C3</a> explains the $B_{\text{crit}}$ ridge on the GPU Roofline.</p>
+
+    <hr>
+
+    <h3 id="en-references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Tri Dao et al. (2022). <em>FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</em>. <a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">arXiv:2205.14135</a></li>
+      <li>Amey Agrawal et al. (2024). <em>Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve</em> (Chunked Prefill). <a href="https://arxiv.org/abs/2403.02310" target="_blank" rel="noopener">arXiv:2403.02310</a></li>
+      <li>Woosuk Kwon et al. (2023). <em>Efficient Memory Management for Large Language Model Serving with PagedAttention</em> (vLLM). <a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arXiv:2309.06180</a></li>
+    </ol>
+  </article>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '32K Prefill 的瞬时激活账本与 Chunked Prefill 的二次重读代价', en: '32K Prefill Activation Lifecycles and the Quadratic IO Cost of Chunked Prefill' };
+    var pills = { zh: 'LLM 推理系统算术 · 第 02 篇', en: 'LLM Inference Systems · Part 02' };
+    var crumbs = { zh: 'LLM 推理系统算术', en: 'LLM Inference Systems' };
+    function show(lang) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var c = document.getElementById('crumb-track');
+      if (t) t.textContent = titles[lang];
+      if (p) p.textContent = pills[lang];
+      if (c) c.textContent = crumbs[lang];
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        show(lang);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+        }
+      });
+    });
+    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

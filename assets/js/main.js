@@ -1300,65 +1300,110 @@
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（01）：Transformer 基础、现代组件与位置编码演进',
-        hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'llm transformer rope nope kda mha ffn rmsnorm swiglu gqa architecture',
+        title: '现代 Decoder Block 为什么收束成今天这样？',
+        hint: 'Nov 2026 · 序列建模基石 A1',
+        keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture',
         run: function () {
-          location.href = 'blog/2026/llm-architecture-01/';
+          location.href = 'blog/2026/modern-decoder-block/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（02）：为什么 Transformer 能循环——残差流、有效深度与理论边界',
-        hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'loop residual stream effective depth tc0 nc1 barrington s5 dyck universal transformer',
+        title: 'RoPE 的复数推导、外推补丁与四笔长上下文账',
+        hint: 'Nov 2026 · 序列建模基石 A2',
+        keywords: 'rope rotary embedding pi ntk yarn attention sink mla decoupling',
         run: function () {
-          location.href = 'blog/2026/llm-architecture-02/';
+          location.href = 'blog/2026/rope-math-and-long-context/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet',
-        hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'universal transformer act pondernet halting kl divergence depthwise separable conv',
+        title: '拿掉 RoPE 之后：NoPE、因果短卷积与 KDA 擦写记忆',
+        hint: 'Nov 2026 · 序列建模基石 A3',
+        keywords: 'nope conv1d kda deltanet gdn linear attention dplr 512',
         run: function () {
-          location.href = 'blog/2026/llm-architecture-03/';
+          location.href = 'blog/2026/beyond-rope-nope-conv-kda/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、范数动力学、无步号迭代与截断 BPTT',
-        hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'huginn ouro prelude core coda sandwich norm qk-norm nope bptt deq neumann',
+        title: 'Transformer 为什么能循环？残差总线与 TC⁰/NC¹ 的分水岭',
+        hint: 'Nov 2026 · 循环与潜空间推理 B1',
+        keywords: 'loop residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck',
         run: function () {
-          location.href = 'blog/2026/llm-architecture-04/';
+          location.href = 'blog/2026/why-transformers-can-loop/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（05）：动态计算调度的 Roofline 分析、外挂查表记忆与 Loop 实证边界',
-        hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'roofline b_crit mod token compaction continuous depth batching longcat ple engram smelt',
+        title: '自适应停机为什么难训？从 ACT 梯度断崖到 PonderNet 变分推导',
+        hint: 'Nov 2026 · 循环与潜空间推理 B2',
+        keywords: 'universal transformer act pondernet halting jensen elbo kl',
         run: function () {
-          location.href = 'blog/2026/llm-architecture-05/';
+          location.href = 'blog/2026/adaptive-halting-act-to-pondernet/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（06）：大模型显存算术、激活生命周期与 Chunked Prefill 代价',
-        hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'memory 2t moe vram tp ep kv cache gqa mla 300k prefill activations chunked sarathi',
+        title: '现代 Loop 怎么训稳？Pre-Norm 范数失控、Sandwich Norm 与 TBPTT',
+        hint: 'Nov 2026 · 循环与潜空间推理 B3',
+        keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle',
         run: function () {
-          location.href = 'blog/2026/llm-architecture-06/';
+          location.href = 'blog/2026/training-stable-loop-models/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（07）：省 KV 架构全景与 Loop 缓存实战——SWA、线性注意力、YOCO 与 FlashLoop',
-        hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'swa linear attention yoco plt g-swa flashloop kivi pagedattention h2o snapkv',
+        title: 'Loop 真的比浅宽模型更划算吗？三段式解耦与 SMELT 对齐实证',
+        hint: 'Nov 2026 · 循环与潜空间推理 B4',
+        keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency',
         run: function () {
-          location.href = 'blog/2026/llm-architecture-07/';
+          location.href = 'blog/2026/are-loop-models-worth-it/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: '大模型显存算术：TP/EP 分片、KV 交叉点与 Loop 带宽悖论',
+        hint: 'Nov 2026 · LLM 推理系统算术 C1',
+        keywords: 'vram si iec tp ep 2t moe kv crossover 300k loop bandwidth',
+        run: function () {
+          location.href = 'blog/2026/llm-memory-arithmetic-and-loop-bandwidth/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: '32K Prefill 的瞬时激活账本与 Chunked Prefill 的二次重读代价',
+        hint: 'Nov 2026 · LLM 推理系统算术 C2',
+        keywords: 'prefill swiglu 32k activations flashattention chunked sarathi io',
+        run: function () {
+          location.href = 'blog/2026/prefill-activations-and-chunked-io/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: '动态计算为什么在 GPU 上总是不提速？Roofline 脊点与五种调度路线',
+        hint: 'Nov 2026 · LLM 推理系统算术 C3',
+        keywords: 'roofline b_crit nonzero mod token compaction cdb longcat null experts',
+        run: function () {
+          location.href = 'blog/2026/dynamic-compute-roofline-scheduling/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: '省 KV 全景与 Loop 缓存实战：SWA、YOCO、LSE 合并、PLT 与 FlashLoop',
+        hint: 'Nov 2026 · 省 KV 架构与外挂记忆 D1',
+        keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention',
+        run: function () {
+          location.href = 'blog/2026/kv-efficient-architectures-and-loop-cache/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: '外挂查表记忆：从 PLE 到 Engram 的哈希门控与 PCIe 异步预取账本',
+        hint: 'Nov 2026 · 省 KV 架构与外挂记忆 D2',
+        keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw',
+        run: function () {
+          location.href = 'blog/2026/external-lookup-memory-ple-engram/';
         }
       },
       {
