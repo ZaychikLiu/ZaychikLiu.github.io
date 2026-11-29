@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet · Feiyang Liu</title>
+  <meta name="description" content="拆解 Universal Transformer 的二维位置步数编码与深度可分离卷积，并用具体手算例子对照 ACT 的概率累加与余数斜坡、PonderNet 的几何乘法链与期望损失，以及训练先验 KL 与推理期早停 KL 的区别。">
+  <meta property="og:title" content="LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet">
+  <meta property="og:description" content="Universal Transformer 二维正弦编码、深度可分离卷积、ACT 余数斜坡与 PonderNet 几何生存链全手算对照。">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/llm-architecture-03/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../?cat=llm-architecture">LLM 架构专栏</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill">LLM 架构专栏 · 第 03 篇</span>
+    <h1 id="post-title">LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#sec-1">一、Universal Transformer 两个设计</a></li>
+      <li><a href="#sec-2">二、ACT：累加停机与余数斜坡</a></li>
+      <li><a href="#sec-3">三、PonderNet 与两种 KL 区分</a></li>
+      <li><a href="#references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#sec-1">一、Universal Transformer 的两个结构设计</a></li>
+      <li><a href="#sec-2">二、ACT：如何把“什么时候停”写进梯度？</a></li>
+      <li><a href="#sec-3">三、PonderNet：改为“概率连乘”与每步独立交卷</a></li>
+      <li><a href="#references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+    <p>把同一套 Transformer Block 反复喂给自己之后，2018 年的 <strong>Universal Transformer（UT）</strong> 紧接着碰上了两个工程问题：首先，所有轮次共用一套权重，怎么知道现在算到了第几轮，又怎么低成本看一眼相邻词的局部搭配？其次，虚词 <code>"的"</code> 可能 1 步就能定下来，复杂指代词 <code>"它"</code> 说不定要想 4 步，怎么让每个词<strong>自己决定何时停机</strong>，并且这个停机门槛还能用反向传播去学？</p>
+
+    <div class="tb-roadmap" aria-label="本文阅读路线图">
+      <div class="tb-roadmap-head">READING MAP · 全文脉络导览</div>
+      <div class="tb-roadmap-grid">
+        <a class="tb-roadmap-item" href="#sec-1"><span class="tb-roadmap-num">01</span><span>二维正弦坐标与深度可分离卷积的轻量化延续</span></a>
+        <a class="tb-roadmap-item" href="#sec-2"><span class="tb-roadmap-num">02</span><span>ACT 累加停机、状态加权与余数斜坡手算</span></a>
+        <a class="tb-roadmap-item" href="#sec-3"><span class="tb-roadmap-num">03</span><span>PonderNet 概率连乘、KL 先验与推理早停区分</span></a>
+        <a class="tb-roadmap-item" href="#references"><span class="tb-roadmap-num">Ref</span><span>ACT / UT / PonderNet / Huginn / Ouro 文献</span></a>
+      </div>
+    </div>
+
+    <hr>
+
+    <h3 id="sec-1"><span class="ch-idx">01</span>Universal Transformer 的两个结构设计</h3>
+    <h4>1.1 二维正弦编码：同时标出“第几个词”和“第几轮”</h4>
+    <p>在 5 层独立权重的 Transformer 里，每层参数各司其职，数据流到第 5 层时，第 5 组矩阵天然知道自己在负责收尾。可到了 UT，全网就这一份共享权重，同一组参数既要在第 1 轮读题，又要在第 5 轮定答案。如果不给进度标记，共享块很难分辨自己处于哪一阶段；更何况连做几轮 Attention 混合以后，原始词位置坐标也可能被冲淡。</p>
+    <p>UT 的处理办法是在<strong>每一轮进入共享块之前</strong>，同时叠加上“词位置编码”和“当前轮数编码”：</p>
+    $$H_{\text{in}}^{(t)} = H^{(t-1)} + \mathrm{PE}(\text{pos}) + \mathrm{PE}(\text{step}=t)$$
+    <p>拿第 3 个词（$\text{pos}=3$）的 4 维简化暗号感受一下：$\mathrm{PE}(3) = [0.1, 0.9, 0.0, 1.0]$ 在各轮保持不变，第 1 轮叠加 $\mathrm{PE}(t=1) = [0.8, 0.5, 0.1, 0.9]$，提醒共享引擎“第一轮先看清词义”；第 5 轮换成 $\mathrm{PE}(t=5) = [-0.9, 0.3, 0.5, 0.8]$，告诉同一个 Block“轮次靠后，准备收敛”。之所以刻意套用正弦波公式而不是可训练的 <code>Embedding[t]</code> 查表，是为了把步数编号和表格长度解耦——即使训练只跑到 $t=6$，推理硬推到 $t=7, 8$，正弦公式依然能给出连续合法的坐标。</p>
+
+    <h4>1.2 深度可分离卷积及其在现代混合模型中的身影</h4>
+    <p>UT 原论文还做了一个细节改动：在部分实验里把传统的两层 FFN 换成了<strong>深度可分离卷积（Depthwise Separable Convolution）</strong>，效果反而略有胜出。普通 FFN 是逐位置算的，完全看不见左右挨着的词；普通 1D 卷积能看邻近词，但若 $d=512$、窗口 $k=3$，满参数卷积就要占 $3 \times 512 \times 512 \approx 78.6\text{ 万}$ 个参数。</p>
+    <p>深度可分离卷积把这一步拆成两段（用 3 个 2 维词向量 <code>["不": [10,2], "好": [8,4], "吃": [6,6]]</code> 算中间词 <code>"好"</code>）：</p>
+    <ol>
+      <li><strong>Depthwise（逐通道看左右邻居，不跨通道混）</strong>：第 1 维只和邻居第 1 维加权（若核为 <code>[0.2, 0.6, 0.2]</code>，算出 $0.2\times 10 + 0.6\times 8 + 0.2\times 6 = 8.0$）；第 2 维只和邻居第 2 维加权（核 <code>[0.1, 0.8, 0.1]</code>，算出 $4.0$）。这一步几乎不占参数，总共只需 $3\times 512 = 1536$ 个数。</li>
+      <li><strong>Pointwise（逐位置跨通道投影）</strong>：拿着 <code>[8.0, 4.0]</code> 在当前位置内部乘 $d\times d$ 矩阵融合通道（$512\times 512 \approx 26.2\text{ 万}$）。</li>
+    </ol>
+    <p>合起来约 $26.4\text{ 万}$ 参数——只加了不到 1% 的微小权重，就补上了局部词组感。有意思的是，现代大模型架构里虽然普遍保留了大容量 SwiGLU FFN、不再整块替换它，但 Mamba、Qwen3-Next 的 GDN、Kimi K3 的 KDA 以及 DeepSeek Engram，全都不约而同把前面那一步极轻量的因果 <strong>Short Depthwise Conv1D</strong>（窗口一般 $k=4$）单独摘出来插在注意力前面，干的正是这件低成本提取局部短语特征的活。</p>
+
+    <hr>
+
+    <h3 id="sec-2"><span class="ch-idx">02</span>ACT：如何把“什么时候停”写进梯度？</h3>
+    <p>为了让简单词早点下班，UT 沿用了 Alex Graves（2016）的 <strong>ACT（Adaptive Computation Time）</strong>，在每轮输出后接线性层加 Sigmoid，给每个词打一个标量停机倾向 $h_t \in (0, 1)$。但若直接写硬判断 <code>if h_t &gt; 0.9: return H_t</code>，导数会立刻断掉（返回值里根本没出现 $h_t$，跨过 `0.9` 是阶跃不可导），且若模型每步一直输出 `0.4` 就会陷入犹豫死循环。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 780 310" role="img" aria-label="Universal Transformer 与 ACT 自适应停机环路架构图">
+        <defs>
+          <marker id="e3f1-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+          </marker>
+          <marker id="e3f1-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+          </marker>
+        </defs>
+
+        <rect class="tz-outer" x="16" y="14" width="748" height="260" rx="18"/>
+        <rect class="tz-inner" x="166" y="54" width="440" height="196" rx="14"/>
+
+        <!-- Top feedback loop -->
+        <path class="tz-edge" d="M 480 120 L 480 38 L 210 38 L 210 106" marker-end="url(#e3f1-arr)"/>
+        <rect class="tz-label-bg" x="260" y="25" width="170" height="22" rx="4"/>
+        <text class="tz-label" x="345" y="40" text-anchor="middle" font-size="11">未凑满 1 − ε：t ← t + 1 继续循环</text>
+
+        <!-- 2D PE inputs -->
+        <rect class="tz-node" x="30" y="72" width="110" height="40" rx="8"/>
+        <text class="tz-label" x="85" y="90" text-anchor="middle" font-size="11">PE(pos) + PE(t)</text>
+        <text class="tz-sub" x="85" y="104" text-anchor="middle" font-size="9.5">二维正弦坐标</text>
+
+        <rect class="tz-node" x="30" y="132" width="110" height="40" rx="8"/>
+        <text class="tz-math-bold" x="85" y="156" text-anchor="middle" font-size="14">H<tspan dy="-5" font-size="9.5" font-weight="400">(t−1)</tspan></text>
+
+        <path class="tz-edge" d="M 140 92 L 210 92 L 210 106" marker-end="url(#e3f1-arr)"/>
+        <path class="tz-edge" d="M 140 152 L 194 128" marker-end="url(#e3f1-arr)"/>
+
+        <!-- + node -->
+        <circle class="tz-circle" cx="210" cy="122" r="15"/>
+        <text class="tz-math-bold" x="210" y="127" text-anchor="middle" font-size="16">+</text>
+
+        <!-- to shared block -->
+        <path class="tz-edge" d="M 225 122 L 260 122" marker-end="url(#e3f1-arr)"/>
+
+        <!-- Sage Green Shared Block -->
+        <rect class="tz-op" x="262" y="96" width="136" height="52" rx="10"/>
+        <text class="tz-op-text" x="330" y="120" text-anchor="middle" font-size="14">T<tspan dy="3" font-size="10">θ</tspan><tspan dy="-3" font-size="13"> (共享 Block)</tspan></text>
+        <text class="tz-sub" x="330" y="138" text-anchor="middle" font-size="9.5">Self-Attn + Transition</text>
+
+        <!-- Out to H^(t) / halt diamond -->
+        <path class="tz-edge-op" d="M 398 122 L 456 122" marker-end="url(#e3f1-arr-op)"/>
+
+        <!-- Diamond -->
+        <polygon class="tz-diamond" points="480,101 504,122 480,143 456,122"/>
+        <text class="tz-math-bold" x="480" y="127" text-anchor="middle" font-size="13">Σh<tspan dy="3" font-size="9" font-weight="400">t</tspan></text>
+
+        <!-- Down branch for halting weight accumulator -->
+        <path class="tz-edge" d="M 330 148 L 330 202 L 456 202" marker-end="url(#e3f1-arr)"/>
+        <text class="tz-sub" x="394" y="194" text-anchor="middle" font-size="10">各步状态按余数加权混合</text>
+
+        <path class="tz-edge" d="M 480 143 L 480 179" marker-end="url(#e3f1-arr)"/>
+        <rect class="tz-label-bg" x="490" y="153" width="110" height="18" rx="4"/>
+        <text class="tz-sub" x="545" y="166" text-anchor="middle" font-size="10">停机：R = 0.20 凑满 1</text>
+
+        <!-- Accumulator node -->
+        <rect class="tz-node" x="458" y="180" width="130" height="44" rx="9"/>
+        <text class="tz-label" x="523" y="199" text-anchor="middle" font-size="11" font-weight="600">加权混合 + Ponder Cost</text>
+        <text class="tz-mono" x="523" y="214" text-anchor="middle" font-size="9.5">ρ = N + R = 3.20</text>
+
+        <!-- Final output -->
+        <path class="tz-edge" d="M 588 202 L 638 202 L 638 148" marker-end="url(#e3f1-arr)"/>
+        <rect class="tz-node" x="622" y="96" width="126" height="50" rx="9"/>
+        <text class="tz-math-bold" x="685" y="118" text-anchor="middle" font-size="13">H<tspan dy="3" font-size="9.5" font-weight="400">out</tspan></text>
+        <text class="tz-sub" x="685" y="136" text-anchor="middle" font-size="9.5">0.4H¹ + 0.4H² + 0.2H³</text>
+
+        <text class="tz-caption" x="390" y="294" text-anchor="middle" font-size="13">图 1 · Universal Transformer 的二维坐标注入与 ACT 累加停机路径</text>
+      </svg>
+      <figcaption>ACT 用累加概率触发停机、用各步状态加权传回梯度，并用余数 $R$ 消除整步罚分的零斜率台阶。</figcaption>
+    </figure>
+
+    <p>拿一组 3 步数字走完 ACT 全部计算（设每步打分 $h_1=0.40,\; h_2=0.40,\; h_3=0.50$，标准阈值 $1-\epsilon$ 按 $1.0$ 简化）：</p>
+    <ul>
+      <li><strong>什么时候停？</strong>第 1 步累计 $0.40 &lt; 1$（继续）；第 2 步累计 $0.80 &lt; 1$（继续）；第 3 步累计 $1.30 \ge 1$，在第 3 步停下（$N=3$）。</li>
+      <li><strong>输出什么？</strong>最后一步只吃进把进度条填满 <code>1.0</code> 所需的余数 $R = 1 - (0.40 + 0.40) = 0.20$，按份额混合输出：$H_{\text{out}} = 0.40\,H^{(1)} + 0.40\,H^{(2)} + 0.20\,H^{(3)}$，使每一步的 $h_t$ 都直接出现在出力系数中。</li>
+      <li><strong>怎么罚“想太久”且不卡死在台阶上？</strong>如果只罚整数步数 $N$，把 $h_1$ 从 <code>0.40</code> 调到 <code>0.41</code>，前两步和仍为 <code>0.81 &lt; 1</code>，$N$ 依旧等于 3，梯度看不见任何斜坡。ACT 定义 $\rho = N + R$：调之前 $\rho = 3 + 0.20 = 3.20$；把 $h_1$ 推高 <code>0.01</code> 后余数立刻降成 `0.19`，$\rho$ 平滑下降到 `3.19`，每一级平底台阶上都铺出了倾斜坡道。</li>
+    </ul>
+    <p>不过 ACT 实践里有两个老毛病：一是惩罚超参 $\tau$ 极敏感，偏重就第 1 步全停、偏轻就全跑满；二是先把第 1、2、3 步混成一碗粥去算单一 Loss，模型容易在中间步吐半成品互相正负对冲，造成梯度偏差和较弱的步数外推能力。</p>
+
+    <hr>
+
+    <h3 id="sec-3"><span class="ch-idx">03</span>PonderNet：改为“概率连乘”与每步独立交卷</h3>
+    <p>2021 年 DeepMind 提出的 <strong>PonderNet</strong> 从概率生成角度重写了停机框架，也成为后来动态深度模型的通用骨架。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 780 280" role="img" aria-label="PonderNet 概率生存分支树与 KL 预算正则图">
+        <defs>
+          <marker id="e3f2-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+          </marker>
+          <marker id="e3f2-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+          </marker>
+        </defs>
+
+        <rect class="tz-outer" x="16" y="14" width="748" height="232" rx="18"/>
+
+        <!-- Step 1 node -->
+        <rect class="tz-node" x="34" y="64" width="84" height="44" rx="9"/>
+        <text class="tz-label" x="76" y="83" text-anchor="middle" font-size="11.5" font-weight="600">Step 1</text>
+        <text class="tz-mono" x="76" y="99" text-anchor="middle" font-size="10">ŷ₁, λ₁=0.2</text>
+        <path class="tz-edge" d="M 118 86 L 154 86" marker-end="url(#e3f2-arr)"/>
+
+        <!-- Diamond 1 -->
+        <polygon class="tz-diamond" points="178,66 200,86 178,106 156,86"/>
+        <text class="tz-math-bold" x="178" y="91" text-anchor="middle" font-size="13">λ<tspan dy="3" font-size="9" font-weight="400">1</tspan></text>
+
+        <!-- Halt branch 1 -->
+        <path class="tz-edge-op" d="M 178 106 L 178 164" marker-end="url(#e3f2-arr-op)"/>
+        <rect class="tz-op" x="132" y="166" width="94" height="46" rx="9"/>
+        <text class="tz-op-text" x="179" y="186" text-anchor="middle" font-size="11.5">p₁ = 0.20</text>
+        <text class="tz-sub" x="179" y="202" text-anchor="middle" font-size="9.5">独立算 L(ŷ₁, y)</text>
+
+        <!-- Continue to Step 2 -->
+        <path class="tz-edge" d="M 200 86 L 270 86" marker-end="url(#e3f2-arr)"/>
+        <rect class="tz-label-bg" x="206" y="69" width="58" height="15" rx="3"/>
+        <text class="tz-sub" x="235" y="80" text-anchor="middle" font-size="9.5">1−λ₁ = 0.8</text>
+
+        <!-- Step 2 node -->
+        <rect class="tz-node" x="272" y="64" width="84" height="44" rx="9"/>
+        <text class="tz-label" x="314" y="83" text-anchor="middle" font-size="11.5" font-weight="600">Step 2</text>
+        <text class="tz-mono" x="314" y="99" text-anchor="middle" font-size="10">ŷ₂, λ₂=0.5</text>
+        <path class="tz-edge" d="M 356 86 L 392 86" marker-end="url(#e3f2-arr)"/>
+
+        <!-- Diamond 2 -->
+        <polygon class="tz-diamond" points="416,66 438,86 416,106 394,86"/>
+        <text class="tz-math-bold" x="416" y="91" text-anchor="middle" font-size="13">λ<tspan dy="3" font-size="9" font-weight="400">2</tspan></text>
+
+        <!-- Halt branch 2 -->
+        <path class="tz-edge-op" d="M 416 106 L 416 164" marker-end="url(#e3f2-arr-op)"/>
+        <rect class="tz-op" x="370" y="166" width="94" height="46" rx="9"/>
+        <text class="tz-op-text" x="417" y="186" text-anchor="middle" font-size="11.5">p₂ = 0.40</text>
+        <text class="tz-sub" x="417" y="202" text-anchor="middle" font-size="9.5">独立算 L(ŷ₂, y)</text>
+
+        <!-- Continue to Step 3 -->
+        <path class="tz-edge" d="M 438 86 L 510 86" marker-end="url(#e3f2-arr)"/>
+        <rect class="tz-label-bg" x="444" y="69" width="58" height="15" rx="3"/>
+        <text class="tz-sub" x="473" y="80" text-anchor="middle" font-size="9.5">1−λ₂ = 0.5</text>
+
+        <!-- Step 3 forced halt -->
+        <rect class="tz-node" x="512" y="64" width="94" height="44" rx="9"/>
+        <text class="tz-label" x="559" y="83" text-anchor="middle" font-size="11.5" font-weight="600">Step 3 (上限)</text>
+        <text class="tz-mono" x="559" y="99" text-anchor="middle" font-size="10">ŷ₃, λ₃=1.0</text>
+        <path class="tz-edge-op" d="M 559 108 L 559 164" marker-end="url(#e3f2-arr-op)"/>
+
+        <rect class="tz-op" x="512" y="166" width="94" height="46" rx="9"/>
+        <text class="tz-op-text" x="559" y="186" text-anchor="middle" font-size="11.5">p₃ = 0.40</text>
+        <text class="tz-sub" x="559" y="202" text-anchor="middle" font-size="9.5">独立算 L(ŷ₃, y)</text>
+
+        <!-- Objective card on right -->
+        <rect class="tz-inner" x="624" y="42" width="124" height="174" rx="11"/>
+        <text class="tz-label" x="686" y="66" text-anchor="middle" font-size="11" font-weight="600">期望 + 预算对齐</text>
+        <text class="tz-mono" x="686" y="94" text-anchor="middle" font-size="10">L = Σ pₜ L(ŷₜ, y)</text>
+        <text class="tz-mono" x="686" y="112" text-anchor="middle" font-size="10">  + β KL(p ‖ p_G)</text>
+        <line x1="636" y1="128" x2="736" y2="128" stroke="var(--tz-inner-stroke)" stroke-width="1"/>
+        <text class="tz-sub" x="686" y="148" text-anchor="middle" font-size="9.5">先验 p_G(λ_p) 写死</text>
+        <text class="tz-sub" x="686" y="166" text-anchor="middle" font-size="9.5">不对其求梯度</text>
+        <text class="tz-sub" x="686" y="184" text-anchor="middle" font-size="9.5">期望步数 ≈ 1 / λ_p</text>
+
+        <text class="tz-caption" x="390" y="266" text-anchor="middle" font-size="13">图 2 · PonderNet 概率生存树与每步独立交卷结构</text>
+      </svg>
+      <figcaption>每轮独立计算 $\mathcal{L}(\hat{y}_t, y)$ 再按生存边际概率 $p_t$ 加权求和，彻底堵死“半成品状态正负相消”漏洞。</figcaption>
+    </figure>
+
+    <p>用四笔小账就能看清 PonderNet 改在了哪里：</p>
+    <ol>
+      <li><strong>为什么不能混状态，必须每步独立交卷？（<code>+10 / -10</code> 玩具例）</strong> 设答案 $y=0$，均方误差计分，$p_1=p_2=0.5$。若第 1 步猜 <code>+10</code>、第 2 步猜 <code>-10</code>，ACT 先混状态得 $0$，误差居然是 <strong>0 分</strong>，导致单步半成品无法单独推理；PonderNet 先各自算分 $(100, 100)$ 再按 $p_t$ 求期望，得 $0.5\times 100 + 0.5\times 100 = \mathbf{100}$ 分，直接堵死作弊口。</li>
+      <li><strong>条件概率连乘算出 $p_t$</strong>：设条件停机率 $\lambda_1=0.2,\; \lambda_2=0.5,\; \lambda_3=1.0$，那么 $p_1 = 0.20$，$p_2 = (1-0.2)\times 0.5 = 0.40$，$p_3 = 0.8\times 0.5\times 1.0 = 0.40$，严格归一。若三步独立扣分 10、5、0 分，期望任务分即为 $0.20\times 10 + 0.40\times 5 + 0.40\times 0 = \mathbf{4.0}$ 分。</li>
+      <li><strong>语言模型里的每步打分</strong>：只要把每轮的 $h^{(t)}$ 都送进同一个 <code>lm_head</code>，跟 Next-Token 标签对交叉熵即可。</li>
+      <li><strong>KL 散度“橡皮筋”与超参设置</strong>：加上 $\beta \cdot \mathrm{KL}(p \,\|\, p_G(\lambda_p))$ 逼模型把平均步数拉向预设的几何先验（未截断先验期望为 $1/\lambda_p$ 步）。代入两步目标 $q=[0.5, 0.5]$：$p=[0.5,0.5]$ 时 KL 为 `0`；$p=[0.7,0.3]$ 升至 `0.082`；极端躺平 $p=[0.99,0.01]$ 飙至 `0.637`。务必记住 $\lambda_p$ 是写死不回传梯度的预算超参；$\beta$（通常 `0.01` 起手）过重则会逼迫难题胡乱早停，实操里也常用 Ouro 式均匀先验配合后期退火调紧。</li>
+    </ol>
+
+    <pre><code>for t in range(1, max_steps + 1):
+    h = shared_block(h)
+    logits_t = lm_head(h)               # 每步独立预测下一个词
+    loss_t = cross_entropy(logits_t, y) # 与标准答案计算交叉熵
+    total_rec_loss += p_t * loss_t      # 按停机边际概率累加期望</code></pre>
+
+    <div class="tb-callout is-intuition">
+      <div class="tb-callout-label">DISTINCTION · 区分训练先验 KL 与推理期早停 KL</div>
+      <p><strong>PonderNet 训练 KL</strong> 比较的是<code>模型停机分布 vs. 固定几何先验</code>；而 Huginn 等模型<strong>推理期 KL</strong> 比较的是<code>第 t 轮词表预测 vs. 第 t−1 轮词表预测</code>，不需任何标准答案。拿 3 词表 <code>["好", "坏", "热"]</code> 实算：$P_2=[0.60,0.10,0.30] \to P_3=[0.95,0.01,0.04]$ 时，$\mathrm{KL}(P_3 \| P_2) \approx \mathbf{0.333}$（判断变化大，继续想）；若第 4 轮得出 $P_4=[0.951,0.01,0.039]$，则 $\mathrm{KL}(P_4 \| P_3) \approx \mathbf{0.0000131}$（几乎纹丝不动，可直接 <code>break</code> 早停）。</p>
+    </div>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr>
+            <th>对比维度</th>
+            <th>ACT（2016 / UT）</th>
+            <th>PonderNet（2021）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>停机机制</strong></td>
+            <td>门控分累加至 $1-\epsilon$ 后截断</td>
+            <td>条件停机概率乘法链生成边际分布 $p_t$</td>
+          </tr>
+          <tr>
+            <td><strong>状态与 Loss 算法</strong></td>
+            <td>先加权混合状态，再统一算 1 次 Loss</td>
+            <td>每轮独立过 <code>lm_head</code> 算 Loss，再对 $p_t$ 求期望</td>
+          </tr>
+          <tr>
+            <td><strong>预算惩罚项</strong></td>
+            <td>$N + R$ 余数斜坡（$\tau$ 很敏感）</td>
+            <td>$\beta \cdot \mathrm{KL}(p \,\|\, p_G(\lambda_p))$，期望步数 $1/\lambda_p$</td>
+          </tr>
+          <tr>
+            <td><strong>梯度特性与外推</strong></td>
+            <td>状态混杂引入梯度偏差，步数外推较弱</td>
+            <td>无偏期望梯度，训推对齐度与稳定性更好</td>
+          </tr>
+          <tr>
+            <td><strong>共同的未解难题</strong></td>
+            <td>容易过早塌缩、深步数训练不足</td>
+            <td>仍面临“按词动态早停导致 GPU Batch 不对齐”的硬件痛点</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>把停机数学理顺之后，直接拿 2018 年全栈单层结构去训大模型依旧容易发散。下一篇转向现代工程做法：<a href="../llm-architecture-04/">LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT</a>。</p>
+
+    <hr>
+
+    <h3 id="references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Alex Graves (2016). <em>Adaptive Computation Time for Recurrent Neural Networks</em> (ACT). <a href="https://arxiv.org/abs/1603.08983" target="_blank" rel="noopener">arXiv:1603.08983</a></li>
+      <li>Mostafa Dehghani et al. (2018). <em>Universal Transformers</em>. <a href="https://arxiv.org/abs/1807.03819" target="_blank" rel="noopener">arXiv:1807.03819</a></li>
+      <li>Andrea Banino, Jan Balaguer &amp; Charles Blundell (2021). <em>PonderNet: Learning to Ponder</em>. <a href="https://arxiv.org/abs/2107.05407" target="_blank" rel="noopener">arXiv:2107.05407</a></li>
+      <li>Jonas Geiping et al. (2025). <em>Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach</em> (Huginn-0125). <a href="https://arxiv.org/abs/2502.05171" target="_blank" rel="noopener">arXiv:2502.05171</a></li>
+      <li>Rui-Jie Zhu et al. (2025). <em>Scaling Latent Reasoning via Looped Language Models</em> (Ouro). <a href="https://arxiv.org/abs/2510.25741" target="_blank" rel="noopener">arXiv:2510.25741</a></li>
+    </ol>
+  </article>
+
+  <nav class="post-nav" id="post-nav" aria-label="相邻文章"></nav>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      renderMathInElement(document.querySelector(".post-body"), {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false }
+        ],
+        throwOnError: false
+      });
+    }
+  });
+</script>
+</body>
+</html>

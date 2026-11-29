@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>LLM 架构笔记（02）：为什么 Transformer 能循环——残差流、有效深度与理论边界 · Feiyang Liu</title>
+  <meta name="description" content="从残差流“公共黑板”的坐标系对齐出发，区分物理层数与有效计算深度，并以四维状态演化与四杯换位手算为例，梳理固定深度 Transformer（TC⁰）与对数深度循环模型（NC¹）之间的理论边界。">
+  <meta property="og:title" content="LLM 架构笔记（02）：为什么 Transformer 能循环——残差流、有效深度与理论边界">
+  <meta property="og:description" content="残差流公共黑板、物理层数与有效深度、四杯换位手算与 TC⁰/NC¹ 电路复杂性边界。">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/llm-architecture-02/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../?cat=llm-architecture">LLM 架构专栏</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill">LLM 架构专栏 · 第 02 篇</span>
+    <h1 id="post-title">LLM 架构笔记（02）：为什么 Transformer 能循环——残差流、有效深度与理论边界</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#sec-1">一、残差流：一块大家共用的黑板</a></li>
+      <li><a href="#sec-2">二、物理层数与有效深度</a></li>
+      <li><a href="#sec-3">三、四杯换位与 TC⁰ / NC¹ 边界</a></li>
+      <li><a href="#references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#sec-1">一、残差流：一块大家共用的黑板</a></li>
+      <li><a href="#sec-2">二、物理层数与有效深度，以及循环体里装了什么</a></li>
+      <li><a href="#sec-3">三、深度到底带来了什么：从“四杯换位”到 TC⁰ 与 NC¹</a></li>
+      <li><a href="#references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+    <p>标准 Transformer 的运行方式像一条单行流水线：输入进去，从第 1 层依次走到第 $L$ 层，吐出预测就结束。而 Universal Transformer 和近两年的现代 Loop 模型，干了一件初看很反直觉的事——只造一套（或一段）权重，把输出直接再塞回它自己的输入端，原地连跑 $K$ 轮。</p>
+    <p>刚接触这套做法时，很容易生出两个疑问：一是把后面轮次的输出直接喂回同一套浅层权重，前面学好的特征坐标系不会彻底乱套吗？二是同一组参数多转几圈，跟直接把网络叠深或者让模型多吐几个草稿 token（CoT）比，计算能力上到底多出了什么？</p>
+
+    <div class="tb-roadmap" aria-label="本文阅读路线图">
+      <div class="tb-roadmap-head">READING MAP · 全文脉络导览</div>
+      <div class="tb-roadmap-grid">
+        <a class="tb-roadmap-item" href="#sec-1"><span class="tb-roadmap-num">01</span><span>残差流如何充当全网共用的特征黑板</span></a>
+        <a class="tb-roadmap-item" href="#sec-2"><span class="tb-roadmap-num">02</span><span>物理层数 vs. 有效计算深度与完整循环体</span></a>
+        <a class="tb-roadmap-item" href="#sec-3"><span class="tb-roadmap-num">03</span><span>四杯换位手算与 TC⁰ / NC¹ 理论边界</span></a>
+        <a class="tb-roadmap-item" href="#references"><span class="tb-roadmap-num">Ref</span><span>延伸文献与原始论文索引</span></a>
+      </div>
+    </div>
+
+    <hr>
+
+    <h3 id="sec-1"><span class="ch-idx">01</span>残差流：一块大家共用的“黑板”</h3>
+    <p>如果在没有残差连接的早期 MLP 或普通 CNN 里硬搞权重循环，大概率行不通。原因很简单，传统前馈网络的每一层都在做空间旋转与重新投影，$h^{(l)} = \sigma(W_l h^{(l-1)})$，第 10 层的坐标基底和第 1 层的输入基底几乎不在一个世界里。把第 10 层的输出塞回第 1 层的权重矩阵，就像把法文词典塞给只学过摩尔斯电码的译码员，根本接不上头。</p>
+    <p>Transformer 之所以天然留出了循环的后门，核心靠 <strong>Residual Stream（残差流）</strong>：</p>
+    $$h^{(t)} = h^{(t-1)} + f_{\theta}\big(\mathrm{Norm}(h^{(t-1)})\big)$$
+    <p>这里最关键的不是 $f_{\theta}$ 长什么样，而是前面那个加号 <code>+</code>。它把整条前向通路强行拉进了一套贯穿始终的<span class="hl-amber">共享坐标系</span>里。与其说每层在“改造”向量，不如说整条残差流是一块挂在墙上的公共黑板：第 $t$ 轮从黑板上抄下当前状态 $h^{(t-1)}$，算出一个增量 $\Delta h^{(t)}$，然后加回同一块黑板上。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 780 300" role="img" aria-label="残差流公共黑板与共享权重自循环示意图">
+        <defs>
+          <marker id="e2f1-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+          </marker>
+          <marker id="e2f1-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+          </marker>
+        </defs>
+
+        <!-- Outer lavender TikZ panel -->
+        <rect class="tz-outer" x="16" y="14" width="748" height="252" rx="18"/>
+        <!-- Inner cycle panel -->
+        <rect class="tz-inner" x="180" y="54" width="440" height="190" rx="14"/>
+
+        <!-- Top loop feedback arrow -->
+        <path class="tz-edge" d="M 556 122 L 556 38 L 240 38 L 240 98" marker-end="url(#e2f1-arr)"/>
+        <rect class="tz-label-bg" x="305" y="25" width="185" height="22" rx="4"/>
+        <text class="tz-label" x="397" y="40" text-anchor="middle" font-size="11.5">循环写回：重复 K 轮同一算子</text>
+
+        <!-- Input e / h^(0) -->
+        <rect class="tz-node" x="36" y="102" width="108" height="46" rx="9"/>
+        <text class="tz-math-bold" x="90" y="122" text-anchor="middle" font-size="14">h<tspan dy="-6" font-size="10" font-weight="400">(0)</tspan></text>
+        <text class="tz-sub" x="90" y="140" text-anchor="middle" font-size="10.5">[0, 1, 0, 0]</text>
+        <path class="tz-edge" d="M 144 125 L 194 125" marker-end="url(#e2f1-arr)"/>
+
+        <!-- Current state node h^(t-1) -->
+        <rect class="tz-node" x="196" y="100" width="90" height="50" rx="9"/>
+        <text class="tz-math-bold" x="241" y="129" text-anchor="middle" font-size="15">h<tspan dy="-6" font-size="10" font-weight="400">(t−1)</tspan></text>
+
+        <!-- Straight residual highway to (+) -->
+        <path class="tz-edge" d="M 286 125 L 434 125" marker-end="url(#e2f1-arr)"/>
+        <text class="tz-sub" x="360" y="116" text-anchor="middle" font-size="10">恒等直通路径 I</text>
+
+        <!-- Branch down through F_theta -->
+        <path class="tz-edge" d="M 241 150 L 241 200 L 294 200" marker-end="url(#e2f1-arr)"/>
+
+        <!-- Sage Green Operator Box -->
+        <rect class="tz-op" x="296" y="176" width="136" height="48" rx="10"/>
+        <text class="tz-op-text" x="364" y="198" text-anchor="middle" font-size="14.5">f<tspan dy="3" font-size="10">θ</tspan><tspan dy="-3" font-size="14">( Norm(·) )</tspan></text>
+        <text class="tz-sub" x="364" y="216" text-anchor="middle" font-size="10">Attn 写 [0,0,2,0] + FFN 写 [0,0,0,3]</text>
+
+        <!-- Branch up from F_theta to (+) -->
+        <path class="tz-edge-op" d="M 432 200 L 452 200 L 452 143" marker-end="url(#e2f1-arr-op)"/>
+        <text class="tz-sub" x="470" y="177" text-anchor="start" font-size="10.5">Δh<tspan dy="-4" font-size="8">(t)</tspan></text>
+
+        <!-- Plus circle -->
+        <circle class="tz-circle" cx="452" cy="125" r="16"/>
+        <text class="tz-math-bold" x="452" y="130" text-anchor="middle" font-size="17">+</text>
+
+        <!-- Edge to h^(t) -->
+        <path class="tz-edge" d="M 468 125 L 510 125" marker-end="url(#e2f1-arr)"/>
+
+        <!-- Output state node h^(t) -->
+        <rect class="tz-node" x="512" y="100" width="90" height="50" rx="9"/>
+        <text class="tz-math-bold" x="557" y="124" text-anchor="middle" font-size="15">h<tspan dy="-6" font-size="10" font-weight="400">(t)</tspan></text>
+        <text class="tz-sub" x="557" y="141" text-anchor="middle" font-size="10.5">[0, 1, 2, 3]</text>
+
+        <!-- Exit edge to Coda / Head -->
+        <path class="tz-edge" d="M 602 125 L 650 125" marker-end="url(#e2f1-arr)"/>
+        <rect class="tz-node" x="652" y="102" width="92" height="46" rx="9"/>
+        <text class="tz-label" x="698" y="122" text-anchor="middle" font-size="11.5" font-weight="600">词表投影</text>
+        <text class="tz-mono" x="698" y="138" text-anchor="middle" font-size="10">Logits</text>
+
+        <text class="tz-caption" x="390" y="288" text-anchor="middle" font-size="13">图 1 · 残差流“公共黑板”与同算子迭代示意图</text>
+      </svg>
+      <figcaption>残差加法让每一轮的输入与输出共享同一坐标系；恒等路径 <code>I</code> 保证反传通道不被连乘消灭。</figcaption>
+    </figure>
+
+    <p>不妨跟着图里的 4 维小向量走一遍：入口状态把第 2 维用作特征槽，写着 $h^{(0)} = [0, 1, 0, 0]$；第 1 轮 Attention 从黑板读到特征，向空余的第 3 维写入聚合结果 $[0, 0, 2, 0]$，黑板更新为 $[0, 1, 2, 0]$；紧接着 FFN 读走它，把推演补丁写到第 4 维 $[0, 0, 0, 3]$，得到 $[0, 1, 2, 3]$。</p>
+    <p>因为每步都在同一个 $d$ 维空间里做“增量添笔”，而不是推倒重来，把输出再喂回同一套 $f_\theta$ 在几何上才自然自洽。形式上看，$h^{(t)} - h^{(t-1)} = f_\theta(\mathrm{Norm}(h^{(t-1)}))$ 正是一步步长为 $1$ 的欧拉离散微分方程；机制可解释性里的 Logit Lens 实验早就发现，哪怕在权重不共享的普通 Transformer 中，越往深层直接投影词表，正确答案的概率往往越清晰。Loop 只不过把“每步用不同权重精修”改成了“同一套算子连推几步”。</p>
+    <p>而且残差项还撑住了梯度的命脉：没有加号，循环 $K$ 轮的反向传播需要连乘雅可比矩阵 $\prod_t \frac{\partial f}{\partial h}$，稍有偏离就会指数消失或爆炸；加上之后单步雅可比变为 $I + \frac{\partial f}{\partial h}$，其中的恒等项 $I$ 就像一条直通高速旁路。</p>
+    <p>当然，“能循环”不等于“怎么循环都稳”。同一套矩阵连加几十轮很容易引发特定方向上的幅度雪崩，具体怎么用三段式和归一化压住数值，留到<a href="../llm-architecture-04/">第 04 篇</a>拆解。</p>
+
+    <hr>
+
+    <h3 id="sec-2"><span class="ch-idx">02</span>物理层数与有效深度，以及循环体里装了什么</h3>
+    <p>聊 Loop 模型时，最容易混掉的一对指标是<strong>物理层数</strong>（权重文件里实打实存了几套独立参数，决定模型体积与静态显存）和<strong>有效计算深度</strong>（一个 token 顺序经过了多少次 Block 计算，决定串行步数与延迟）：</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr>
+            <th>模型形态</th>
+            <th>物理层数（存几套权重）</th>
+            <th>有效计算深度（串行算几次）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>标准 LLaMA-3 8B</strong></td>
+            <td>32 层（<code>layer.0</code> ~ <code>layer.31</code>）</td>
+            <td>32 层（每层跑 1 遍）</td>
+          </tr>
+          <tr>
+            <td><strong>经典 Universal Transformer</strong>（1 块循环 8 步）</td>
+            <td>1 层（全网仅此 1 份）</td>
+            <td>8 层（同一份权重跑 8 遍）</td>
+          </tr>
+          <tr>
+            <td><strong>现代三段式 Loop</strong>（6 前导 + 12 循环核 × 3 + 7 收尾）</td>
+            <td>25 层（$6+12+7$）</td>
+            <td>49 层（$6+12\times 3+7$）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>这里顺手就能看出一个权衡：现代模型把 12 层打包成厚循环核后，省权重的倍率比经典 UT 小不少（大约省一半），而且每多循环 1 轮延迟直接多出 12 层，调深度的步长变粗了。</p>
+    <p>另一个常见疑问是：既然 FFN 参数最多，能只循环 FFN 吗？答案是不行。从 2018 年 UT 到现在的 Huginn 与 Ouro，被反复循环的永远是<strong>完整 Transformer Block</strong>（在原版 Encoder–Decoder 设定中，Decoder 循环体里同样夹着 Cross-Attention）：</p>
+    $$\text{输入状态} \;\longrightarrow\; \text{Self-Attention} \;\longrightarrow\; \text{Transition（FFN / 可分离卷积）}$$
+    <p>因为 FFN 是逐位置（token-wise）孤立运算的，每个词只翻自己面前的向量；真正让不同位置的词互相交换中间结论的，只有 Attention。若需要第 1 轮先把第 10 词搬到第 40 词算中间结论，第 2 轮再把第 40 词的新结果搬到结尾，只循环 FFN 的话，各个 token 在第 1 轮后就彻底断联了。</p>
+
+    <hr>
+
+    <h3 id="sec-3"><span class="ch-idx">03</span>深度到底带来了什么：从“四杯换位”到 $\mathrm{TC}^0$ 与 $\mathrm{NC}^1$</h3>
+    <p>标准 Transformer 最鲜明的特征是<strong>横向全序列并行，纵向深度写死</strong>。面对长链条规则推演，固定深度的模型要么把物理层数叠得很厚，要么让模型往外吐显式 CoT 草稿，而 Loop 则是在隐空间内部原地拉深串行步数。</p>
+    <p>理论工作里常出现的 $\mathrm{NC}^0 \subsetneq \mathrm{AC}^0 \subsetneq \mathrm{TC}^0 \subseteq \mathrm{NC}^1$ 这串复杂度记号其实不难记：$\mathrm{C}$ 表示并发逻辑电路，右上角 `0` 代表 $\mathcal{O}(1)$ 常数深度，`1` 代表 $\mathcal{O}(\log n)$ 对数深度；前缀字母区分单个逻辑门的扇入与运算能力：</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr>
+            <th>复杂度类</th>
+            <th>电路深度</th>
+            <th>单个逻辑门的本事</th>
+            <th>直观物理图像与能力边界</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>$\mathrm{NC}^0$</strong></td>
+            <td>常数层</td>
+            <td>常数扇入（如每次看 2 根线）</td>
+            <td>视野锁死在局部，连长串里“有没有至少 1 个 1”的全局 OR 都算不出</td>
+          </tr>
+          <tr>
+            <td><strong>$\mathrm{AC}^0$</strong></td>
+            <td>常数层</td>
+            <td>无限扇入（仅 AND / OR / NOT）</td>
+            <td>能看全场，但不会计数与奇偶校验（Parity 无解）</td>
+          </tr>
+          <tr>
+            <td><strong>$\mathrm{TC}^0$</strong></td>
+            <td>常数层</td>
+            <td>无限扇入 + 阈值加权求和</td>
+            <td>能看全场并投票数数；固定深度标准 Transformer（对数精度下）的上界就在这里</td>
+          </tr>
+          <tr>
+            <td><strong>$\mathrm{NC}^1$</strong></td>
+            <td>$\mathcal{O}(\log n)$ 层</td>
+            <td>常数扇入，叠 $\log n$ 层</td>
+            <td>通过淘汰赛式的树状两两归约，随序列长度对数增加深度</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>顺手拆掉一个常见直觉误区：只有一种括号 <code>((()()))</code> 的匹配问题（Dyck-1）<strong>其实完全在 $\mathrm{TC}^0$ 里面</strong>。只要把 `(` 并行映射成 `+1`、`)` 映射成 `-1` 再算全局前缀和，检查全程非负且总和为 0 就行——纯靠并行数数一拍拍平。</p>
+    <p>真正挡住计数捷径的是不满足交换律的状态复合。拿一个可以手算的<strong>4 只杯子换位</strong>看 $\mathcal{O}(\log n)$ 深度是怎么“淘汰赛并行归约”的：桌上排好 `1, 2, 3, 4` 号杯，球最初在 1 号杯，依次执行 4 条指令（`1↔2`、`2↔3`、`3↔4`、`2↔4`）。老老实实串行跟踪 4 步，得到 `1 → 2 → 3 → 4 → 2`。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 780 300" role="img" aria-label="常数深度并行计算与对数深度树状归约对照图">
+        <defs>
+          <marker id="e2f2-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+          </marker>
+          <marker id="e2f2-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+          </marker>
+        </defs>
+
+        <!-- Outer lavender container -->
+        <rect class="tz-outer" x="16" y="14" width="748" height="252" rx="18"/>
+
+        <!-- Left panel: TC^0 -->
+        <rect class="tz-inner" x="32" y="30" width="266" height="220" rx="13"/>
+        <text class="tz-label" x="165" y="54" text-anchor="middle" font-size="12" font-weight="600">常数层 TC⁰：一步全局拍平</text>
+
+        <rect class="tz-node" x="48" y="182" width="48" height="34" rx="7"/>
+        <text class="tz-mono" x="72" y="203" text-anchor="middle" font-size="11">f₁</text>
+        <rect class="tz-node" x="108" y="182" width="48" height="34" rx="7"/>
+        <text class="tz-mono" x="132" y="203" text-anchor="middle" font-size="11">f₂</text>
+        <rect class="tz-node" x="168" y="182" width="48" height="34" rx="7"/>
+        <text class="tz-mono" x="192" y="203" text-anchor="middle" font-size="11">f₃</text>
+        <rect class="tz-node" x="228" y="182" width="48" height="34" rx="7"/>
+        <text class="tz-mono" x="252" y="203" text-anchor="middle" font-size="11">f₄</text>
+
+        <path class="tz-edge" d="M 72 182 L 72 142 L 152 142 L 152 126" marker-end="url(#e2f2-arr)"/>
+        <path class="tz-edge" d="M 132 182 L 132 148 L 159 148 L 159 126" marker-end="url(#e2f2-arr)"/>
+        <path class="tz-edge" d="M 192 182 L 192 148 L 171 148 L 171 126" marker-end="url(#e2f2-arr)"/>
+        <path class="tz-edge" d="M 252 182 L 252 142 L 178 142 L 178 126" marker-end="url(#e2f2-arr)"/>
+
+        <rect class="tz-warn" x="56" y="76" width="218" height="48" rx="9"/>
+        <text class="tz-warn-text" x="165" y="96" text-anchor="middle" font-size="11.5">加权计数（可交换归纳）</text>
+        <text class="tz-sub" x="165" y="114" text-anchor="middle" font-size="10">能解 Dyck-1；遇非交换状态复合停滞</text>
+
+        <!-- Right panel: O(log n) tree -->
+        <rect class="tz-inner" x="314" y="30" width="434" height="220" rx="13"/>
+        <text class="tz-label" x="531" y="54" text-anchor="middle" font-size="12" font-weight="600">对数深度 O(log n)：淘汰赛表合成</text>
+
+        <!-- Leaf instructions -->
+        <rect class="tz-node" x="330" y="188" width="84" height="38" rx="8"/>
+        <text class="tz-mono" x="372" y="205" text-anchor="middle" font-size="11">1: 1↔2</text>
+        <text class="tz-sub" x="372" y="219" text-anchor="middle" font-size="9.5">f₁</text>
+
+        <rect class="tz-node" x="428" y="188" width="84" height="38" rx="8"/>
+        <text class="tz-mono" x="470" y="205" text-anchor="middle" font-size="11">2: 2↔3</text>
+        <text class="tz-sub" x="470" y="219" text-anchor="middle" font-size="9.5">f₂</text>
+
+        <rect class="tz-node" x="546" y="188" width="84" height="38" rx="8"/>
+        <text class="tz-mono" x="588" y="205" text-anchor="middle" font-size="11">3: 3↔4</text>
+        <text class="tz-sub" x="588" y="219" text-anchor="middle" font-size="9.5">f₃</text>
+
+        <rect class="tz-node" x="644" y="188" width="84" height="38" rx="8"/>
+        <text class="tz-mono" x="686" y="205" text-anchor="middle" font-size="11">4: 2↔4</text>
+        <text class="tz-sub" x="686" y="219" text-anchor="middle" font-size="9.5">f₄</text>
+
+        <!-- Round 1 merges -->
+        <path class="tz-edge" d="M 372 188 L 372 164 L 414 164 L 414 148" marker-end="url(#e2f2-arr)"/>
+        <path class="tz-edge" d="M 470 188 L 470 164 L 428 164 L 428 148" marker-end="url(#e2f2-arr)"/>
+        <rect class="tz-node" x="348" y="110" width="146" height="36" rx="8"/>
+        <text class="tz-mono" x="421" y="132" text-anchor="middle" font-size="11.5">A = [3, 1, 2, 4]</text>
+
+        <path class="tz-edge" d="M 588 188 L 588 164 L 630 164 L 630 148" marker-end="url(#e2f2-arr)"/>
+        <path class="tz-edge" d="M 686 188 L 686 164 L 644 164 L 644 148" marker-end="url(#e2f2-arr)"/>
+        <rect class="tz-node" x="564" y="110" width="146" height="36" rx="8"/>
+        <text class="tz-mono" x="637" y="132" text-anchor="middle" font-size="11.5">B = [1, 4, 2, 3]</text>
+
+        <!-- Round 2 merge -->
+        <path class="tz-edge-op" d="M 421 110 L 421 89 L 444 89" marker-end="url(#e2f2-arr-op)"/>
+        <path class="tz-edge-op" d="M 637 110 L 637 89 L 614 89" marker-end="url(#e2f2-arr-op)"/>
+        <rect class="tz-op" x="446" y="68" width="166" height="42" rx="9"/>
+        <text class="tz-op-text" x="529" y="87" text-anchor="middle" font-size="12">总表 B ∘ A = [2, 1, 4, 3]</text>
+        <text class="tz-sub" x="529" y="102" text-anchor="middle" font-size="9.5">1号杯出发 → 最终落回 2 号杯</text>
+
+        <text class="tz-caption" x="390" y="288" text-anchor="middle" font-size="13">图 2 · 常数层统计规约（TC⁰）与 O(log n) 结合律分治树对照</text>
+      </svg>
+      <figcaption>虽然置换不满足交换律，但函数复合满足结合律：只要把“全员去向表”存下来，就能用 $\log_2 n$ 轮树状 Attention 合并完成。</figcaption>
+    </figure>
+
+    <p>不少人好奇：前面两步还没算完，另一批工人凭什么提前合并指令 3 和 4？秘诀就在别只盯着球当前在哪 1 个位置，而是把所有 4 个起点经过两步后的整张映射表都算出来——左边并行合并得到 $A=[3,1,2,4]$，右边同时合并得到 $B=[1,4,2,3]$，第二轮只要把 $B(A(\cdot))$ 复合一次，立刻读出 $B(A(1))=2$。有 $n$ 条指令，只需 $\log_2 n$ 轮树状合并即可。</p>
+    <p>顺手解释一下理论文献为什么总举<strong>5 个杯子（$S_5$）</strong>而不是刚才手算的 4 个杯子（$S_4$）：4 个元素的置换群 $S_4$ 在群论上仍属于“可解群”（能拆成多层可交换结构，实际有技巧压回 $\mathrm{TC}^0$）；直到 5 个元素组成的对称群 $S_5$ 才成为<strong>不可解群</strong>，由 Barrington 定理，$S_5$ 的连乘求值是 $\mathrm{NC}^1$-complete 问题，彻底断了数数捷径。</p>
+
+    <div class="tb-callout is-warn">
+      <div class="tb-callout-label">CAUTION · 严谨看待三处理论边界</div>
+      <p>第一，$\mathrm{TC}^0 \subsetneq \mathrm{NC}^1$ 的严格分离至今在计算复杂性理论里仍是<span class="hl-amber">尚未被证明的开放猜想</span>，并非已证定理；第二，原版 UT 的图灵完备结论依赖无限步数、无限数值精度和任意精确寻址，真实 BF16 与有限预算不会自动继承；第三，渐近下界针对长度 $n \to \infty$ 的情况，不等于说 6 层 Transformer 面对 10 步小任务必错。</p>
+    </div>
+
+    <p>大方向依然清楚：当任务链条长度随输入伸缩时，给模型添 $\mathcal{O}(\log n)$ 轮内部 Loop（或对外吐出相当步数的 CoT），都在跨越固定深度的常数瓶颈。下一篇我们来看 2018 年 Universal Transformer 具体怎么构造二维坐标编码与可导停机门控：<a href="../llm-architecture-03/">LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet</a>。</p>
+
+    <hr>
+
+    <h3 id="references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Nelson Elhage et al. (2021). <em>A Mathematical Framework for Transformer Circuits</em>. <a href="https://transformer-circuits.pub/2021/framework/index.html" target="_blank" rel="noopener">Transformer Circuits Thread</a></li>
+      <li>Mostafa Dehghani et al. (2018). <em>Universal Transformers</em>. <a href="https://arxiv.org/abs/1807.03819" target="_blank" rel="noopener">arXiv:1807.03819</a></li>
+      <li>Liu Yang et al. (2023). <em>Looped Transformers are Better at Learning Learning Algorithms</em>. <a href="https://arxiv.org/abs/2311.12424" target="_blank" rel="noopener">arXiv:2311.12424</a></li>
+      <li>Nikunj Saunshi et al. (2025). <em>Reasoning with Latent Thoughts: On the Power of Looped Transformers</em>. <a href="https://arxiv.org/abs/2502.17416" target="_blank" rel="noopener">arXiv:2502.17416</a></li>
+      <li>William Merrill &amp; Ashish Sabharwal (2025). <em>A Little Depth Goes a Long Way: The Expressive Power of Log-Depth Transformers</em>. <a href="https://arxiv.org/abs/2503.03961" target="_blank" rel="noopener">arXiv:2503.03961</a></li>
+      <li>William Merrill, Jackson Petty &amp; Ashish Sabharwal (2024). <em>The Illusion of State in State-Space Models</em>. <a href="https://arxiv.org/abs/2404.08819" target="_blank" rel="noopener">arXiv:2404.08819</a></li>
+    </ol>
+  </article>
+
+  <nav class="post-nav" id="post-nav" aria-label="相邻文章"></nav>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      renderMathInElement(document.querySelector(".post-body"), {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false }
+        ],
+        throwOnError: false
+      });
+    }
+  });
+</script>
+</body>
+</html>

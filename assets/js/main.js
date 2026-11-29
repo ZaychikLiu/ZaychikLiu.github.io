@@ -1309,6 +1309,60 @@
       },
       {
         group: 'Writing',
+        title: 'LLM 架构笔记（02）：为什么 Transformer 能循环——残差流、有效深度与理论边界',
+        hint: 'Nov 2026 · LLM 架构专栏',
+        keywords: 'loop residual stream effective depth tc0 nc1 barrington s5 dyck universal transformer',
+        run: function () {
+          location.href = 'blog/2026/llm-architecture-02/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet',
+        hint: 'Nov 2026 · LLM 架构专栏',
+        keywords: 'universal transformer act pondernet halting kl divergence depthwise separable conv',
+        run: function () {
+          location.href = 'blog/2026/llm-architecture-03/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT',
+        hint: 'Nov 2026 · LLM 架构专栏',
+        keywords: 'huginn ouro prelude core coda sandwich norm qk-norm nope bptt input injection',
+        run: function () {
+          location.href = 'blog/2026/llm-architecture-04/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识',
+        hint: 'Nov 2026 · LLM 架构专栏',
+        keywords: 'mod token compaction continuous depth batching longcat ple engram smelt fla',
+        run: function () {
+          location.href = 'blog/2026/llm-architecture-05/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill',
+        hint: 'Nov 2026 · LLM 架构专栏',
+        keywords: 'memory 2t moe vram kv cache gqa mla 300k prefill activations chunked sarathi',
+        run: function () {
+          location.href = 'blog/2026/llm-architecture-06/';
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'LLM 架构笔记（07）：省 KV 架构全景与 Loop 缓存实战——SWA、线性注意力、YOCO 与 FlashLoop',
+        hint: 'Nov 2026 · LLM 架构专栏',
+        keywords: 'swa linear attention yoco plt g-swa flashloop kivi pagedattention h2o snapkv',
+        run: function () {
+          location.href = 'blog/2026/llm-architecture-07/';
+        }
+      },
+      {
+        group: 'Writing',
         title: '0.6B模型能解决千禧年难题吗？',
         hint: 'Oct 2026 · Essay',
         keywords: 'millennium prize symbolic vision pixelbench',

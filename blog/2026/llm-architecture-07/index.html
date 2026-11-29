@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>LLM 架构笔记（07）：省 KV 架构全景与 Loop 缓存实战——SWA、线性注意力、YOCO 与 FlashLoop · Feiyang Liu</title>
+  <meta name="description" content="沿着“谁写、谁读、留多少、省什么、代价是什么”横评全注意力、SWA、线性注意力与 YOCO；深入拆解朴素 Loop 不省 KV 的本质、共享前轮全局 KV + 本轮 SWA 三种拼法、PLT 错位流与 FlashLoop 残差量化，并厘清 KV 量化/驱逐与系统调度的现实边界。">
+  <meta property="og:title" content="LLM 架构笔记（07）：省 KV 架构全景与 Loop 缓存实战——SWA、线性注意力、YOCO 与 FlashLoop">
+  <meta property="og:description" content="Full/SWA/线性注意力/YOCO 全景账单，Loop 省 KV 的 G-SWA 拼法、PLT 与 FlashLoop 深度剖析。">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/llm-architecture-07/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../?cat=llm-architecture">LLM 架构专栏</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill">LLM 架构专栏 · 第 07 篇</span>
+    <h1 id="post-title">LLM 架构笔记（07）：省 KV 架构全景与 Loop 缓存实战——SWA、线性注意力、YOCO 与 FlashLoop</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#sec-1">一、三大序列混合器横评</a></li>
+      <li><a href="#sec-2">二、YOCO 与跨层共享限制</a></li>
+      <li><a href="#sec-3">三、Loop 专场 KV 解法实战</a></li>
+      <li><a href="#sec-4">四、通用 KV 生态现实边界</a></li>
+      <li><a href="#references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#sec-1">一、三大序列混合器横评：Full Attention、SWA 与线性注意力</a></li>
+      <li><a href="#sec-2">二、跨层共享代表 YOCO：Prefill 提速 30× 的背面</a></li>
+      <li><a href="#sec-3">三、Loop 模型的 KV 账本，以及 G-SWA、PLT 和 FlashLoop 的解法</a></li>
+      <li><a href="#sec-4">四、通用大模型省 KV 生态的现实边界</a></li>
+      <li><a href="#references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+    <p>上篇算清了长文与高并发下真正卡脖子的始终是<strong>持久 KV Cache</strong>。这篇笔记作为整个系列架构卡片的收官，集中解决两个问题：先摆平通用架构里三大基础混合器（Full Attention、SWA、线性注意力）和跨层共享代表 <strong>YOCO</strong> 的账单与代价；再回来看 <strong>Loop 模型本身怎么省 KV</strong>——拆清楚为什么“只用 8 层权重循环 4 轮”本来压根不省 KV，以及 G-SWA、PLT、FlashLoop 各自怎么从架构、流水线和残差压缩三条路去补救。</p>
+
+    <div class="tb-roadmap" aria-label="本文阅读路线图">
+      <div class="tb-roadmap-head">READING MAP · 全文脉络导览</div>
+      <div class="tb-roadmap-grid">
+        <a class="tb-roadmap-item" href="#sec-1"><span class="tb-roadmap-num">01</span><span>Full / SWA / 线性注意力横评与 2×2 手算</span></a>
+        <a class="tb-roadmap-item" href="#sec-2"><span class="tb-roadmap-num">02</span><span>YOCO 单全局档案：Prefill 加速与理解深度砍半</span></a>
+        <a class="tb-roadmap-item" href="#sec-3"><span class="tb-roadmap-num">03</span><span>Loop 共享前轮 KV 三拼法、PLT 错位流与 FlashLoop</span></a>
+        <a class="tb-roadmap-item" href="#sec-4"><span class="tb-roadmap-num">04</span><span>KV 量化 / 驱逐与系统无损调度的生产边界</span></a>
+      </div>
+    </div>
+
+    <hr>
+
+    <h3 id="sec-1"><span class="ch-idx">01</span>三大序列混合器横评：Full Attention、SWA 与线性注意力</h3>
+    <p>归根到底，注意力模块的演进一直在<strong>精确回溯能力</strong>与 <strong>O(1) 恒定缓存</strong> 之间讨价还价：</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr>
+            <th>维度</th>
+            <th>标准全注意力 (Full Softmax)</th>
+            <th>滑动窗口 (SWA)</th>
+            <th>线性注意力 (Retention / GDN / KDA)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>谁写 / 留多少</strong></td>
+            <td>每词入库，保留全长 $O(N)$ 历史行</td>
+            <td>环形队列覆盖，单层封顶存 $W$ 行，$O(1)$</td>
+            <td>压缩进固定 $d\times d$ 状态矩阵，$O(1)$</td>
+          </tr>
+          <tr>
+            <td><strong>谁读 / 算力阶</strong></td>
+            <td>两两比对，Prefill 为 $O(N^2)$</td>
+            <td>只读窗口内最近 $W$ 词，$O(N\cdot W)$</td>
+            <td>拿 $q_t$ 乘当前矩阵，分块扫描，$O(N)$</td>
+          </tr>
+          <tr>
+            <td><strong>精确检索与 ICL</strong></td>
+            <td>在训练与外推安全区内最强</td>
+            <td><strong>超窗即盲</strong>，多层传话易失真</td>
+            <td>受限于固定矩阵“鸽笼容量”，大海捞针偏弱</td>
+          </tr>
+          <tr>
+            <td><strong>工程与生态脾气</strong></td>
+            <td>超长靠 YaRN / NoPE 补丁，生态最熟</td>
+            <td>相对距离被锁 $\le W$，外推极稳，兼容 FlashAttn</td>
+            <td>长度任意流式外推；高度依赖定制 Triton 求逆 Kernel</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>拿窗口 $W=3$ 看 <strong>SWA</strong> 读入 <code>["今", "天", "中", "午", "吃", "面"]</code>：走到 <code>"午"</code> 时只看 <code>["天", "中", "午"]</code>，最老的 <code>"今"</code> 踢出队列，缓存封顶 3 行。可它有四个甩不掉的包袱：超窗单层立刻失明；窗口设小了丢指代、设成 16K 则短对话一分不省；踢掉开头 <code>&lt;BOS&gt;</code> 会撞破专门接纳 Softmax 富余注意力的 Attention Sink 位导致瞬间崩溃（得靠 StreamingLLM 钉住开头几词或 GPT-OSS 式可学习 Sink 偏置救场）；外加线上几乎不敢纯用，混合排布又会强迫推理引擎同时管两套异构池。</p>
+    <p>另一头的<strong>线性注意力</strong>拿掉 Softmax，靠衰减 $\gamma_t \in (0,1)$ 把历史折叠进矩阵里：$S_t = \gamma_t S_{t-1} + k_t v_t^\top,\; o_t = S_t^\top q_t$。取二维向量手算两步（初态零）：读第 1 词 $k_1=[1,0]^\top, v_1=[2,3]^\top \Rightarrow S_1=\begin{bmatrix}2&amp;3\\0&amp;0\end{bmatrix}$；接着 $\gamma_2=0.5$ 读入 $k_2=[0,1]^\top, v_2=[4,5]^\top \Rightarrow S_2=\begin{bmatrix}1&amp;1.5\\4&amp;5\end{bmatrix}$。无论长文拉到多少万字，始终只占这同一张定常矩阵（加入定点擦写即现代 GDN 与 KDA，在状态追踪上反倒拿手）。可固定页笔记本写满必挤糊细节，所以 <strong>Qwen3-Next（3 GDN + 1 Full）</strong> 与 <strong>Kimi K3（3 KDA + 1 NoPE MLA）</strong> 不约而同把 <strong>3:1 混合比</strong>立成主流。</p>
+
+    <hr>
+
+    <h3 id="sec-2"><span class="ch-idx">02</span>跨层共享代表 YOCO：Prefill 提速 30× 的背面</h3>
+    <p>微软提出的 <strong>YOCO（You Only Cache Once）</strong> 把 32 层写字楼一刀切半：前 16 层（Self-Decoder）跑轻量线性或滑窗不留全长 KV，<strong>仅在 16 楼出口存下唯一 1 份全局 $(K_{\text{global}}, V_{\text{global}})$</strong>；后 16 层（Cross-Decoder）全作纯读者，各自算好 $Q$ 翻看 16 楼这一份总表。</p>
+    <p>由于第 17–32 层互相不交叉看 KV，哪怕来了一篇十万字提示词，前 99,999 个词只要在第 16 层写完档案就可以原地解散下班，只送最后一个词走完 17–32 层——在 YOCO 自身定义下数学完全等价。3B 模型 H100 实测 512K Prefill TTFT 从 ~180 秒缩到 6 秒内（约 30.3× 加速），显存省 6.4×–9.4× 并靠增大 Batch 拉高 512K 总吞吐约 9.6×。</p>
+    <p>但它仍未全面取代常规多层架构，主要卡在三处账本界限：一是短输入 + 超长 CoT 输出场景里每吐 1 个字照样过 32 层且全盘扫描全局档案，单请求 Decode 延时省得很少；二是对前 99,999 个输入词的“理解深度直接砍半”（全靠前 16 层滑窗或线性粗打包成静态快照）；三是在证据归因上要严谨区分——YOCO 论文自身展示的是从零训练的 Decoder-Decoder 效率，而 FLA 群聊提到的“硬把 YOCO 套在一般 Loop 上会掉光 Loop 收益”则是针对特定 Loop 迁移时的实测经验。</p>
+
+    <hr>
+
+    <h3 id="sec-3"><span class="ch-idx">03</span>Loop 模型的 KV 账本，以及 G-SWA、PLT 和 FlashLoop 的解法</h3>
+    <p>把四种结构全部对齐到 <strong>32 层有效计算深度</strong>（两个 Loop 均按 <code>8 物理层 × 循环 4 轮</code> 折算），立刻就能看明白为什么<strong>朴素 Loop 压根一字节 KV 都不省</strong>：</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr>
+            <th>方案</th>
+            <th>物理权重</th>
+            <th>长文本全局 KV 份数</th>
+            <th>每轮新增局部缓存</th>
+            <th>关键定位</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>标准 Dense Transformer</strong></td>
+            <td>32 层</td>
+            <td><strong>32 份全长</strong></td>
+            <td>无</td>
+            <td>权重、KV 都满配，智力最稳</td>
+          </tr>
+          <tr>
+            <td><strong>朴素 Loop（每轮独立 KV）</strong></td>
+            <td><strong>8 层</strong></td>
+            <td><strong>依然 32 份全长！</strong></td>
+            <td>无</td>
+            <td><strong>只省 75% 权重，不省 KV Cache</strong></td>
+          </tr>
+          <tr>
+            <td><strong>YOCO</strong></td>
+            <td>32 层</td>
+            <td><strong>1 份全长</strong></td>
+            <td>前段线性/滑窗定长状态</td>
+            <td>Prefill 极快且省 KV，浅打包伤深度</td>
+          </tr>
+          <tr>
+            <td><strong>共享前轮全局 + 本轮 SWA</strong></td>
+            <td><strong>8 层</strong></td>
+            <td><strong>8 份全长</strong></td>
+            <td>后 3 轮各留窄滑窗</td>
+            <td>压回物理层数量级，必须训推一致</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 780 285" role="img" aria-label="YOCO 单全局缓存与 Loop 共享前轮全局 KV 加 G-SWA 门控示意图">
+        <defs>
+          <marker id="e7f1-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+          </marker>
+          <marker id="e7f1-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+          </marker>
+        </defs>
+
+        <rect class="tz-outer" x="16" y="14" width="748" height="236" rx="18"/>
+
+        <!-- Left panel: YOCO -->
+        <rect class="tz-inner" x="30" y="30" width="290" height="204" rx="13"/>
+        <text class="tz-label" x="175" y="52" text-anchor="middle" font-size="11.5" font-weight="600">YOCO：16楼单档案 + 后16层解散前词</text>
+
+        <rect class="tz-node" x="48" y="168" width="254" height="44" rx="8"/>
+        <text class="tz-label" x="175" y="187" text-anchor="middle" font-size="10.5" font-weight="600">Self-Decoder (1~16层: SWA/线性)</text>
+        <text class="tz-sub" x="175" y="202" text-anchor="middle" font-size="9">不存全长 KV，出口写入唯一档案</text>
+
+        <path class="tz-edge-op" d="M 175 168 L 175 144" marker-end="url(#e7f1-arr-op)"/>
+        <rect class="tz-op" x="62" y="110" width="226" height="32" rx="7"/>
+        <text class="tz-op-text" x="175" y="130" text-anchor="middle" font-size="11">1 份全局 (K<tspan dy="3" font-size="8">global</tspan><tspan dy="-3">, V</tspan><tspan dy="3" font-size="8">global</tspan><tspan dy="-3">)</tspan></text>
+
+        <path class="tz-edge" d="M 175 110 L 175 88" marker-end="url(#e7f1-arr)"/>
+        <rect class="tz-node" x="48" y="64" width="254" height="24" rx="6"/>
+        <text class="tz-mono" x="175" y="80" text-anchor="middle" font-size="9.5">Cross-Decoder (仅末词翻总档, 免存新KV)</text>
+
+        <!-- Right panel: Loop Global KV + G-SWA -->
+        <rect class="tz-inner" x="336" y="30" width="414" height="204" rx="13"/>
+        <text class="tz-label" x="543" y="52" text-anchor="middle" font-size="11.5" font-weight="600">Loop 折中：第 1 轮写全局 + 第 2,3 轮双路 G-SWA 门控</text>
+
+        <!-- L1 node writing Global KV -->
+        <rect class="tz-node" x="352" y="70" width="110" height="44" rx="8"/>
+        <text class="tz-label" x="407" y="89" text-anchor="middle" font-size="10.5" font-weight="600">Loop 1 (唯一写入)</text>
+        <text class="tz-mono" x="407" y="104" text-anchor="middle" font-size="9">append → K_global</text>
+
+        <path class="tz-edge" d="M 462 92 L 502 92" marker-end="url(#e7f1-arr)"/>
+        <rect class="tz-node" x="504" y="70" width="108" height="44" rx="8"/>
+        <text class="tz-mono" x="558" y="89" text-anchor="middle" font-size="10">K_global [N]</text>
+        <text class="tz-sub" x="558" y="104" text-anchor="middle" font-size="9">L2/L3 只读不写</text>
+
+        <!-- L2 local SWA -->
+        <rect class="tz-node" x="352" y="168" width="110" height="44" rx="8"/>
+        <text class="tz-label" x="407" y="187" text-anchor="middle" font-size="10.5" font-weight="600">Loop 2 环形便签</text>
+        <text class="tz-mono" x="407" y="202" text-anchor="middle" font-size="9">K2_local [W=4]</text>
+
+        <!-- Dual FlashAttention + Gate -->
+        <path class="tz-edge" d="M 612 92 L 648 92 L 648 122" marker-end="url(#e7f1-arr)"/>
+        <path class="tz-edge-op" d="M 462 190 L 648 190 L 648 160" marker-end="url(#e7f1-arr-op)"/>
+
+        <rect class="tz-op" x="596" y="124" width="136" height="36" rx="9"/>
+        <text class="tz-op-text" x="664" y="146" text-anchor="middle" font-size="11.5">g·O<tspan dy="3" font-size="8.5">glob</tspan><tspan dy="-3"> + (1−g)·O</tspan><tspan dy="3" font-size="8.5">loc</tspan></text>
+
+        <text class="tz-sub" x="540" y="148" text-anchor="middle" font-size="9.5">10,001词: 30,003行 → 10,009行</text>
+
+        <text class="tz-caption" x="390" y="272" text-anchor="middle" font-size="13">图 1 · YOCO 跨层单档与 Loop 共享前轮全局 KV + G-SWA 门控</text>
+      </svg>
+      <figcaption>左：YOCO 全网只存第 16 层 1 份档案；右：Loop 仅第 1 轮写全局长表，后续轮次只读它并维护小滑窗便签盒。</figcaption>
+    </figure>
+
+    <h4>3.1 「复用前轮全局 KV + 本轮小滑窗」：第 10,001 词怎么拼表？</h4>
+    <p>设滑窗大小 $W=4$，当第 10,001 个词 <code>"猫"</code> 走进一个 3 轮 Loop：第 1 轮有资格写入大总库（10,000 $\to$ 10,001 行）；走进第 2、3 轮后，总库上锁只读，新 KV 滚动挤进各自只有 4 格的环形便签盒，总缓存从 30,003 行缩到 <strong>10,009 行</strong>。用 5 字句 <code>["从", "前", "有", "座", "山"]</code>（$W=2$）对照第 2 轮算到 <code>"山"</code> 时的三种拼法：</p>
+    <ul>
+      <li><strong>拼法 A（替换合并，单 Softmax）</strong>：<code>cat([K_global[:-2], K2_local])</code>——远端 3 词读第 1 轮全局缓存，眼前 2 词替换为第 2 轮新缓存，5 项放进同一组 Softmax 竞争；</li>
+      <li><strong>拼法 B（全量拼接，单 Softmax）</strong>：<code>cat([K_global, K2_local])</code>——保留全部 5 份全局 + 2 份新滑窗共 7 项同场打分，不丢失近邻初态信息，但工程需改写 Online Softmax 内核做双区流式合并；</li>
+      <li><strong>拼法 C（双路各自算完再门控，即 PLT 的 G-SWA 写法）</strong>：直接拿现成 FlashAttention 分别跟 <code>K_global</code> 和 <code>K2_local</code> 各算一遍，用标量门控 $g$ 融合成 `g * O_glob + (1 - g) * O_loc`。完全免改拼表内核，唯一区别是两路各自独立做了 Softmax 归一。</li>
+    </ul>
+    <p>文献引用需保持审慎：FLA 社区记录（2.2 专题 L915）里这一思路源于针对“强套 YOCO 掉光 Loop 收益”提出的折中，与 L1611 提及的另一具体 Recursive 模型 KV 共享实验不是同一设置，不能直接混作“通用无损”结论；同时这一路受制于必须训推一致、短于滑窗时一分不省、超远距离看不到后续轮更新结论、以及第 1 轮底座绝不能太薄四道约束。</p>
+
+    <h4>3.2 PLT（Parallel Loop Transformer）与 FlashLoop</h4>
+    <p>字节 Seed 提出的 <strong>PLT</strong>（<code>arXiv:2510.24824</code>）在双路 G-SWA 上进一步把同一趟前向里的相邻 token 轮次错位流水并行；而不想重训的模型则可采用 2026 年的 <strong>FlashLoop</strong>（<code>arXiv:2609.29812</code>）做免训练残差量化加懒惰更新。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 780 265" role="img" aria-label="PLT 跨轮错位并行流水线与 FlashLoop 残差量化示意图">
+        <defs>
+          <marker id="e7f2-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+          </marker>
+          <marker id="e7f2-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+          </marker>
+        </defs>
+
+        <rect class="tz-outer" x="16" y="14" width="748" height="218" rx="18"/>
+
+        <!-- Left: PLT staggered pipeline -->
+        <rect class="tz-inner" x="30" y="28" width="356" height="190" rx="12"/>
+        <text class="tz-label" x="208" y="50" text-anchor="middle" font-size="11.5" font-weight="600">PLT：同趟前向把相邻词不同轮次错位并行</text>
+
+        <rect class="tz-node" x="46" y="68" width="94" height="34" rx="7"/>
+        <text class="tz-mono" x="93" y="89" text-anchor="middle" font-size="10">词 t (最新)</text>
+        <path class="tz-edge" d="M 140 85 L 182 85" marker-end="url(#e7f2-arr)"/>
+        <rect class="tz-op" x="184" y="68" width="184" height="34" rx="7"/>
+        <text class="tz-op-text" x="276" y="89" text-anchor="middle" font-size="10.5">跑第 1 轮 (写全局 KV)</text>
+
+        <rect class="tz-node" x="46" y="112" width="94" height="34" rx="7"/>
+        <text class="tz-mono" x="93" y="133" text-anchor="middle" font-size="10">词 t−1</text>
+        <path class="tz-edge" d="M 140 129 L 182 129" marker-end="url(#e7f2-arr)"/>
+        <rect class="tz-op" x="184" y="112" width="184" height="34" rx="7"/>
+        <text class="tz-op-text" x="276" y="133" text-anchor="middle" font-size="10.5">跑第 2 轮 (全球 + G-SWA)</text>
+
+        <rect class="tz-node" x="46" y="156" width="94" height="34" rx="7"/>
+        <text class="tz-mono" x="93" y="177" text-anchor="middle" font-size="10">词 t−2</text>
+        <path class="tz-edge" d="M 140 173 L 182 173" marker-end="url(#e7f2-arr)"/>
+        <rect class="tz-warn" x="184" y="156" width="184" height="34" rx="7"/>
+        <text class="tz-warn-text" x="276" y="177" text-anchor="middle" font-size="10">跑第 3 轮→输出 (依赖图已改)</text>
+
+        <!-- Right: FlashLoop -->
+        <rect class="tz-inner" x="400" y="28" width="350" height="190" rx="12"/>
+        <text class="tz-label" x="575" y="50" text-anchor="middle" font-size="11.5" font-weight="600">FlashLoop：像视频 I/P 帧做免训练残差量化</text>
+
+        <rect class="tz-node" x="418" y="68" width="314" height="38" rx="8"/>
+        <text class="tz-mono" x="575" y="91" text-anchor="middle" font-size="10">K¹ = [12.43, −8.71, 3.15, 0.42]  (FP16 基准)</text>
+
+        <path class="tz-edge-op" d="M 575 106 L 575 124" marker-end="url(#e7f2-arr-op)"/>
+        <rect class="tz-op" x="418" y="126" width="314" height="44" rx="8"/>
+        <text class="tz-op-text" x="575" y="145" text-anchor="middle" font-size="10.5">ΔK = K² − K¹ = [+0.01, 0.00, +0.05, −0.01]</text>
+        <text class="tz-sub" x="575" y="161" text-anchor="middle" font-size="9.5">跨度从 21.15 缩 350× 至 0.06 → 2-bit 仅 0.01 误差</text>
+
+        <text class="tz-sub" x="575" y="196" text-anchor="middle" font-size="9.5">报告 6× 压缩 / 1.64× 提速；叠稀疏跳步（留意训练是否充分反思）</text>
+
+        <text class="tz-caption" x="390" y="252" text-anchor="middle" font-size="13">图 2 · PLT 跨轮错位流水线与 FlashLoop 轮间残差压缩对比</text>
+      </svg>
+      <figcaption>PLT 通过右斜状态依赖降低串行延时，但最新词仅历 1 轮浅计算；FlashLoop 以视频差分帧逻辑免训练压缩 KV。</figcaption>
+    </figure>
+
+    <p>需要看清 PLT 的结构本质：因为最新到达的词只过了第 1 轮而非完整 3 轮精修，PLT 实打实改变了跨 token 的依赖图（普通串行 Loop 没法靠调推理框架变出 PLT）。在 FLA 社区的几轮复现记录中（L1029、L2527），多名同学将 PLT 列为避坑区——实际效果和真正串行 Loop 相比差距较大，消融收益很大比例出自顺带添加的 SWA 机制。另一头 <strong>FlashLoop</strong> 利用“相邻两轮 K 差值极小”做到最高 6× 压缩与 1.64× 加速，除了额外存储缩放因子与加回重建带宽外，FLA 社区也提示了一个核心疑问：后几轮变化如此之小，究竟是白嫖冗余还是证明模型没练透？至于更治本的方向，目前则有 <strong>Universal YOCO</strong>、用 <strong>KDA/GDN 线性注意力</strong>充当循环体消除长度膨胀，及 <strong>SMELT</strong> 的中段浅循环配置。</p>
+
+    <hr>
+
+    <h3 id="sec-4"><span class="ch-idx">04</span>通用大模型省 KV 生态的现实边界</h3>
+    <p>跳回常规非 Loop 服务世界，业界常提的四把省 KV 武器在实际生产上分工明确：</p>
+    <ul>
+      <li><strong>KV 量化（FP8 / 2-bit 如 KIVI）</strong>：顺着 Key 异常值集中在固定 Channel、Value 集中在特定 Token 的规律做<strong>Key 按通道、Value 按词量化</strong>，FP8 现已大面积落地。</li>
+      <li><strong>有损 KV 驱逐（StreamingLLM / H2O / SnapKV / PyramidKV）</strong>：论文巧思不断，但<strong>通用高精度对话与代码服务线上极少敢默认打开</strong>——因为你无法担保十万字合同前段某条暂时注意力低的参数或约束几十轮之后不会忽然用上，一旦扔掉就是不可逆出错。</li>
+      <li><strong>系统级无损调度三件套（真正全行业标配）</strong>：<strong>PagedAttention（vLLM）</strong> 按页切分消除碎片，<strong>Prefix Caching（SGLang RadixAttention）</strong> 让高并发公共前缀共享同一份树形 KV，以及 <strong>Mooncake / LMCache</strong> 异步把冷前缀 KV 甩到 CPU RAM 或 NVMe 盘池再按需拉回。</li>
+    </ul>
+
+    <hr>
+
+    <p>到这里，这组 7 篇 LLM 架构笔记就全部收拢完成了：从 <a href="../llm-architecture-01/">01（Transformer 组件与 KDA）</a> $\to$ <a href="../llm-architecture-02/">02（残差流与复杂性深度）</a> $\to$ <a href="../llm-architecture-03/">03（ACT 与 PonderNet）</a> $\to$ <a href="../llm-architecture-04/">04（现代 Loop 稳训方案）</a> $\to$ <a href="../llm-architecture-05/">05（调度、查表与一线共识）</a> $\to$ <a href="../llm-architecture-06/">06（显存与 Prefill 生命周期）</a> 到本篇 <strong>07（省 KV 全景与 Loop 缓存实战）</strong>。</p>
+
+    <hr>
+
+    <h3 id="references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>Albert Q. Jiang et al. (2023). <em>Mistral 7B</em> (Sliding Window Attention). <a href="https://arxiv.org/abs/2310.06825" target="_blank" rel="noopener">arXiv:2310.06825</a></li>
+      <li>Guangxuan Xiao et al. (2023). <em>Efficient Streaming Language Models with Attention Sinks</em> (StreamingLLM). <a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">arXiv:2309.17453</a></li>
+      <li>Zhenyu Zhang et al. (2023). <em>H₂O: Heavy-Hitter Oracle for Efficient Generative Inference of Large Language Models</em>. <a href="https://arxiv.org/abs/2306.14048" target="_blank" rel="noopener">arXiv:2306.14048</a></li>
+      <li>Yuhong Li et al. (2024). <em>SnapKV: LLM Knows What You are Looking for Before Generation</em>. <a href="https://arxiv.org/abs/2404.14469" target="_blank" rel="noopener">arXiv:2404.14469</a></li>
+      <li>Zirui Liu et al. (2024). <em>KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache</em>. <a href="https://arxiv.org/abs/2402.02750" target="_blank" rel="noopener">arXiv:2402.02750</a></li>
+      <li>Yutao Sun et al. (2024). <em>You Only Cache Once: Decoder-Decoder Architectures for Language Models</em> (YOCO). <a href="https://arxiv.org/abs/2405.05254" target="_blank" rel="noopener">arXiv:2405.05254</a></li>
+      <li>DeepSeek-AI (2024). <em>DeepSeek-V2</em> (MLA). <a href="https://arxiv.org/abs/2405.04434" target="_blank" rel="noopener">arXiv:2405.04434</a></li>
+      <li>Songlin Yang et al. (2024). <em>Gated Delta Networks: Improving Mamba2 with Delta Rule</em>. <a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a></li>
+      <li>MiniMax (2025). <em>MiniMax-01: Scaling Foundation Models with Lightning Attention</em>. <a href="https://arxiv.org/abs/2501.08313" target="_blank" rel="noopener">arXiv:2501.08313</a></li>
+      <li>Kimi Team (2025). <em>Kimi Linear: An Expressive, Efficient Attention Architecture</em> (KDA). <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a></li>
+      <li>Bohong Wu et al. (2025). <em>Parallel Loop Transformer for Efficient Test-Time Computation Scaling</em> (PLT &amp; G-SWA). <a href="https://arxiv.org/abs/2510.24824" target="_blank" rel="noopener">arXiv:2510.24824</a></li>
+      <li>Yutao Sun et al. (2026). <em>Universal YOCO for Efficient Depth Scaling</em>. <a href="https://arxiv.org/abs/2604.01220" target="_blank" rel="noopener">arXiv:2604.01220</a></li>
+      <li>FlashLoop Authors (2026). <em>FlashLoop: Fast and Memory-Efficient Looped Transformers via Lazy Updates</em>. <a href="https://arxiv.org/abs/2609.29812" target="_blank" rel="noopener">arXiv:2609.29812</a></li>
+      <li>Kernel &amp; Runtime Ecosystem: <a href="https://github.com/fla-org/flash-linear-attention" target="_blank" rel="noopener">fla-org/flash-linear-attention</a></li>
+    </ol>
+  </article>
+
+  <nav class="post-nav" id="post-nav" aria-label="相邻文章"></nav>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      renderMathInElement(document.querySelector(".post-body"), {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false }
+        ],
+        throwOnError: false
+      });
+    }
+  });
+</script>
+</body>
+</html>

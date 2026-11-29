@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js" defer></script>
+  <script src="../../../assets/js/blog.js" defer></script>
+  <title>LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识 · Feiyang Liu</title>
+  <meta name="description" content="从按词动态早停在 GPU 批处理和 KV 依赖上的实际碰壁谈起，对比 MoD、Gather/Scatter 重排、跨轮混批与 MoE 空专家；拆解 PLE 与 DeepSeek Engram 如何用查表补足物理容量并算清五笔账；最后整理 FLA 社区在一线实验中形成的 Loop 共识。">
+  <meta property="og:title" content="LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识">
+  <meta property="og:description" content="MoD/Token Compaction/Continuous Depth Batching/空专家调度对比、PLE 与 Engram 五笔硬件账，及 SMELT 一线结论。">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/llm-architecture-05/">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129">
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <a href="../../../">Feiyang Liu</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../">Blog</a>
+    <span aria-hidden="true">/</span>
+    <a href="../../?cat=llm-architecture">LLM 架构专栏</a>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button>
+  </nav>
+
+  <header class="post-head">
+    <span class="series-pill">LLM 架构专栏 · 第 05 篇</span>
+    <h1 id="post-title">LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识</h1>
+    <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+    <ol>
+      <li><a href="#sec-1">一、按词动态算力调度路线</a></li>
+      <li><a href="#sec-2">二、外挂查表记忆：PLE 与 Engram</a></li>
+      <li><a href="#sec-3">三、FLA 社区对 Loop 的四条共识</a></li>
+      <li><a href="#references">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh">
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#sec-1">一、按词动态计算为何难在 GPU 上占到便宜？</a></li>
+      <li><a href="#sec-2">二、物理参数变小之后，靠外挂查表把知识装回来</a></li>
+      <li><a href="#sec-3">三、FLA 社区关于 Loop 的四条一线共识</a></li>
+      <li><a href="#references">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+    <p>模型在纸面上能“按词早停”是一回事，放到 GPU 上能不能真的跑出更低延时、更高吞吐，完全是另一回事。</p>
+    <p>一旦尝试把 Loop 模型做大、塞进工业推理系统，马上会碰上三道很实在的关卡：按词分配步数怎么避开 GPU 批处理失衡和 KV 缺项；靠循环省下物理参数之后，失去的知识容量靠什么补回来；以及，经过不少团队的开源复现和消融，Loop 在今天到底被验证出了哪些有效边界？</p>
+
+    <div class="tb-roadmap" aria-label="本文阅读路线图">
+      <div class="tb-roadmap-head">READING MAP · 全文脉络导览</div>
+      <div class="tb-roadmap-grid">
+        <a class="tb-roadmap-item" href="#sec-1"><span class="tb-roadmap-num">01</span><span>MoD、Token Compaction、跨轮混批与空专家对比</span></a>
+        <a class="tb-roadmap-item" href="#sec-2"><span class="tb-roadmap-num">02</span><span>PLE 与 DeepSeek Engram 查表机制及五笔账单</span></a>
+        <a class="tb-roadmap-item" href="#sec-3"><span class="tb-roadmap-num">03</span><span>Midtrain 转 Loop、SMELT 三重对齐与一线共识</span></a>
+        <a class="tb-roadmap-item" href="#references"><span class="tb-roadmap-num">Ref</span><span>MoD / Engram / LongCat / SMELT 原始文献</span></a>
+      </div>
+    </div>
+
+    <hr>
+
+    <h3 id="sec-1"><span class="ch-idx">01</span>按词动态计算为何难在 GPU 上占到便宜？</h3>
+    <p>GPU 的强项是把海量张量对齐成规整大矩阵一次推算完。只要一个 Batch 里有一两个词还没停，整块矩阵就容易被木桶效应拖着空转。更隐蔽的绊子来自 <strong>KV Cache 跨词依赖</strong>：拿两个词 <code>["的", "微积分"]</code> 举例，就算 <code>"的"</code> 在第 2 轮早早退出，后面第 3 轮的 <code>"微积分"</code> 做 Attention 时往往还得看 <code>"的"</code> 在第 3 轮的 KV。若显存里缺了那一行，要么临时补算、要么拿旧 KV 顶替冒掉点风险。因此永远不要把“逻辑掩码跳步”、“理论 FLOPs 下降”和“真实墙钟时间提速”画上等号。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 780 285" role="img" aria-label="三种动态计算调度方案：MoD、Token Compaction 与 Continuous Depth Batching">
+        <defs>
+          <marker id="e5f1-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+          </marker>
+          <marker id="e5f1-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+          </marker>
+        </defs>
+
+        <rect class="tz-outer" x="16" y="14" width="748" height="236" rx="18"/>
+
+        <!-- Col 1: MoD -->
+        <rect class="tz-inner" x="28" y="28" width="232" height="208" rx="12"/>
+        <text class="tz-label" x="144" y="50" text-anchor="middle" font-size="11.5" font-weight="600">MoD：定额 Top-K</text>
+        <rect class="tz-node" x="44" y="64" width="200" height="32" rx="7"/>
+        <text class="tz-mono" x="144" y="84" text-anchor="middle" font-size="10">Router 打分取 Top-2</text>
+        <path class="tz-edge" d="M 144 96 L 144 114" marker-end="url(#e5f1-arr)"/>
+        <rect class="tz-op" x="64" y="116" width="160" height="42" rx="8"/>
+        <text class="tz-op-text" x="144" y="135" text-anchor="middle" font-size="11">[微, 积] 进共享 Block</text>
+        <text class="tz-sub" x="144" y="150" text-anchor="middle" font-size="9">形状对齐 [2, d]</text>
+        <path class="tz-edge-muted" d="M 44 80 L 34 80 L 34 188 L 62 188" marker-end="url(#e5f1-arr)"/>
+        <rect class="tz-warn" x="44" y="174" width="200" height="48" rx="8"/>
+        <text class="tz-warn-text" x="144" y="194" text-anchor="middle" font-size="10">其余 4 词走残差旁路</text>
+        <text class="tz-sub" x="144" y="210" text-anchor="middle" font-size="9">存在自回归因果泄露与缺 KV</text>
+
+        <!-- Col 2: Token Compaction -->
+        <rect class="tz-inner" x="274" y="28" width="232" height="208" rx="12"/>
+        <text class="tz-label" x="390" y="50" text-anchor="middle" font-size="11.5" font-weight="600">Token Compaction 重排</text>
+        <rect class="tz-node" x="290" y="64" width="200" height="32" rx="7"/>
+        <text class="tz-mono" x="390" y="84" text-anchor="middle" font-size="10">Gather: H[~halted] → [2, d]</text>
+        <path class="tz-edge" d="M 390 96 L 390 116" marker-end="url(#e5f1-arr)"/>
+        <rect class="tz-op" x="310" y="118" width="160" height="40" rx="8"/>
+        <text class="tz-op-text" x="390" y="142" text-anchor="middle" font-size="11">仅计算活跃子批</text>
+        <path class="tz-edge-op" d="M 390 158 L 390 176" marker-end="url(#e5f1-arr-op)"/>
+        <rect class="tz-node" x="290" y="178" width="200" height="44" rx="8"/>
+        <text class="tz-mono" x="390" y="197" text-anchor="middle" font-size="10">Scatter: 写回 [active_idx]</text>
+        <text class="tz-sub" x="390" y="212" text-anchor="middle" font-size="9">跳步少时搬运拷贝反而划不来</text>
+
+        <!-- Col 3: Continuous Depth Batching -->
+        <rect class="tz-inner" x="520" y="28" width="232" height="208" rx="12"/>
+        <text class="tz-label" x="636" y="50" text-anchor="middle" font-size="11.5" font-weight="600">跨轮混批（Loop 专属）</text>
+        <rect class="tz-node" x="536" y="64" width="200" height="44" rx="7"/>
+        <text class="tz-sub" x="636" y="82" text-anchor="middle" font-size="9.5">槽 1: 用户 A 新词 (第 1 轮)</text>
+        <text class="tz-sub" x="636" y="98" text-anchor="middle" font-size="9.5">槽 2: 用户 B 难词 (第 3 轮)</text>
+        <path class="tz-edge" d="M 636 108 L 636 128" marker-end="url(#e5f1-arr)"/>
+        <rect class="tz-op" x="548" y="130" width="176" height="44" rx="8"/>
+        <text class="tz-op-text" x="636" y="150" text-anchor="middle" font-size="11.5">同乘同一套 W<tspan dy="3" font-size="8.5">共享</tspan></text>
+        <text class="tz-sub" x="636" y="165" text-anchor="middle" font-size="9">零浪费填满矩阵槽位</text>
+        <path class="tz-edge-op" d="M 636 174 L 636 190" marker-end="url(#e5f1-arr-op)"/>
+        <text class="tz-sub" x="636" y="212" text-anchor="middle" font-size="9.5">代价：需按 (req, loop) 动态查 KV</text>
+
+        <text class="tz-caption" x="390" y="272" text-anchor="middle" font-size="13">图 1 · 面对逐词停机不对齐的三类硬件调度方案</text>
+      </svg>
+      <figcaption>图面展示同一句 <code>["小", "明", "的", "微", "积", "分"]</code>（6 词中仅 2 词活跃）下的张量调度差异。</figcaption>
+    </figure>
+
+    <p>把业界摸出的五条调度路子摆在一起对照就很容易取舍。当前最务实的生产选择干脆放弃“句内按词乱停”，改为<strong>整句统一固定轮数（2–4 轮）</strong>或按请求分“快/慢通道”；<strong>MoD</strong> 虽然硬按 <code>Top-K</code> 保持住了矩阵规整，却因为批内排名泄露未来信息、推理靠辅助分类器猜测且缺该层 KV，在自回归 LLM 中少有大规模采纳（更多活跃在 ViT 与扩散模型里）；<strong>Token Compaction</strong> 靠 4 行 Gather/Scatter 抽行算完再塞回，但在停机率不高时显存搬运很容易得不偿失；<strong>跨轮混批（Continuous Depth Batching）</strong> 占了 Loop 权重共享的便宜，让用户 A 第 1 轮跟用户 B 第 3 轮同乘一张权重矩阵，代价比落在按 <code>(req_id, loop_id)</code> 查 KV 时的内核改造上。</p>
+
+    <pre><code>active_idx = torch.nonzero(~halted).squeeze(-1)   # [3, 4]
+H_small = H[active_idx]                           # Gather 紧缩为 [2, d]
+out_small = shared_block(H_small)                 # 真正只算这 2 行
+H[active_idx] = out_small                         # Scatter 写回原位</code></pre>
+
+    <p>相比改动整个 Attention Block，更贴近大厂自回归落地的是 <strong>MoE 空专家（Zero/Null Experts）</strong>：只在 FFN 路由里塞几个什么都不干的空专家，而把 Attention 和 KV 原封不动全盘保留——100% 遵守因果律也没有缺 KV 风险。美团 <strong>LongCat-Flash-Chat（560B MoE，激活 18.6B–31.3B）</strong> 就把这套空专家用到了实处（据 FLA 社群记录结合调度优化实测吞吐提升约 20%）。它未能全行业铺开的原因同样真实：既不省权重也不省 KV，加了 0-expert 训练容易抖掉得靠细粒度 Z-Loss 与 MuP 护航，动态负载均衡的多卡通讯也更挑工程。</p>
+
+    <hr>
+
+    <h3 id="sec-2"><span class="ch-idx">02</span>物理参数变小之后，靠外挂查表把知识装回来</h3>
+    <p>Loop 把几十层压成一套共享核，算力靠多跑几圈买回来了，可马上缺另一块东西——<strong>百科静态记忆</strong>。标准大模型的事实知识主要藏在几十层互不相同的巨大 FFN 矩阵里，物理层一减再减，模型记冷门实体和固定词组就会吃紧。</p>
+    <p><strong>PLE（Gemma 3n）</strong> 与 <strong>DeepSeek Engram</strong> 把主意打到了“不动主干矩阵、外挂超大查表”上：主干宽度死守不变，在每一层（或每一轮）门口按 <code>token_id</code> 或连续 <strong>N-gram 词组哈希</strong>去大表里 $O(1)$ 抽一条向量，再经过一道上下文门控和轻量化短卷积融进残差流。</p>
+
+    <figure class="tb-figure">
+      <svg class="tikz-svg" viewBox="0 0 780 280" role="img" aria-label="PLE 与 DeepSeek Engram 外挂条件记忆查表架构图">
+        <defs>
+          <marker id="e5f2-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+          </marker>
+          <marker id="e5f2-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+          </marker>
+        </defs>
+
+        <rect class="tz-outer" x="16" y="14" width="748" height="232" rx="18"/>
+
+        <!-- Top Highway (Main Loop/Backbone) -->
+        <rect class="tz-node" x="34" y="48" width="110" height="44" rx="8"/>
+        <text class="tz-label" x="89" y="68" text-anchor="middle" font-size="11" font-weight="600">Token IDs</text>
+        <text class="tz-mono" x="89" y="83" text-anchor="middle" font-size="9.5">"New York Times"</text>
+
+        <path class="tz-edge" d="M 144 70 L 222 70" marker-end="url(#e5f2-arr)"/>
+        <rect class="tz-node" x="224" y="48" width="110" height="44" rx="8"/>
+        <text class="tz-math-bold" x="279" y="74" text-anchor="middle" font-size="14">h<tspan dy="-4" font-size="9.5" font-weight="400">(t)</tspan></text>
+
+        <!-- Highway to Gate & (+) -->
+        <path class="tz-edge" d="M 334 70 L 584 70" marker-end="url(#e5f2-arr)"/>
+
+        <!-- Branch down to Host/RAM N-gram table -->
+        <path class="tz-edge-muted" d="M 89 92 L 89 178 L 146 178" marker-end="url(#e5f2-arr)"/>
+        <rect class="tz-label-bg" x="30" y="114" width="122" height="32" rx="4"/>
+        <text class="tz-sub" x="91" y="128" text-anchor="middle" font-size="9.5">第 0 微秒算好哈希</text>
+        <text class="tz-sub" x="91" y="141" text-anchor="middle" font-size="9.5">异步预取（&lt;3% 损耗）</text>
+
+        <!-- External Table in CPU RAM -->
+        <rect class="tz-inner" x="148" y="142" width="176" height="72" rx="11"/>
+        <text class="tz-label" x="236" y="164" text-anchor="middle" font-size="11" font-weight="600">外挂查表（可卸载 Host）</text>
+        <text class="tz-mono" x="236" y="183" text-anchor="middle" font-size="9.5">PLE: table[t](id)</text>
+        <text class="tz-mono" x="236" y="199" text-anchor="middle" font-size="9.5">Engram: Multi-Hash N-gram</text>
+
+        <path class="tz-edge" d="M 324 178 L 374 178" marker-end="url(#e5f2-arr)"/>
+
+        <!-- Context Gate + ShortConv (Sage Green) -->
+        <path class="tz-edge" d="M 279 92 L 279 116 L 444 116 L 444 148" marker-end="url(#e5f2-arr)"/>
+        <rect class="tz-op" x="376" y="150" width="150" height="54" rx="10"/>
+        <text class="tz-op-text" x="451" y="173" text-anchor="middle" font-size="11.5">Context Gate(h)</text>
+        <text class="tz-sub" x="451" y="191" text-anchor="middle" font-size="9.5">+ Causal ShortConv1D</text>
+
+        <!-- Back to (+) -->
+        <path class="tz-edge-op" d="M 526 177 L 600 177 L 600 88" marker-end="url(#e5f2-arr-op)"/>
+        <circle class="tz-circle" cx="600" cy="70" r="15"/>
+        <text class="tz-math-bold" x="600" y="75" text-anchor="middle" font-size="16">+</text>
+
+        <path class="tz-edge" d="M 615 70 L 656 70" marker-end="url(#e5f2-arr)"/>
+        <rect class="tz-node" x="658" y="48" width="90" height="44" rx="8"/>
+        <text class="tz-label" x="703" y="68" text-anchor="middle" font-size="11" font-weight="600">主干继续</text>
+        <text class="tz-sub" x="703" y="83" text-anchor="middle" font-size="9.5">Attn + FFN</text>
+
+        <text class="tz-caption" x="390" y="266" text-anchor="middle" font-size="13">图 2 · PLE / Engram 查表旁路与 Host 异步预取流水线</text>
+      </svg>
+      <figcaption>查表完全与共享计算核解绑：表项按轮次或 N-gram 哈希索引，由随机梯度雕刻而成，并在进入残差前由语境门控过滤冲突。</figcaption>
+    </figure>
+
+    <p>围绕 PLE 和 Engram 最容易问到三件事：表与共享核心完全解绑，好比一台主机配多张内存卡带；第几轮读第几张表由下标 <code>ple_tables[t](token_id)</code> 硬指定，训练各收各的梯度，无需额外路由器；表里数值全靠反向传播长出来，并靠 <code>gate(h)</code> 把“10 牛顿的力”和“牛顿的生卒年份”区分开来。而 Engram 比 PLE 更进一步解决了 <code>"New York Times"</code> 拆词断片的问题，更关键的是它有一项 MoE 羡慕不来的硬件红利：<strong>因为要查大表的行号在收到输入 <code>token_id</code> 第 0 微秒就已经确定，GPU 算第 1 层时可以提前沿着 PCIe 从便宜 CPU 内存把大表向量预取过来</strong>（论文实测卸载进 Host 仅损耗不到 3% 吞吐）。</p>
+    <p>拿“纯 8B Dense”对比“4B 主干 + 4B 查表”时，有五笔账必须分头算清，不能含糊：</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr>
+            <th>账单维度</th>
+            <th>纯 8B 标准 Dense</th>
+            <th>4B 主干 + 4B 查表（PLE / Engram）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>总参数与磁盘大小</strong></td>
+            <td>8B</td>
+            <td>依然是 8B（大表实打实占体积）</td>
+          </tr>
+          <tr>
+            <td><strong>活跃矩阵乘算力</strong></td>
+            <td>每次全算 8B</td>
+            <td>计算重压在 4B 主干上，查表近乎纯读取与轻量加和</td>
+          </tr>
+          <tr>
+            <td><strong>GPU 热显存占用</strong></td>
+            <td>8B 全数常驻 GPU</td>
+            <td>4B 主干驻 GPU，4B 查表可卸载到 CPU RAM 或端侧闪存</td>
+          </tr>
+          <tr>
+            <td><strong>访存带宽胃口</strong></td>
+            <td>怕 Batch=1 读大权重；高并发好合并</td>
+            <td>单请求抽几行极爽；<strong>云端高并发长 Prefill 随机跳查十万行极吃带宽</strong></td>
+          </tr>
+          <tr>
+            <td><strong>训练优化器显存</strong></td>
+            <td>按 8B 存梯度与 AdamW 状态</td>
+            <td><strong>大表同样全量反传并存优化器状态，训练显存一分省不掉</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>看清五笔账，三档设备的配方也就自然对号入座：2–4 GB 内存的手机端用 <strong>1B–3B 小稠密 Loop + 轻量 PLE</strong>；大内存 Mac 或单卡工作站跑 <strong>小 Loop + CPU Offload Engram</strong>；云端多卡集群直接上 <strong>Looped MoE（如 SMELT）</strong>。FLA 社区在 2026 年跟踪 Engram 后共识也偏冷静：Host 预取需深度改 SGLang/Triton Infra、重复语料大表易过拟合、字面哈希碰上同义转述直接脱靶，而且 30B–40B 以上本就够深的模型收益逐步递减——它最优的主战场正是“小主干配大查表”。</p>
+
+    <hr>
+
+    <h3 id="sec-3"><span class="ch-idx">03</span>FLA 社区关于 Loop 的四条一线共识</h3>
+    <p>把 FLA 近百天的一线实验复现和争论压成四条实际经验：</p>
+    <ol>
+      <li><strong>从零预训练慎上重循环，首选 Midtrain 转局部 <code>aabbcc</code></strong>：虽然合成多跳和 Grokking 小实验里观察到循环优势（复现也发现 HRM 的 ARC-AGI 分数主要源自外层反复精修本身而非高低频分层），但全网从第 0 步强压循环常损伤初期简洁偏置、训练极其扭曲。工业更稳的路径是正常预训练打底，Midtrain/CPT 阶段再折入 <code>aabbcc</code>，动态早停和 RLTT 轨迹奖励留到后训练调。</li>
+      <li><strong>不限显存比同等 FLOPs 时，“加参数”几乎总是赢过“加 Loop”</strong>：通用评测约七成分数靠知识语感，解开共享手铐直接堆参数在泛用分数上几乎稳赢。在苛刻对齐（单 token FLOPs、非 embedding 总参数、KV 份数全对齐）下依然跑出正收益的代表是 <strong>SMELT</strong>（<code>arXiv:2609.01343</code>）：例如用 <code>4 前导 + 8 循环核×2 + 4 收尾 = 16 物理层 × 6 专家</code> 对标 <code>24 层 × 4 专家</code>，把省下来的物理层预算全加给更多 MoE 专家，最高测到 54B 总结出“只循环中间 50% 层、体型收窄变深、循环 2 次性价比最优”（获 6.8%–18.0% 等效计算增益，机制上第 2 遍循环显著缓解 Attention Sink 并将注意力对准答案位）。</li>
+      <li><strong>看淡推理期无脑外推步数，慎用硬 Early Exit</strong>：练过 2–4 轮的模型强推到 8 轮往往越推越掉点，同等计算延时通常还不如直接并发采样多条草稿做 <code>maj@n</code> 投票划算。</li>
+      <li><strong>两个尚未完全铺开的出口</strong>：通用 GPU 上用 Logit-Lens 加蓄水池 Buffer 把未收敛样本攒起来批算；专用片上 SRAM 推理芯片因为不靠大 Batch 摊薄 HBM 搬运，天然最契合动态深度的循环模型。</li>
+    </ol>
+
+    <p>计算与参数账算完，接下来看整个推理系统里真正常驻不走的大头——显存。下一篇从 2T MoE 算到 32K Prefill：<a href="../llm-architecture-06/">LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill</a>。</p>
+
+    <hr>
+
+    <h3 id="references"><span class="ch-idx">Ref</span>References</h3>
+    <ol class="tb-refs">
+      <li>David Raposo et al. (2024). <em>Mixture-of-Depths: Dynamically Allocating Compute in Transformer-based Language Models</em>. <a href="https://arxiv.org/abs/2404.02258" target="_blank" rel="noopener">arXiv:2404.02258</a></li>
+      <li>DeepSeek-AI (2026). <em>Engram: N-Gram Augmented Language Models with Layer-Wide Embedding Allocation</em>. <a href="https://github.com/deepseek-ai/Engram" target="_blank" rel="noopener">github.com/deepseek-ai/Engram</a></li>
+      <li>Ranran Zhen et al. (2026). <em>STEM: Scaling Transformers with Embedding Modules</em>. <a href="https://arxiv.org/abs/2601.10639" target="_blank" rel="noopener">arXiv:2601.10639</a></li>
+      <li>Meituan LongCat Team (2025). <em>LongCat-Flash Technical Report</em>. <a href="https://arxiv.org/abs/2509.01322" target="_blank" rel="noopener">arXiv:2509.01322</a></li>
+      <li>Shashank Gupta et al. (2026). <em>SMELT: Scaling Laws for Compute-Matched MoE Looped Transformers</em>. <a href="https://arxiv.org/abs/2609.01343" target="_blank" rel="noopener">arXiv:2609.01343</a></li>
+      <li>Yizhi Yu et al. (2025). <em>Scone: Scaling Contextual Neural Embeddings</em>. <a href="https://arxiv.org/abs/2502.01637" target="_blank" rel="noopener">arXiv:2502.01637</a></li>
+    </ol>
+  </article>
+
+  <nav class="post-nav" id="post-nav" aria-label="相邻文章"></nav>
+
+  <footer class="foot">
+    <p><a href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a></p>
+  </footer>
+</main>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      renderMathInElement(document.querySelector(".post-body"), {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false }
+        ],
+        throwOnError: false
+      });
+    }
+  });
+</script>
+</body>
+</html>

@@ -120,6 +120,42 @@
       series: 'llm-architecture',
       zh: 'LLM 架构笔记（01）：Transformer 基础、现代组件与位置编码演进',
       en: 'LLM 架构笔记（01）：Transformer 基础、现代组件与位置编码演进'
+    },
+    {
+      slug: 'llm-architecture-02',
+      series: 'llm-architecture',
+      zh: 'LLM 架构笔记（02）：为什么 Transformer 能循环——残差流、有效深度与理论边界',
+      en: 'LLM 架构笔记（02）：为什么 Transformer 能循环——残差流、有效深度与理论边界'
+    },
+    {
+      slug: 'llm-architecture-03',
+      series: 'llm-architecture',
+      zh: 'LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet',
+      en: 'LLM 架构笔记（03）：Universal Transformer 与自适应停机——从 ACT 到 PonderNet'
+    },
+    {
+      slug: 'llm-architecture-04',
+      series: 'llm-architecture',
+      zh: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT',
+      en: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT'
+    },
+    {
+      slug: 'llm-architecture-05',
+      series: 'llm-architecture',
+      zh: 'LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识',
+      en: 'LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识'
+    },
+    {
+      slug: 'llm-architecture-06',
+      series: 'llm-architecture',
+      zh: 'LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill',
+      en: 'LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill'
+    },
+    {
+      slug: 'llm-architecture-07',
+      series: 'llm-architecture',
+      zh: 'LLM 架构笔记（07）：省 KV 架构全景与 Loop 缓存实战——SWA、线性注意力、YOCO 与 FlashLoop',
+      en: 'LLM 架构笔记（07）：省 KV 架构全景与 Loop 缓存实战——SWA、线性注意力、YOCO 与 FlashLoop'
     }
   ];
 
