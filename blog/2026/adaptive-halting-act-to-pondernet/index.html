@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>自适应停机为什么难训？从 ACT 的梯度问题到 PonderNet / Why Adaptive Halting Is Hard to Train: From ACT to PonderNet · Feiyang Liu</title>
-  <meta name="description" content="Why ACT breaks gradients at the halting boundary and invites state cancellation across steps, and how PonderNet replaces it with a differentiable ELBO objective.">
-  <meta property="og:title" content="自适应停机为什么难训？从 ACT 的梯度问题到 PonderNet / Why Adaptive Halting Is Hard to Train: From ACT to PonderNet">
-  <meta property="og:description" content="Why ACT breaks gradients at the halting boundary and invites state cancellation across steps, and how PonderNet replaces it with a differentiable ELBO objective.">
+  <title>Why Early-Exit Halting Breaks Backprop / 自适应停机为什么总训不好 · Feiyang Liu</title>
+  <meta name="description" content="Differentiating ACT at the halting threshold exposes zero gradients, jump discontinuities, and hidden state cancellation—and explains why PonderNet switches to an ELBO over halting probabilities.">
+  <meta property="og:title" content="Why Early-Exit Halting Breaks Backprop / 自适应停机为什么总训不好">
+  <meta property="og:description" content="Differentiating ACT at the halting threshold exposes zero gradients, jump discontinuities, and hidden state cancellation—and explains why PonderNet switches to an ELBO over halting probabilities.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/adaptive-halting-act-to-pondernet/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,23 +21,23 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（5）</a>
-    <h1 id="post-title">自适应停机为什么难训？从 ACT 的梯度问题到 PonderNet</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (5)</a>
+    <h1 id="post-title">Why Early-Exit Halting Breaks Backprop</h1>
     <p class="post-meta"><time datetime="2026-11-27">27 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
       <li><a href="#zh-s1">1. ACT 为什么在阈值处出现零梯度和不连续？</a></li>
       <li><a href="#zh-s2">2. Jensen 不等式：为什么混合特征允许“互相抵消”？</a></li>
@@ -45,7 +45,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
       <li><a href="#en-s1">1. ACT: Prefix Accumulation, Zero Gradients, and Step Discontinuities</a></li>
       <li><a href="#en-s2">2. Jensen&#x27;s Inequality Reveals How Mixed Outputs Hide Step Errors</a></li>
@@ -54,7 +54,7 @@
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
       <li><a href="#zh-s1">1. ACT 为什么在阈值处出现零梯度和不连续？</a></li>
@@ -63,7 +63,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
       <li><a href="#en-s1">1. ACT: Prefix Accumulation, Zero Gradients, and Step Discontinuities</a></li>
@@ -73,7 +73,7 @@
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>既然反复循环同一组权重能够扩充深度，那么很快就会遇到另一个设计选择：简单词汇可能跑 2 步就够了，复杂推理却可能需要 16 步或 32 步。如果让所有词一律跑满上限，计算浪费很大；如果由模型自己决定何时停下来（Adaptive Halting），又会碰上离散判定不可微的老问题。</p>
 
 <p><strong>Universal Transformer（Dehghani et al., 2018）</strong> 沿用了 Graves（2016）的 <strong>ACT（Adaptive Computation Time）</strong>，但在实际训练中经常很不稳定。直到 2021 年 <strong>PonderNet</strong> 用概率分布重构了停机目标，自适应计算才把几个最棘手的优化毛病理顺。</p>
@@ -265,7 +265,7 @@
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
+  <article class="post-body" lang="en" data-lang-content="en">
 <p>If a looped Transformer can trade extra iterations for depth, an obvious engineering wish is letting easy tokens finish in 2 steps while harder tokens run up to $T_{\max}$. Hard threshold branching (<code>if h_t &gt; 0.9: break</code>) removes $h_t$ from the output graph, leaving zero gradient everywhere away from threshold crossings.</p>
 
 <p>The <strong>Universal Transformer</strong> (Dehghani et al., 2018) adopted Graves' (2016) <strong>ACT (Adaptive Computation Time)</strong> to make halting differentiable, yet ACT proved notoriously fiddly in practice. <strong>PonderNet</strong> (Banino et al., 2021) later recast halting as a proper probabilistic variational objective, resolving both issues cleanly.</p>
@@ -461,7 +461,7 @@
 </main>
 <script>
   (function () {
-    var titles = { zh: '自适应停机为什么难训？从 ACT 的梯度问题到 PonderNet', en: 'Why Adaptive Halting Is Hard to Train: From ACT to PonderNet' };
+    var titles = { zh: '自适应停机为什么总训不好', en: 'Why Early-Exit Halting Breaks Backprop' };
     var pills = { zh: 'LLM 架构（5）', en: 'LLM Architecture (5)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -483,11 +483,11 @@
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {

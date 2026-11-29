@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>大模型显存算术：TP/EP 分片、KV 交叉点与 Loop 带宽困境 / LLM Memory Arithmetic: Sharding, KV Crossovers, and Looped Decoding Bandwidth · Feiyang Liu</title>
-  <meta name="description" content="Back-of-the-envelope memory math for TP/EP sharding, 16-18 B/param training states, where KV Cache overtakes weights, and why weight-tying alone does not cut Decode HBM reads.">
-  <meta property="og:title" content="大模型显存算术：TP/EP 分片、KV 交叉点与 Loop 带宽困境 / LLM Memory Arithmetic: Sharding, KV Crossovers, and Looped Decoding Bandwidth">
-  <meta property="og:description" content="Back-of-the-envelope memory math for TP/EP sharding, 16-18 B/param training states, where KV Cache overtakes weights, and why weight-tying alone does not cut Decode HBM reads.">
+  <title>LLM Memory Arithmetic and the Looped Bandwidth Trap / 大模型显存算术：权重缩成 1/R，推理为什么没变快 · Feiyang Liu</title>
+  <meta name="description" content="Counting exact bytes from 2T MoE sharding to KV-vs-weight crossover lengths—and why looping an R× smaller core still streams 100% of the weight bytes from HBM at batch 1.">
+  <meta property="og:title" content="LLM Memory Arithmetic and the Looped Bandwidth Trap / 大模型显存算术：权重缩成 1/R，推理为什么没变快">
+  <meta property="og:description" content="Counting exact bytes from 2T MoE sharding to KV-vs-weight crossover lengths—and why looping an R× smaller core still streams 100% of the weight bytes from HBM at batch 1.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/llm-memory-arithmetic-and-loop-bandwidth/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,23 +21,23 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（8）</a>
-    <h1 id="post-title">大模型显存算术：TP/EP 分片、KV 交叉点与 Loop 带宽困境</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (8)</a>
+    <h1 id="post-title">LLM Memory Arithmetic and the Looped Bandwidth Trap</h1>
     <p class="post-meta"><time datetime="2026-11-28">28 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
       <li><a href="#zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 静态体积</a></li>
       <li><a href="#zh-s2">2. TP/EP 多卡分片与混合精度训练的静态状态</a></li>
@@ -46,7 +46,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
       <li><a href="#en-s1">1. SI vs. IEC Units and 2T MoE Weight Footprints</a></li>
       <li><a href="#en-s2">2. TP/EP Sharding and 16–18 B/param Training States</a></li>
@@ -56,7 +56,7 @@
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
       <li><a href="#zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 静态体积</a></li>
@@ -66,7 +66,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
       <li><a href="#en-s1">1. SI vs. IEC Units and 2T MoE Weight Footprints</a></li>
@@ -77,7 +77,7 @@
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>估算大模型需要多少张 GPU，如果只按“总参数量 $\times$ 每参数字节 $\div$ 单卡显存”来除，通常都会低估不少：硬件厂商的 GB 与 CUDA 的 GiB 相差近一成，混合精度训练还要加上优化器状态，而在长文本和高并发下，KV Cache 的规模根本不按总参数量走。</p>
 
 <p>这里借用 Kipply（2022）和 <em>JAX Scaling Book</em> 里的纸巾算术方法，把集群分片、训练态静态显存、KV 交叉点以及 Loop Decode 容易被忽视的 HBM 带宽问题统一核对一遍。</p>
@@ -146,7 +146,7 @@
 
 <p>$$\text{Decode HBM Traffic} = R \times \frac{M_W}{R} = M_W$$</p>
 
-<p>单请求下 Loop 不仅没有比同等有效深度的常规模型更快，还多了轮间核启动和同步开销。想打破这个限制，只能在推理调度上设法把不同循环步拼到同一个 Batch 里同时处理（参见<a href="../kv-efficient-architectures-and-loop-cache/">第 11 篇</a> 的 Parallel Loop Transformer 跨轮批处理），让读进来的这一遍权重同时服务 $R$ 路计算。</p>
+<p>单请求下 Loop 不仅没有比同等有效深度的常规模型更快，还多了轮间核启动和同步开销。想打破这个限制，只能在推理调度上设法把不同循环步拼到同一个 Batch 里同时处理（参见<a href="../kv-efficient-architectures-and-loop-cache/?lang=zh">第 11 篇</a> 的 Parallel Loop Transformer 跨轮批处理），让读进来的这一遍权重同时服务 $R$ 路计算。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -217,7 +217,7 @@
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
+  <article class="post-body" lang="en" data-lang-content="en">
 <p>Estimating GPU requirements via <code>params × bytes ÷ GPU_VRAM</code> almost always breaks on real deployments: storage vendors quote base-10 gigabytes while CUDA reports base-2 gibibytes, mixed-precision training adds large optimizer states, and KV Cache memory scales independently of total weight count.</p>
 
 <p>Following the back-of-the-envelope style of Kipply (2022) and Google DeepMind's <em>JAX Scaling Book</em>, this note checks cluster sharding, training state sizes, the KV-vs-weight crossover, and a common bandwidth trap in looped decoding.</p>
@@ -244,7 +244,7 @@
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>2T MoE Weight Format</th><th>Raw Weight Floor (H100 80G / H200 141G / B200 192G)</th><th>Practical 8-GPU Node Sizing (Incl. Runtime & KV)</th></tr></thead>
+    <thead><tr><th>2T MoE Weight Format</th><th>Raw Weight Floor (H100 80G / H200 141G / B200 192G)</th><th>Practical 8-GPU Node Sizing (Incl. Runtime &amp; KV)</th></tr></thead>
     <tbody>
       <tr><td><strong>BF16 (~4.0 TB)</strong></td><td>50 / 29 / 21 GPUs</td><td>H100 <strong>64 GPUs (8 nodes)</strong>; H200 <strong>40–48</strong>; B200 <strong>32 (4 nodes)</strong></td></tr>
       <tr><td><strong>FP8 (~2.0 TB)</strong></td><td>25 / 15 / 11 GPUs</td><td>H100 <strong>32+ GPUs (4 nodes)</strong>; H200 <strong>24</strong>; B200 <strong>16</strong></td></tr>
@@ -284,7 +284,7 @@
 
 <p>$$\text{Decode HBM Traffic} = R \times \frac{M_W}{R} = M_W$$</p>
 
-<p>Single-request looped decode transfers just as many weight bytes from HBM as a full untied model of equivalent depth, plus synchronization overhead. Reducing HBM weight reads requires either tiny edge cores that stay on-chip or batching different loop steps together in parallel (such as Parallel Loop Transformer in <a href="../kv-efficient-architectures-and-loop-cache/?lang=en">Part 11</a>).</p>
+<p>Single-request looped decode transfers just as many weight bytes from HBM as a full untied model of equivalent depth, plus synchronization overhead. Reducing HBM weight reads requires either tiny edge cores that stay on-chip or batching different loop steps together in parallel (such as Parallel Loop Transformer in <a href="../kv-efficient-architectures-and-loop-cache/">Part 11</a>).</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -361,7 +361,7 @@
 </main>
 <script>
   (function () {
-    var titles = { zh: '大模型显存算术：TP/EP 分片、KV 交叉点与 Loop 带宽困境', en: 'LLM Memory Arithmetic: Sharding, KV Crossovers, and Looped Decoding Bandwidth' };
+    var titles = { zh: '大模型显存算术：权重缩成 1/R，推理为什么没变快', en: 'LLM Memory Arithmetic and the Looped Bandwidth Trap' };
     var pills = { zh: 'LLM 架构（8）', en: 'LLM Architecture (8)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -383,11 +383,11 @@
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {

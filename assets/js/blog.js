@@ -27,7 +27,7 @@
   }
 
   function currentLang() {
-    return document.documentElement.lang === 'en' ? 'en' : 'zh';
+    return document.documentElement.lang === 'zh-CN' || document.documentElement.lang === 'zh' ? 'zh' : 'en';
   }
 
   function updateReadingTime() {
@@ -122,74 +122,74 @@
       {
           "slug": "modern-decoder-block",
           "series": "llm-arch",
-          "zh": "现代 LLM 的 Decoder Block 是怎么演化成今天这样的？",
-          "en": "How the Modern LLM Decoder Block Evolved"
+          "zh": "现代 Transformer 单层拆解",
+          "en": "Anatomy of a Modern Transformer Layer"
       },
       {
           "slug": "rope-math-and-long-context",
           "series": "llm-arch",
-          "zh": "从零推导 RoPE：复数旋转、上下文外推与长文本下的四个代价",
-          "en": "Deriving RoPE, Context Extension, and Where Rotary Encodings Break"
+          "zh": "从零推 RoPE，以及它在长文本下的四个麻烦",
+          "en": "RoPE from Scratch, and Where It Breaks"
       },
       {
           "slug": "beyond-rope-nope-conv-kda",
           "series": "llm-arch",
-          "zh": "拿掉 RoPE 之后：NoPE、因果短卷积与 KDA 线性注意力",
-          "en": "Without RoPE: NoPE, Causal Short Convolutions, and Kimi Delta Attention"
+          "zh": "拿掉位置编码之后：NoPE 与线性注意力的门控擦写",
+          "en": "Attention Without Positional Encodings"
       },
       {
           "slug": "why-transformers-can-loop",
           "series": "llm-arch",
-          "zh": "Transformer 为什么能循环？残差流视角与 TC⁰/NC¹ 复杂度边界",
-          "en": "Why Transformers Can Loop: Residual Streams and the TC⁰/NC¹ Gap"
+          "zh": "同一组权重为什么能反复跑",
+          "en": "Why the Same Weights Can Run Twice"
       },
       {
           "slug": "adaptive-halting-act-to-pondernet",
           "series": "llm-arch",
-          "zh": "自适应停机为什么难训？从 ACT 的梯度问题到 PonderNet",
-          "en": "Why Adaptive Halting Is Hard to Train: From ACT to PonderNet"
+          "zh": "自适应停机为什么总训不好",
+          "en": "Why Early-Exit Halting Breaks Backprop"
       },
       {
           "slug": "training-stable-loop-models",
           "series": "llm-arch",
-          "zh": "深层循环 Transformer 怎么训稳？Pre-Norm 范数膨胀、Sandwich Norm 与 TBPTT",
-          "en": "How to Stabilize Deep Looped Transformers: Pre-Norm Norm Growth, Sandwich Norm, and TBPTT"
+          "zh": "循环展开几十步，模型为什么会训炸",
+          "en": "Keeping a 32-Step Transformer Loop From Blowing Up"
       },
       {
           "slug": "are-loop-models-worth-it",
           "series": "llm-arch",
-          "zh": "循环模型真的更划算吗？结构拆解与 SMELT 等算力实验",
-          "en": "Are Looped Models Worth It? Compute-Matched Evidence from SMELT and Huginn"
+          "zh": "锁死算力和参数后，循环模型还赢不赢？",
+          "en": "Do Looped Transformers Actually Win at Equal Compute?"
       },
       {
           "slug": "llm-memory-arithmetic-and-loop-bandwidth",
           "series": "llm-arch",
-          "zh": "大模型显存算术：TP/EP 分片、KV 交叉点与 Loop 带宽困境",
-          "en": "LLM Memory Arithmetic: Sharding, KV Crossovers, and Looped Decoding Bandwidth"
+          "zh": "大模型显存算术：权重缩成 1/R，推理为什么没变快",
+          "en": "LLM Memory Arithmetic and the Looped Bandwidth Trap"
       },
       {
           "slug": "prefill-activations-and-chunked-io",
           "series": "llm-arch",
-          "zh": "32K Prefill 的显存峰值从哪来？以及 Chunked Prefill 的额外 KV 读取",
-          "en": "Where 32K Prefill Memory Spikes Come From (and What Chunked Prefill Costs)"
+          "zh": "32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价",
+          "en": "Inside a 32K Prefill Memory Spike"
       },
       {
           "slug": "dynamic-compute-roofline-scheduling",
           "series": "llm-arch",
-          "zh": "为什么跳过计算在 GPU 上总不提速？Roofline 拐点与五种调度方案",
-          "en": "Why Skipping Layers Rarely Speeds Up GPUs: Roofline Bounds and Scheduling Fixes"
+          "zh": "跳过一半计算，GPU 为什么反而变慢了",
+          "en": "Why Skipping Half the Layers Still Makes GPUs Slower"
       },
       {
           "slug": "kv-efficient-architectures-and-loop-cache",
           "series": "llm-arch",
-          "zh": "长上下文与 Loop 推理的 KV 压缩：从 SWA、YOCO 到 PLT 与 FlashLoop",
-          "en": "Cutting KV Cache in Long-Context and Looped LLMs: SWA, YOCO, PLT, and FlashLoop"
+          "zh": "怎么把长上下文和循环推理的 KV Cache 压下来",
+          "en": "Shrinking KV Cache for Long Contexts and Loops"
       },
       {
           "slug": "external-lookup-memory-ple-engram",
           "series": "llm-arch",
-          "zh": "用查表代替 FFN 记忆：PLE 与 Engram 的 N-gram 哈希及 PCIe 预取边界",
-          "en": "Offloading FFN Memorization to Lookup Tables: PLE, Engram, and PCIe Prefetching"
+          "zh": "把 FFN 死记的知识搬进哈希查表",
+          "en": "Replacing FFN Memorization with Lookup Tables"
       }
   ];
 
@@ -223,7 +223,7 @@
   function renderPostNav() {
     if (!navEl || curIdx === -1) return;
     var lang = currentLang();
-    var suffix = lang === 'en' ? '?lang=en' : '';
+    var suffix = lang === 'zh' ? '?lang=zh' : '';
     var prev = curIdx > 0 ? seriesPosts[curIdx - 1] : null;
     var next = curIdx < seriesPosts.length - 1 ? seriesPosts[curIdx + 1] : null;
 

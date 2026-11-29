@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>深层循环 Transformer 怎么训稳？Pre-Norm 范数膨胀、Sandwich Norm 与 TBPTT / How to Stabilize Deep Looped Transformers: Pre-Norm Norm Growth, Sandwich Norm, and TBPTT · Feiyang Liu</title>
-  <meta name="description" content="Examining norm drift in unrolled Pre-Norm loops, how Sandwich Norm and QK-Norm bound activations, and why Huginn&#x27;s TBPTT trades exact Neumann gradients for memory.">
-  <meta property="og:title" content="深层循环 Transformer 怎么训稳？Pre-Norm 范数膨胀、Sandwich Norm 与 TBPTT / How to Stabilize Deep Looped Transformers: Pre-Norm Norm Growth, Sandwich Norm, and TBPTT">
-  <meta property="og:description" content="Examining norm drift in unrolled Pre-Norm loops, how Sandwich Norm and QK-Norm bound activations, and why Huginn&#x27;s TBPTT trades exact Neumann gradients for memory.">
+  <title>Keeping a 32-Step Transformer Loop From Blowing Up / 循环展开几十步，模型为什么会训炸 · Feiyang Liu</title>
+  <meta name="description" content="Why standard Pre-Norm residual norms balloon across dozens of iterations, how Sandwich Norm and QK-Norm keep activations bounded, and what Huginn trades away with truncated backprop.">
+  <meta property="og:title" content="Keeping a 32-Step Transformer Loop From Blowing Up / 循环展开几十步，模型为什么会训炸">
+  <meta property="og:description" content="Why standard Pre-Norm residual norms balloon across dozens of iterations, how Sandwich Norm and QK-Norm keep activations bounded, and what Huginn trades away with truncated backprop.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/training-stable-loop-models/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,23 +21,23 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（6）</a>
-    <h1 id="post-title">深层循环 Transformer 怎么训稳？Pre-Norm 范数膨胀、Sandwich Norm 与 TBPTT</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (6)</a>
+    <h1 id="post-title">Keeping a 32-Step Transformer Loop From Blowing Up</h1>
     <p class="post-meta"><time datetime="2026-11-28">28 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
       <li><a href="#zh-s1">1. Pre-Norm 的两处失效：前向范数膨胀与出口 Norm 缩放</a></li>
       <li><a href="#zh-s2">2. 残差缩放路线与 Sandwich Norm 的取舍</a></li>
@@ -45,7 +45,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
       <li><a href="#en-s1">1. Where Pre-Norm Fails: Forward Norm Growth and Output-Norm Shrinkage</a></li>
       <li><a href="#en-s2">2. Residual Scaling vs. Sandwich Norm + QK-Norm</a></li>
@@ -54,7 +54,7 @@
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
       <li><a href="#zh-s1">1. Pre-Norm 的两处失效：前向范数膨胀与出口 Norm 缩放</a></li>
@@ -63,7 +63,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
       <li><a href="#en-s1">1. Where Pre-Norm Fails: Forward Norm Growth and Output-Norm Shrinkage</a></li>
@@ -73,7 +73,7 @@
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>标准 Pre-Norm 残差连接 $h_t = h_{t-1} + \Delta_t$ 给反向传播留了一项恒等通路 $I$，按理说深层梯度应该更容易穿过。但实际把 80 层非共享网络或者循环 32 步的 Loop 模型按标准 Pre-Norm 直接训下去，深层还是经常渐渐失去表达贡献。</p>
 
 <p>原因不在残差公式写错了，而在于 <strong>Pre-Norm 只归一化了子层输入，没有约束残差主干本身的范数增长</strong>。在权重共享的深循环里，主干范数涨得比普通网络更快，于是人们开始用 Sandwich Norm 与截断反传（TBPTT）去稳住它——但也顺带换来了新的工程取舍。</p>
@@ -265,7 +265,7 @@ logits = lm_head(coda(s))</code></pre>
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
+  <article class="post-body" lang="en" data-lang-content="en">
 <p>Standard Pre-Norm skip connections $h_t = h_{t-1} + \Delta_t$ keep an identity term inside the backward Jacobian, yet training very deep stacks or 32-step looped Transformers with plain Pre-Norm often leads later steps to contribute progressively less.</p>
 
 <p>The issue is not the skip connection itself—it is that <strong>Pre-Norm normalizes only the branch input while leaving the residual stream norm unconstrained</strong>. In weight-tied loops, that norm drift accelerates, pushing recent architectures toward Sandwich Norm and truncated backpropagation.</p>
@@ -345,7 +345,7 @@ logits = lm_head(coda(s))</code></pre>
     <tbody>
       <tr><td><strong>Full BPTT</strong></td><td>$\mathcal{O}(r \cdot M_{\text{core}})$</td><td>$3r$</td><td>Unbiased gradients; memory grows linearly in $r$</td></tr>
       <tr><td><strong>Activation Checkpointing</strong></td><td>$\mathcal{O}(M_{\text{core}} + r\cdot Bnd)$</td><td>$4r$</td><td>Unbiased and compact; standard for $K=2\text{–}4$ (Ouro / SMELT)</td></tr>
-      <tr><td><strong>TBPTT($k$)</strong> (Huginn)</td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r + 2k$ ($50\%$ time in <code>no_grad</code> at $r=32,k=8$)</td><td>Constant activation memory; introduces truncation bias & requires synchronized $r$ across DP ranks</td></tr>
+      <tr><td><strong>TBPTT($k$)</strong> (Huginn)</td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r + 2k$ ($50\%$ time in <code>no_grad</code> at $r=32,k=8$)</td><td>Constant activation memory; introduces truncation bias &amp; requires synchronized $r$ across DP ranks</td></tr>
       <tr><td><strong>DEQ Root Finding</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>Root solver + linear solve</td><td>Ill-conditioned Jacobians in large attention cores</td></tr>
     </tbody>
   </table>
@@ -463,7 +463,7 @@ logits = lm_head(coda(s))</code></pre>
 </main>
 <script>
   (function () {
-    var titles = { zh: '深层循环 Transformer 怎么训稳？Pre-Norm 范数膨胀、Sandwich Norm 与 TBPTT', en: 'How to Stabilize Deep Looped Transformers: Pre-Norm Norm Growth, Sandwich Norm, and TBPTT' };
+    var titles = { zh: '循环展开几十步，模型为什么会训炸', en: 'Keeping a 32-Step Transformer Loop From Blowing Up' };
     var pills = { zh: 'LLM 架构（6）', en: 'LLM Architecture (6)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -485,11 +485,11 @@ logits = lm_head(coda(s))</code></pre>
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {

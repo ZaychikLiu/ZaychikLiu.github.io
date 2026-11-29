@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>从零推导 RoPE：复数旋转、上下文外推与长文本下的四个代价 / Deriving RoPE, Context Extension, and Where Rotary Encodings Break · Feiyang Liu</title>
-  <meta name="description" content="A step-by-step complex-plane derivation of RoPE, how PI, NTK, and YaRN rescale frequencies, and four structural issues RoPE introduces at long context.">
-  <meta property="og:title" content="从零推导 RoPE：复数旋转、上下文外推与长文本下的四个代价 / Deriving RoPE, Context Extension, and Where Rotary Encodings Break">
-  <meta property="og:description" content="A step-by-step complex-plane derivation of RoPE, how PI, NTK, and YaRN rescale frequencies, and four structural issues RoPE introduces at long context.">
+  <title>RoPE from Scratch, and Where It Breaks / 从零推 RoPE，以及它在长文本下的四个麻烦 · Feiyang Liu</title>
+  <meta name="description" content="Deriving rotary position embeddings as complex-plane rotations, how PI, NTK, and YaRN stretch context, and four awkward side effects that show up at 100K+ tokens.">
+  <meta property="og:title" content="RoPE from Scratch, and Where It Breaks / 从零推 RoPE，以及它在长文本下的四个麻烦">
+  <meta property="og:description" content="Deriving rotary position embeddings as complex-plane rotations, how PI, NTK, and YaRN stretch context, and four awkward side effects that show up at 100K+ tokens.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/rope-math-and-long-context/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,23 +21,23 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（2）</a>
-    <h1 id="post-title">从零推导 RoPE：复数旋转、上下文外推与长文本下的四个代价</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (2)</a>
+    <h1 id="post-title">RoPE from Scratch, and Where It Breaks</h1>
     <p class="post-meta"><time datetime="2026-11-26">26 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
       <li><a href="#zh-s1">1. 从相对内积条件推出二维旋转形式</a></li>
       <li><a href="#zh-s2">2. 多频指针直觉与长上下文外推（PI / NTK / YaRN）</a></li>
@@ -45,7 +45,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
       <li><a href="#en-s1">1. Deriving 2D Complex Rotation From Shift Invariance</a></li>
       <li><a href="#en-s2">2. Multi-Frequency Clocks and Context Extension (PI / NTK / YaRN)</a></li>
@@ -54,7 +54,7 @@
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
       <li><a href="#zh-s1">1. 从相对内积条件推出二维旋转形式</a></li>
@@ -63,7 +63,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
       <li><a href="#en-s1">1. Deriving 2D Complex Rotation From Shift Invariance</a></li>
@@ -73,7 +73,7 @@
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>理解语言时，位置通常只有相对意义：<code>&quot;黑猫跳上了桌子&quot;</code> 不论出现在第 10 个词还是第 10,000 个词，词与词之间的修饰关系都不该改变。早期的绝对正弦位置编码直接加在词嵌入上，会把位置信息和语义混在同一套向量坐标里；而 T5 一类的相对位置偏置每次都要改动注意力打分矩阵，不太贴合分块融合算子。</p>
 
 <p><strong>RoPE（Rotary Position Embedding，Su et al., 2021）</strong> 换了一个提问方式：<strong>能不能各自对 $q_m$ 和 $k_n$ 做一个位置变换 $f$，让它们的内积自动只取决于相对距离 $m - n$，而不再依赖各自的绝对下标？</strong></p>
@@ -299,7 +299,7 @@
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
+  <article class="post-body" lang="en" data-lang-content="en">
 <p>Natural language is mostly shift-invariant: moving <em>"the black cat jumped onto the table"</em> from token 10 to token 10,000 should not alter its local syntax. Adding absolute position vectors directly to token embeddings tangles position with word identity, whereas T5-style scalar biases modify the attention logit matrix on every layer and complicate fused kernels.</p>
 
 <p><strong>RoPE (Rotary Position Embedding, Su et al., 2021)</strong> frames the problem cleanly: <strong>can we transform $q_m$ and $k_n$ independently with $f(\cdot, \text{pos})$ so their inner product depends only on the relative offset $m - n$?</strong></p>
@@ -527,7 +527,7 @@
 </main>
 <script>
   (function () {
-    var titles = { zh: '从零推导 RoPE：复数旋转、上下文外推与长文本下的四个代价', en: 'Deriving RoPE, Context Extension, and Where Rotary Encodings Break' };
+    var titles = { zh: '从零推 RoPE，以及它在长文本下的四个麻烦', en: 'RoPE from Scratch, and Where It Breaks' };
     var pills = { zh: 'LLM 架构（2）', en: 'LLM Architecture (2)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -549,11 +549,11 @@
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {

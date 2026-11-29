@@ -1300,144 +1300,144 @@
       },
       {
         group: 'Writing',
-        title: '现代 LLM 的 Decoder Block 是怎么演化成今天这样的？',
-        hint: 'Nov 2026 · LLM 架构（1）',
-        keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture how the modern llm decoder block evolved',
+        title: 'Anatomy of a Modern Transformer Layer',
+        hint: 'Nov 2026 · LLM Architecture (1)',
+        keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture 现代 Transformer 单层拆解',
         run: function () {
           location.href = 'blog/2026/modern-decoder-block/';
         }
       },
       {
         group: 'Writing',
-        title: '从零推导 RoPE：复数旋转、上下文外推与长文本下的四个代价',
-        hint: 'Nov 2026 · LLM 架构（2）',
-        keywords: 'rope rotary embedding pi ntk yarn attention sink mla decoupling deriving rope, context extension, and where rotary encodings break',
+        title: 'RoPE from Scratch, and Where It Breaks',
+        hint: 'Nov 2026 · LLM Architecture (2)',
+        keywords: 'rope rotary embedding pi ntk yarn attention sink mla decoupling 从零推 RoPE，以及它在长文本下的四个麻烦',
         run: function () {
           location.href = 'blog/2026/rope-math-and-long-context/';
         }
       },
       {
         group: 'Writing',
-        title: '拿掉 RoPE 之后：NoPE、因果短卷积与 KDA 线性注意力',
-        hint: 'Nov 2026 · LLM 架构（3）',
-        keywords: 'nope conv1d kda deltanet gdn linear attention dplr 512 without rope: nope, causal short convolutions, and kimi delta attention',
+        title: 'Attention Without Positional Encodings',
+        hint: 'Nov 2026 · LLM Architecture (3)',
+        keywords: 'nope conv1d kda deltanet gdn linear attention dplr 512 拿掉位置编码之后：NoPE 与线性注意力的门控擦写',
         run: function () {
           location.href = 'blog/2026/beyond-rope-nope-conv-kda/';
         }
       },
       {
         group: 'Writing',
-        title: 'Transformer 为什么能循环？残差流视角与 TC⁰/NC¹ 复杂度边界',
-        hint: 'Nov 2026 · LLM 架构（4）',
-        keywords: 'loop residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck why transformers can loop: residual streams and the tc⁰/nc¹ gap',
+        title: 'Why the Same Weights Can Run Twice',
+        hint: 'Nov 2026 · LLM Architecture (4)',
+        keywords: 'loop residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck 同一组权重为什么能反复跑',
         run: function () {
           location.href = 'blog/2026/why-transformers-can-loop/';
         }
       },
       {
         group: 'Writing',
-        title: '自适应停机为什么难训？从 ACT 的梯度问题到 PonderNet',
-        hint: 'Nov 2026 · LLM 架构（5）',
-        keywords: 'universal transformer act pondernet halting jensen elbo kl why adaptive halting is hard to train: from act to pondernet',
+        title: 'Why Early-Exit Halting Breaks Backprop',
+        hint: 'Nov 2026 · LLM Architecture (5)',
+        keywords: 'universal transformer act pondernet halting jensen elbo kl 自适应停机为什么总训不好',
         run: function () {
           location.href = 'blog/2026/adaptive-halting-act-to-pondernet/';
         }
       },
       {
         group: 'Writing',
-        title: '深层循环 Transformer 怎么训稳？Pre-Norm 范数膨胀、Sandwich Norm 与 TBPTT',
-        hint: 'Nov 2026 · LLM 架构（6）',
-        keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle how to stabilize deep looped transformers: pre-norm norm growth, sandwich norm, and tbptt',
+        title: 'Keeping a 32-Step Transformer Loop From Blowing Up',
+        hint: 'Nov 2026 · LLM Architecture (6)',
+        keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 循环展开几十步，模型为什么会训炸',
         run: function () {
           location.href = 'blog/2026/training-stable-loop-models/';
         }
       },
       {
         group: 'Writing',
-        title: '循环模型真的更划算吗？结构拆解与 SMELT 等算力实验',
-        hint: 'Nov 2026 · LLM 架构（7）',
-        keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency are looped models worth it? compute-matched evidence from smelt and huginn',
+        title: 'Do Looped Transformers Actually Win at Equal Compute?',
+        hint: 'Nov 2026 · LLM Architecture (7)',
+        keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency 锁死算力和参数后，循环模型还赢不赢？',
         run: function () {
           location.href = 'blog/2026/are-loop-models-worth-it/';
         }
       },
       {
         group: 'Writing',
-        title: '大模型显存算术：TP/EP 分片、KV 交叉点与 Loop 带宽困境',
-        hint: 'Nov 2026 · LLM 架构（8）',
-        keywords: 'vram si iec tp ep 2t moe kv crossover 300k loop bandwidth llm memory arithmetic: sharding, kv crossovers, and looped decoding bandwidth',
+        title: 'LLM Memory Arithmetic and the Looped Bandwidth Trap',
+        hint: 'Nov 2026 · LLM Architecture (8)',
+        keywords: 'vram si iec tp ep 2t moe kv crossover 300k loop bandwidth 大模型显存算术：权重缩成 1/R，推理为什么没变快',
         run: function () {
           location.href = 'blog/2026/llm-memory-arithmetic-and-loop-bandwidth/';
         }
       },
       {
         group: 'Writing',
-        title: '32K Prefill 的显存峰值从哪来？以及 Chunked Prefill 的额外 KV 读取',
-        hint: 'Nov 2026 · LLM 架构（9）',
-        keywords: 'prefill swiglu 32k activations flashattention chunked sarathi io where 32k prefill memory spikes come from (and what chunked prefill costs)',
+        title: 'Inside a 32K Prefill Memory Spike',
+        hint: 'Nov 2026 · LLM Architecture (9)',
+        keywords: 'prefill swiglu 32k activations flashattention chunked sarathi io 32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价',
         run: function () {
           location.href = 'blog/2026/prefill-activations-and-chunked-io/';
         }
       },
       {
         group: 'Writing',
-        title: '为什么跳过计算在 GPU 上总不提速？Roofline 拐点与五种调度方案',
-        hint: 'Nov 2026 · LLM 架构（10）',
-        keywords: 'roofline b_crit nonzero mod token compaction cdb longcat null experts why skipping layers rarely speeds up gpus: roofline bounds and scheduling fixes',
+        title: 'Why Skipping Half the Layers Still Makes GPUs Slower',
+        hint: 'Nov 2026 · LLM Architecture (10)',
+        keywords: 'roofline b_crit nonzero mod token compaction cdb longcat null experts 跳过一半计算，GPU 为什么反而变慢了',
         run: function () {
           location.href = 'blog/2026/dynamic-compute-roofline-scheduling/';
         }
       },
       {
         group: 'Writing',
-        title: '长上下文与 Loop 推理的 KV 压缩：从 SWA、YOCO 到 PLT 与 FlashLoop',
-        hint: 'Nov 2026 · LLM 架构（11）',
-        keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention cutting kv cache in long-context and looped llms: swa, yoco, plt, and flashloop',
+        title: 'Shrinking KV Cache for Long Contexts and Loops',
+        hint: 'Nov 2026 · LLM Architecture (11)',
+        keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention 怎么把长上下文和循环推理的 KV Cache 压下来',
         run: function () {
           location.href = 'blog/2026/kv-efficient-architectures-and-loop-cache/';
         }
       },
       {
         group: 'Writing',
-        title: '用查表代替 FFN 记忆：PLE 与 Engram 的 N-gram 哈希及 PCIe 预取边界',
-        hint: 'Nov 2026 · LLM 架构（12）',
-        keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw offloading ffn memorization to lookup tables: ple, engram, and pcie prefetching',
+        title: 'Replacing FFN Memorization with Lookup Tables',
+        hint: 'Nov 2026 · LLM Architecture (12)',
+        keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw 把 FFN 死记的知识搬进哈希查表',
         run: function () {
           location.href = 'blog/2026/external-lookup-memory-ple-engram/';
         }
       },
       {
         group: 'Writing',
-        title: '0.6B模型能解决千禧年难题吗？',
+        title: 'Can a 0.6B Model Solve the Millennium Prize?',
         hint: 'Oct 2026 · Essay',
-        keywords: 'millennium prize symbolic vision pixelbench',
+        keywords: 'millennium prize symbolic vision pixelbench 0.6b模型能解决千禧年难题吗',
         run: function () {
           location.href = 'blog/2026/millennium-prize/';
         }
       },
       {
         group: 'Writing',
-        title: '3D更应该定位为交互手段而非通用智能',
+        title: '3D as an Interaction Interface Rather Than General Intelligence',
         hint: 'Aug 2026 · Essay',
-        keywords: '3d interface world model',
+        keywords: '3d interface world model 3d更应该定位为交互手段而非通用智能',
         run: function () {
           location.href = 'blog/2026/3d-as-interface/';
         }
       },
       {
         group: 'Writing',
-        title: '警惕 Vision Centric',
+        title: 'Rethinking Vision-Centricity',
         hint: 'Jul 2026 · Essay',
-        keywords: 'rethinking vision centric multimodal',
+        keywords: 'rethinking vision centric multimodal 警惕 vision centric',
         run: function () {
           location.href = 'blog/2026/rethinking-vision-centric/';
         }
       },
       {
         group: 'Writing',
-        title: 'Vision之外 / Beyond Vision',
+        title: 'Beyond Vision',
         hint: 'Jul 2026 · Essay',
-        keywords: 'beyond vision ego taste academia industry',
+        keywords: 'beyond vision ego taste academia industry vision之外',
         run: function () {
           location.href = 'blog/2026/beyond-vision/';
         }

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>为什么跳过计算在 GPU 上总不提速？Roofline 拐点与五种调度方案 / Why Skipping Layers Rarely Speeds Up GPUs: Roofline Bounds and Scheduling Fixes · Feiyang Liu</title>
-  <meta name="description" content="Deriving the H100 BF16 Roofline ridge point B_crit≈295, why naive early-exit masking fails, and comparing MoD, token compaction, Continuous Depth Batching, and null experts.">
-  <meta property="og:title" content="为什么跳过计算在 GPU 上总不提速？Roofline 拐点与五种调度方案 / Why Skipping Layers Rarely Speeds Up GPUs: Roofline Bounds and Scheduling Fixes">
-  <meta property="og:description" content="Deriving the H100 BF16 Roofline ridge point B_crit≈295, why naive early-exit masking fails, and comparing MoD, token compaction, Continuous Depth Batching, and null experts.">
+  <title>Why Skipping Half the Layers Still Makes GPUs Slower / 跳过一半计算，GPU 为什么反而变慢了 · Feiyang Liu</title>
+  <meta name="description" content="On an H100, a linear layer stays memory-bound below ~295 tokens—so token-level early exit rarely cuts wall-clock time unless you change the batching schedule or keep skipping inside MoE FFNs.">
+  <meta property="og:title" content="Why Skipping Half the Layers Still Makes GPUs Slower / 跳过一半计算，GPU 为什么反而变慢了">
+  <meta property="og:description" content="On an H100, a linear layer stays memory-bound below ~295 tokens—so token-level early exit rarely cuts wall-clock time unless you change the batching schedule or keep skipping inside MoE FFNs.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/dynamic-compute-roofline-scheduling/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,83 +21,85 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（10）</a>
-    <h1 id="post-title">为什么跳过计算在 GPU 上总不提速？Roofline 拐点与五种调度方案</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (10)</a>
+    <h1 id="post-title">Why Skipping Half the Layers Still Makes GPUs Slower</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
-      <li><a href="#zh-s1">1. H100 BF16 Roofline 拐点 $B_{\text{crit}}$ 与 torch.nonzero 的开销</a></li>
-      <li><a href="#zh-s2">2. 尝试绕开带宽约束的五种调度方案</a></li>
+      <li><a href="#zh-s1">1. 算进 295 这个坎之前，少算一点用都没有</a></li>
+      <li><a href="#zh-s2">2. 绕开 295 拐点的五种调度思路，各卡在哪里？</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
-      <li><a href="#en-s1">1. H100 BF16 Ridge Point $B_{\text{crit}}$ and torch.nonzero Overhead</a></li>
-      <li><a href="#en-s2">2. Five Scheduling Approaches Compared</a></li>
+      <li><a href="#en-s1">1. Nothing Speeds Up Until You Cross 295 Active Tokens</a></li>
+      <li><a href="#en-s2">2. Five Ways Around the Ridge Point—and Where Each Breaks</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
-      <li><a href="#zh-s1">1. H100 BF16 Roofline 拐点 $B_{\text{crit}}$ 与 torch.nonzero 的开销</a></li>
-      <li><a href="#zh-s2">2. 尝试绕开带宽约束的五种调度方案</a></li>
+      <li><a href="#zh-s1">1. 算进 295 这个坎之前，少算一点用都没有</a></li>
+      <li><a href="#zh-s2">2. 绕开 295 拐点的五种调度思路，各卡在哪里？</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
-      <li><a href="#en-s1">1. H100 BF16 Ridge Point $B_{\text{crit}}$ and torch.nonzero Overhead</a></li>
-      <li><a href="#en-s2">2. Five Scheduling Approaches Compared</a></li>
+      <li><a href="#en-s1">1. Nothing Speeds Up Until You Cross 295 Active Tokens</a></li>
+      <li><a href="#en-s2">2. Five Ways Around the Ridge Point—and Where Each Breaks</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
-<p>动态深度和按词早停的文章里很常见一句话：“跳过了 50% 的层或者计算量，FLOPs 直接减半”。可一旦把这些模型部署进真实 GPU 推理框架测端到端时间，实测延迟往往几乎没降，甚至反过来变慢。</p>
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>写动态深度和早退模型时，我们在论文里经常见到类似的表述：“跳过 50% 的层，FLOPs 直接减半”。看着很美，甚至写进推理脚本里也就加一行门控判断的事——可一旦真的把模型塞进推理引擎跑 profiler，墙钟时间往往一毫秒没少，有时候反而还变慢了。</p>
 
-<p>问题并不是算子工程没做好，而是 GPU 算力和显存带宽之间的 <strong>Roofline 临界点</strong> 卡住了低 Batch 下的收益。下面先把这个临界公式算出来，再看五种绕开这条约束的调度方式各自能解决到哪一步。</p>
+<p>不少动态跳层论文主表里只敢写“理论 FLOPs 降低 50%”，却绝口不提 GPU 实测延时，多半不是作者忘了测，而是测完发现根本没变快。卡死它的不是算子工程师手艺不行，而是 H100 上面画死的一条硬件边界。</p>
 
 <hr>
 
-<h3 id="zh-s1">1. H100 BF16 Roofline 拐点 $B_{\text{crit}}$ 与 <code>torch.nonzero</code> 的开销</h3>
+<h3 id="zh-s1">1. 算进 295 这个坎之前，少算一点用都没有</h3>
 
-<p>对一个输入有效词元数为 $B$ 的线性层 $[B, d_{\text{in}}] \times [d_{\text{in}}, d_{\text{out}}]$（假设 $B \ll d$），总浮点计算次数约 $2 B d_{\text{in}} d_{\text{out}}$，而从 HBM 读入权重矩阵一遍要搬运 $b_w d_{\text{in}} d_{\text{out}}$ 字节（BF16 精度下 $b_w=2$）。把算术强度写出来，再令 Tensor Core 算完的耗时恰好等于 HBM 读完权重的耗时：</p>
+<p>先猜一笔数：假设推理服务当前的 Batch 是 $B = 32$，靠一个完美早退分类器挑出了 75% 已经算准的词元直接停机，只留 8 个难词继续走下一层矩阵乘——计算量砍掉了四分之三，直觉上这一层的延时能省多少？</p>
+
+<p>我们直接把算术强度算出来。对于输入形状 $[B, d_{\text{in}}] \times [d_{\text{in}}, d_{\text{out}}]$ 的线性层（默认解码期 $B \ll d$），总浮点计算是 $2 B d_{\text{in}} d_{\text{out}}$，而从 HBM 把权重矩阵完整流式读进算力核心一遍要搬运 $b_w d_{\text{in}} d_{\text{out}}$ 字节（BF16 下 $b_w = 2$）。令 Tensor Core 算完的时间刚好等于 HBM 搬完权重的时间：</p>
 
 <p>$$\mathrm{AI}(B) \approx \frac{2 B d_{\text{in}} d_{\text{out}}}{b_w d_{\text{in}} d_{\text{out}}} = \frac{2B}{b_w}, \qquad B_{\text{crit}} = \frac{F_{\text{peak}}}{\mathrm{BW}_{\text{HBM}}} \cdot \frac{b_w}{2}$$</p>
 
-<p>代入 <strong>NVIDIA H100 SXM5</strong> 硬件参数（BF16 稠密 Tensor Core 算力 $989\text{ TFLOP/s}$，HBM3 带宽 $3.35\text{ TB/s}$，$b_w=2$）：</p>
+<p>把 <strong>NVIDIA H100 SXM5</strong> 的参数代进去（BF16 稠密 Tensor Core 算力 $989\text{ TFLOP/s}$，HBM3 带宽 $3.35\text{ TB/s}$，$b_w=2$）：</p>
 
 <p>$$B_{\text{crit}} \approx \frac{989 \times 10^{12}}{3.35 \times 10^{12}} \approx \mathbf{295\text{ tokens}}$$</p>
 
-<p>对照这个 $295$，就能看明白为什么按词早停在 Decode 时很难省出时间：假设某一轮只有 $\alpha \in (0, 1)$ 比例的 token 还要继续往下算，常见的两种实现都有硬门槛：</p>
+<p>答案很扫兴：<strong>$B=32$ 砍成 8 个词，省下来的墙钟时间几乎为零</strong>。只要活跃 token 数还远远卧在 $295$ 下面，GPU 的计算单元大部分时间本来就在等 HBM 搬权重。你在代码里最容易想到的两种写法都会撞墙：</p>
 
 <ul>
-  <li><strong>掩码清零（Masking）</strong>：整张 $[B, d]$ 张量照旧送进矩阵乘，算术强度不变，节省时间为零。</li>
-  <li><strong>紧凑重排（Token Compaction）</strong>：</li>
+  <li><strong>用掩码把停机词清零（Masking）</strong>：整张 $[B, d]$ 还是原封不动送进矩阵乘，连算力带访存一比特没少，白算掩码；</li>
+  <li><strong>把活跃词抽出来做紧凑重排（Token Compaction）</strong>：</li>
 </ul>
 
 <pre><code class="language-python">active_idx = torch.nonzero(~halted).squeeze(-1)  # 1. 动态长度触发 GPU -&gt; CPU 阻塞同步
 H_small = H[active_idx]                          # 2. Gather 重排活跃 token
 H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0 仍要流式读完整套权重；4. Scatter 写回</code></pre>
 
-<p>这段重排同时受两件事拖累：<strong>第一，动态长度索引会让静态 CUDA Graph 失效，并引起阻塞式 D2H 同步</strong>；<strong>第二，只要还剩下哪怕 1 个活跃 token（$1 \le \alpha B &lt; B_{\text{crit}}$），GPU 就依然得从 HBM 把整块权重读取一遍，权重访存时间一点没少</strong>，反而凭空多出 Gather/Scatter 的 $4\alpha B d b_w$ 字节搬运。只有当剩余有效批大小明显高于硬件拐点（$\alpha B \gg B_{\text{crit}}$）、处于算力受限区间时，省算力才可能跨过搬运开销：</p>
+<p>原本只是想少算几个词，这段重排却一下惹了两个麻烦：<strong>第一，<code>torch.nonzero</code> 输出长度每步都在变，会直接把静态 CUDA Graph 打碎，还会迫使 GPU 等 CPU 读回长度做同步</strong>；<strong>第二，只要批里还剩哪怕 1 个没停机的词（$1 \le \alpha B &lt; B_{\text{crit}}$），这一层的整块权重依然得从 HBM 100% 读一遍——省掉的全是早已过剩的算术时间，凭空多出来的却是 Gather/Scatter 的 $4\alpha B d b_w$ 字节搬运。</strong> 稀疏要想真省下墙钟时间，必须满足剩下的活跃词元稳稳站在拐点之上（$\alpha B \gg B_{\text{crit}}$），让减掉的算力耗时压过重排和同步的开销：</p>
 
 <p>$$\frac{2(1-\alpha)\, B\, P_{\text{block}}}{F_{\text{peak}}} \;&gt;\; \frac{4\alpha\, B\, d\, b_w}{\mathrm{BW}_{\text{HBM}}} + T_{\text{sync}}$$</p>
 
@@ -155,15 +157,15 @@ H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0 仍要�
 
 <hr>
 
-<h3 id="zh-s2">2. 尝试绕开带宽约束的五种调度方案</h3>
+<h3 id="zh-s2">2. 绕开 295 拐点的五种调度思路，各卡在哪里？</h3>
 
-<p>为了把理论稀疏真正转化成墙钟加速，工程和学术界尝试了五类不同做法：</p>
+<p>既然在低 Batch 下单纯拿掩码或重排抠计算几乎是白忙活，工程和研究界摸出了五条绕开这条硬件死线的路：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
     <thead><tr><th>调度思路</th><th>如何保住张量形状或计算密度</th><th>实际瓶颈与局限</th></tr></thead>
     <tbody>
-      <tr><td><strong>1. 序列级固定步数 / 请求分桶</strong></td><td>取消词级早停，同批请求齐步走固定 $K \in \{2,3,4\}$ 步，或按难度分流不同队列</td><td>无动态同步，100% 兼容 CUDA Graph；无法对同一句内简单词跳过计算</td></tr>
+      <tr><td><strong>1. 序列级固定步数 / 请求分桶</strong></td><td>取消词级早退，同批请求齐步走固定 $K \in \{2,3,4\}$ 步，或按难度分流不同队列</td><td>无动态同步，100% 兼容 CUDA Graph；无法对同一句内简单词跳过计算</td></tr>
       <tr><td><strong>2. MoD（Mixture-of-Depths）</strong></td><td>预设固定容量 $C = \lfloor c S \rfloor$ 做 Top-$C$ 路由，形状编译期静态确定</td><td>Top-$C$ 排名需要整句分布，自回归 Decode 无法沿未来排序，且跳层会漏写 KV Cache（更适合非因果视觉模型）</td></tr>
       <tr><td><strong>3. Token Compaction 重排</strong></td><td>Gather 出未停机词元缩成 $\alpha B$ 做矩阵乘再 Scatter 写回</td><td>仅在 $\alpha B \gg B_{\text{crit}}$（大吞吐或极高跳过率）时合算；且同样面临跳过层 KV 缺失问题</td></tr>
       <tr><td><strong>4. Continuous Depth Batching（CDB）</strong></td><td>某请求早停退出后，槽位立即补入另一条新请求的第 1 轮计算，维持活跃批满载</td><td>需跨轮重索引 PagedAttention 的二维 <code>(req_id, loop_step)</code> 页表，调度器改造成本高</td></tr>
@@ -172,12 +174,19 @@ H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0 仍要�
   </table>
 </div>
 
-<p>把后三种在工程上最常被讨论的方案摊开来看，各自卡住的位置其实很具体：</p>
+<p>把讨论最多的后三种掀开引擎盖子看，它们真正碰壁的地方非常具体：</p>
 
 <ul>
-  <li><strong>为什么 MoD 难以直接放进自回归生成里</strong>？训练或 Prefill 时一次拿到整句 $S$，路由器可以直接选得分最高的 Top-$C$ token；但逐词 Decode 时只有当前这 1 个新词元，没法和未生成的未来词排序，只能另训一个阈值门控二分类器——哪怕路由对了，某个 token 跳过某一层之后，后续新生成的所有词去查那一层的 KV Cache 时，该位置留下的都是空洞。</li>
-  <li><strong>为什么 CDB 对推理引擎改动很大</strong>？vLLM 一类生产框架的 PagedAttention 默认页表假设同一请求的所有层步数一致，按一维 <code>(seq_id, logical_block)</code> 映射物理显存块；引入跨轮混批之后，同一张批次矩阵里第 3 行可能正在跑请求 A 的第 4 轮、第 4 行却刚进请求 B 的第 1 轮，Attention 内核和 KV 页表必须改写成二维 <code>(req_id, loop_step)</code> 混合调度，且很容易打碎常规 CUDA Graph。</li>
-  <li><strong>LongCat-Flash 的折中逻辑</strong>：因此 <strong>LongCat-Flash（Meituan LongCat Team, 2025）</strong> 选择把总参 $560\text{B}$ 里的动态跳过严格关在 FFN 的 MoE 路由槽位里（混合 Zero-computation Experts 与 ScMoE 重叠通信，让单个 token 的活跃参数在 $18.6\text{B}\text{–}31.3\text{B}$、均值约 $27\text{B}$ 之间浮动），每一层的 Attention 与 KV 写入照常执行，在保住完整因果历史的前提下换回算力弹性。</li>
+  <li><strong>MoD 放在语言生成里其实很别扭</strong>：训练或 Prefill 时手里握着整句 $S$，路由器可以轻松挑出 Top-$C$ 放行；逐词 Decode 时每次就冒出来 1 个新词，没人和它凑 Top-$C$ 排序，只能再单独训一个阈值门控。更棘手的是，哪怕真让你跳过了一层，后面新生成的词回过头去查那一层的 KV Cache 时，这个位置上留着一个空洞，Attention 因果记录直接断了档。</li>
+  <li><strong>CDB 是在跟推理引擎的底层页表较劲</strong>：vLLM 一类框架的 PagedAttention 默认同一批请求正走在相同层数里，页表按一维 <code>(seq_id, logical_block)</code> 去找物理显存。CDB 一旦把请求 A 的第 4 轮和请求 B 的第 1 轮塞进同一张批处理矩阵里，Attention 内核和页表映射就得全部改成二维 <code>(req_id, loop_step)</code>，调度逻辑和 CUDA Graph 捕获都得大动手术。</li>
+  <li><strong>LongCat-Flash 干脆把跳层锁死在 FFN 里</strong>：为了既能按词省计算、又不去碰脆弱的 KV 历史，<strong>LongCat-Flash（Meituan LongCat Team, 2025）</strong>在 560B 总参数骨架里只让 FFN 的 MoE 路由包含空专家（Zero-computation Experts），配合 ScMoE 通信计算重叠，把单 token 活跃参数放到 $18.6\text{B}\text{–}31.3\text{B}$（均值约 $27\text{B}$）之间自适应浮动——而每一层的 Attention 投影和 KV 写入一步不漏。</li>
+</ul>
+
+<p>落到实际的 GPU 部署判断上，其实只要盯住两条硬杠子就够了：</p>
+
+<ul>
+  <li><strong>活跃批规模 $\alpha B$ 在绝大多数解码请求下低于 $295$</strong>：别费劲在代码里写 per-token 早退重排，改用序列级分桶、CDB 混批补位，或者直接换空专家只省 FFN；</li>
+  <li><strong>只有并发大到 $\alpha B \gg 295$（例如大 Batch Prefill 或极端稀疏长队列）</strong>：Compaction 省出来的算力时间才会真正大过 Gather/Scatter 与同步开销，这个时候做词级早退才能在墙钟时间上赚到加速。</li>
 </ul>
 
 <hr>
@@ -192,30 +201,37 @@ H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0 仍要�
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
-<p>Dynamic-depth papers routinely celebrate "cutting FLOPs by 50%." Yet deploying dynamic per-token skipping inside a real GPU serving loop often leaves wall-clock latency unchanged—or worse, slows inference down.</p>
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Papers on dynamic depth love the line "reduces FLOPs by 50%." On paper it looks effortless—drop an <code>if confidence &gt; 0.9: skip</code> gate around half your blocks and collect a $2\times$ speedup. Yet when teams wire per-token early exit into a real GPU serving loop and open a profiler, end-to-end wall-clock latency barely budges—and often gets worse.</p>
 
-<p>The blocker is hardware arithmetic intensity. Unless surviving active tokens cross the GPU's <strong>Roofline ridge point</strong>, reading model weights from HBM hides none of the savings.</p>
+<p>When an early-exit paper highlights FLOP savings without reporting real GPU latency numbers, it is rarely because they forgot to benchmark it. The blocker is a hard hardware boundary baked into modern GPUs.</p>
 
 <hr>
 
-<h3 id="en-s1">1. H100 BF16 Ridge Point $B_{\text{crit}}$ and <code>torch.nonzero</code> Overhead</h3>
+<h3 id="en-s1">1. Nothing Speeds Up Until You Cross 295 Active Tokens</h3>
 
-<p>For a linear projection $[B, d_{\text{in}}] \times [d_{\text{in}}, d_{\text{out}}]$ with $B \ll d$, total FLOPs are $2 B d_{\text{in}} d_{\text{out}}$ while reading weights once from HBM transfers $b_w d_{\text{in}} d_{\text{out}}$ bytes ($b_w=2$ in BF16). Equating compute time to weight load time yields:</p>
+<p>Guess a number first: suppose a decoding batch has $B = 32$ requests, and an oracle router halts 75% of easy tokens immediately, leaving just 8 active tokens to pass through the next block. You cut compute by $4\times$. How much faster should that layer run?</p>
+
+<p>Let's compute the arithmetic intensity directly. For a linear projection $[B, d_{\text{in}}] \times [d_{\text{in}}, d_{\text{out}}]$ with $B \ll d$, Tensor Cores execute $2 B d_{\text{in}} d_{\text{out}}$ FLOPs while HBM streams $b_w d_{\text{in}} d_{\text{out}}$ weight bytes ($b_w = 2$ in BF16). Setting compute time equal to weight transfer time gives the Roofline ridge point:</p>
 
 <p>$$\mathrm{AI}(B) \approx \frac{2 B d_{\text{in}} d_{\text{out}}}{b_w d_{\text{in}} d_{\text{out}}} = \frac{2B}{b_w}, \qquad B_{\text{crit}} = \frac{F_{\text{peak}}}{\mathrm{BW}_{\text{HBM}}} \cdot \frac{b_w}{2}$$</p>
 
-<p>On an <strong>NVIDIA H100 SXM5</strong> ($989\text{ TFLOP/s}$ dense BF16, $3.35\text{ TB/s}$ HBM3 bandwidth):</p>
+<p>Plug in an <strong>NVIDIA H100 SXM5</strong> ($989\text{ TFLOP/s}$ dense BF16, $3.35\text{ TB/s}$ HBM3 bandwidth):</p>
 
 <p>$$B_{\text{crit}} \approx \frac{989 \times 10^{12}}{3.35 \times 10^{12}} \approx \mathbf{295\text{ tokens}}$$</p>
 
-<p>Against that $295$-token threshold, naive per-token halting during Decode breaks down immediately. Zero-masking leaves tensor shapes intact and saves nothing, while compacting active indices adds synchronization and extra traffic:</p>
+<p>So dropping from 32 tokens down to 8 saves <strong>almost zero milliseconds</strong>. Anywhere below 295 active tokens, the GPU is waiting on HBM weight reads, not Tensor Core math. Both standard implementations run straight into that wall:</p>
+
+<ul>
+  <li><strong>Zero-masking</strong>: The full $[B, d]$ matrix still runs the same GEMM and loads the same weights—zero savings anywhere.</li>
+  <li><strong>Token compaction</strong>:</li>
+</ul>
 
 <pre><code class="language-python">active_idx = torch.nonzero(~halted).squeeze(-1)  # 1. Dynamic output size breaks CUDA Graph + forces D2H sync
 H_small = H[active_idx]                          # 2. Gather active tokens
 H[active_idx] = shared_block(H_small)            # 3. If αB &gt; 0, full weights still stream from HBM; 4. Scatter back</code></pre>
 
-<p>Compaction runs into two penalties simultaneously: <code>torch.nonzero</code> breaks static CUDA Graphs via a host sync, and as long as even one token remains active ($1 \le \alpha B &lt; B_{\text{crit}}$), HBM still loads 100% of the layer's weights plus $4\alpha B d b_w$ bytes of Gather/Scatter movement. Speedups only materialize when remaining active volume sits well above the compute roof ($\alpha B \gg B_{\text{crit}}$):</p>
+<p>Compaction trades one problem for two worse ones: <strong><code>torch.nonzero</code> has a runtime-dependent output length, breaking static CUDA Graphs and forcing a blocking GPU-to-CPU sync</strong>; meanwhile, <strong>as long as even a single token stays active ($1 \le \alpha B &lt; B_{\text{crit}}$), HBM still transfers 100% of that block's weights</strong>, plus $4\alpha B d b_w$ bytes of Gather/Scatter movement. Token compaction pays off only once surviving volume sits comfortably in the compute-bound regime ($\alpha B \gg B_{\text{crit}}$):</p>
 
 <p>$$\frac{2(1-\alpha)\, B\, P_{\text{block}}}{F_{\text{peak}}} \;&gt;\; \frac{4\alpha\, B\, d\, b_w}{\mathrm{BW}_{\text{HBM}}} + T_{\text{sync}}$$</p>
 
@@ -273,27 +289,36 @@ H[active_idx] = shared_block(H_small)            # 3. If αB &gt; 0, full weight
 
 <hr>
 
-<h3 id="en-s2">2. Five Scheduling Approaches Compared</h3>
+<h3 id="en-s2">2. Five Ways Around the Ridge Point—and Where Each Breaks</h3>
+
+<p>If masking and naive compaction fail at small batches, turning theoretical sparsity into wall-clock speed requires changing how batches, KV caches, or FFN blocks are scheduled:</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Scheduling Pattern</th><th>How It Handles Shapes & Intensity</th><th>Core Tradeoff / Constraint</th></tr></thead>
+    <thead><tr><th>Scheduling Pattern</th><th>How It Handles Shapes &amp; Intensity</th><th>Core Tradeoff / Constraint</th></tr></thead>
     <tbody>
       <tr><td><strong>1. Sequence-Level Fixed Steps / Bucketing</strong></td><td>Drop per-token early exit; run full batch for fixed $K \in \{2,3,4\}$ or route requests to depth buckets</td><td>Zero host sync; CUDA-Graph friendly; cannot skip easy tokens within one sequence</td></tr>
       <tr><td><strong>2. MoD (Mixture-of-Depths)</strong></td><td>Enforce fixed static capacity $C = \lfloor c S \rfloor$ via Top-$C$ token selection per layer</td><td>Top-$C$ ranking breaks causality at Decode (requires auxiliary binary classifier) and skips KV writes; better suited to non-causal vision encoders/diffusion</td></tr>
       <tr><td><strong>3. Token Compaction</strong></td><td>Gather active tokens into dense $[\alpha B, d]$ GEMM, then scatter back</td><td>Profitable only at large $\alpha B \gg B_{\text{crit}}$ with high skip fractions; must also handle missing KV cache entries</td></tr>
       <tr><td><strong>4. Continuous Depth Batching (CDB)</strong></td><td>Refill finished early-exit request slots immediately with step-1 tokens from incoming requests</td><td>Keeps active batch $&gt; B_{\text{crit}}$, but requires 2D <code>(req_id, loop_step)</code> paged KV indexing in the engine</td></tr>
-      <tr><td><strong>5. Null Experts in MoE FFNs (LongCat-Flash)</strong></td><td>Place zero-compute slots only among routed FFN experts while <strong>keeping all Attention & KV writes intact</strong></td><td>Preserves causality and full KV history while cutting FFN compute; shifts complexity to Z-Loss/MuP stability and EP load balancing</td></tr>
+      <tr><td><strong>5. Null Experts in MoE FFNs (LongCat-Flash)</strong></td><td>Place zero-compute slots only among routed FFN experts while <strong>keeping all Attention &amp; KV writes intact</strong></td><td>Preserves causality and full KV history while cutting FFN compute; shifts complexity to Z-Loss/MuP stability and EP load balancing</td></tr>
     </tbody>
   </table>
 </div>
 
-<p>Unpacking those last three approaches shows where serving constraints bite:</p>
+<p>Opening up the three most cited dynamic routes shows exactly why serving systems choke on them:</p>
 
 <ul>
-  <li><strong>Why MoD clashes with autoregressive decoding</strong>: During Prefill, taking Top-$C$ across $S$ tokens works directly; during step-by-step Decode, there is no full sentence to rank against, forcing a separate binary router—and worse, every skipped layer leaves a hole in the KV Cache needed by later generated tokens.</li>
-  <li><strong>Why CDB requires deep runtime surgery</strong>: PagedAttention engines map physical blocks from 1D sequence positions assuming every token in the batch traverses the same layer. Mixing request A's loop 4 with request B's loop 1 inside the same GEMM forces 2D <code>(req_id, loop_step)</code> page tables and variable-shape Attention dispatches.</li>
-  <li><strong>LongCat-Flash's clean separation</strong>: Keeping Zero-computation Experts strictly inside FFN MoE routing on a 560B backbone (varying active parameters from $18.6\text{B}$ to $31.3\text{B}$, averaging ~27B, alongside ScMoE communication overlap) avoids skipping any Attention or KV writes while still shedding unnecessary FFN FLOPs.</li>
+  <li><strong>Why MoD clashes with autoregressive decoding</strong>: During training or Prefill, picking Top-$C$ across all $S$ tokens works naturally. During step-by-step Decode, you only hold one new token—there is no sentence to rank against, forcing an auxiliary binary classifier. Worse, every skipped block leaves an unwritten slot in that layer's KV Cache for every subsequent generated token to stumble over.</li>
+  <li><strong>Why CDB requires engine surgery</strong>: Serving engines like vLLM build PagedAttention around 1D <code>(seq_id, logical_block)</code> tables because every token in a batch walks the same layers in lockstep. Mixing request A's loop 4 with request B's loop 1 inside one GEMM forces 2D <code>(req_id, loop_step)</code> page tables and irregular Attention dispatches.</li>
+  <li><strong>LongCat-Flash's practical compromise</strong>: Rather than skipping Attention or breaking KV history, <strong>LongCat-Flash</strong> (Meituan LongCat Team, 2025) restricts Zero-computation Experts strictly to MoE FFN routing on a 560B backbone (alongside ScMoE communication overlap), letting active parameters flex between $18.6\text{B}$ and $31.3\text{B}$ (~$27\text{B}$ average) while every Attention layer writes a complete KV Cache.</li>
+</ul>
+
+<p>The deployment takeaway reduces to two simple operating rules:</p>
+
+<ul>
+  <li><strong>When active batch size $\alpha B &lt; 295$</strong> (most Decode traffic): skip per-token early-exit compaction altogether—use sequence-level bucketing, CDB slot refilling, or FFN-only null experts instead.</li>
+  <li><strong>Only when $\alpha B \gg 295$</strong> (heavy Prefill or massive batches): saved compute can finally outweigh Gather/Scatter copies and host sync, making dynamic compaction profitable on real wall-clock timers.</li>
 </ul>
 
 <hr>
@@ -314,7 +339,7 @@ H[active_idx] = shared_block(H_small)            # 3. If αB &gt; 0, full weight
 </main>
 <script>
   (function () {
-    var titles = { zh: '为什么跳过计算在 GPU 上总不提速？Roofline 拐点与五种调度方案', en: 'Why Skipping Layers Rarely Speeds Up GPUs: Roofline Bounds and Scheduling Fixes' };
+    var titles = { zh: '跳过一半计算，GPU 为什么反而变慢了', en: 'Why Skipping Half the Layers Still Makes GPUs Slower' };
     var pills = { zh: 'LLM 架构（10）', en: 'LLM Architecture (10)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -336,11 +361,11 @@ H[active_idx] = shared_block(H_small)            # 3. If αB &gt; 0, full weight
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {

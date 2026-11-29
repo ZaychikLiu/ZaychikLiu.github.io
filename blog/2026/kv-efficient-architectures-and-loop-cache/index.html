@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>长上下文与 Loop 推理的 KV 压缩：从 SWA、YOCO 到 PLT 与 FlashLoop / Cutting KV Cache in Long-Context and Looped LLMs: SWA, YOCO, PLT, and FlashLoop · Feiyang Liu</title>
-  <meta name="description" content="Comparing SWA, GDN/KDA, and YOCO, then unpacking exact two-line LSE attention merging, G-SWA, Parallel Loop Transformer batching, and FlashLoop residual quantization.">
-  <meta property="og:title" content="长上下文与 Loop 推理的 KV 压缩：从 SWA、YOCO 到 PLT 与 FlashLoop / Cutting KV Cache in Long-Context and Looped LLMs: SWA, YOCO, PLT, and FlashLoop">
-  <meta property="og:description" content="Comparing SWA, GDN/KDA, and YOCO, then unpacking exact two-line LSE attention merging, G-SWA, Parallel Loop Transformer batching, and FlashLoop residual quantization.">
+  <title>Shrinking KV Cache for Long Contexts and Loops / 怎么把长上下文和循环推理的 KV Cache 压下来 · Feiyang Liu</title>
+  <meta name="description" content="Why YOCO&#x27;s 30× prefill speedup is not from halving layers, how two lines of log-sum-exp fuse local and global attention, and how PLT and FlashLoop fix looped KV bloat.">
+  <meta property="og:title" content="Shrinking KV Cache for Long Contexts and Loops / 怎么把长上下文和循环推理的 KV Cache 压下来">
+  <meta property="og:description" content="Why YOCO&#x27;s 30× prefill speedup is not from halving layers, how two lines of log-sum-exp fuse local and global attention, and how PLT and FlashLoop fix looped KV bloat.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/kv-efficient-architectures-and-loop-cache/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,23 +21,23 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（11）</a>
-    <h1 id="post-title">长上下文与 Loop 推理的 KV 压缩：从 SWA、YOCO 到 PLT 与 FlashLoop</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (11)</a>
+    <h1 id="post-title">Shrinking KV Cache for Long Contexts and Loops</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
       <li><a href="#zh-s1">1. 三类基础序列混合器的 KV 体积对比</a></li>
       <li><a href="#zh-s2">2. YOCO：跨层只保留 1 份 KV，为什么 Prefill 提速 $30.3\times$？</a></li>
@@ -46,17 +46,17 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
       <li><a href="#en-s1">1. Sequence Mixers Compared: Full Attention vs. SWA vs. Linear States</a></li>
       <li><a href="#en-s2">2. YOCO: One Shared Cache Across Layers, and Why Prefill Drops $30.3\times$</a></li>
-      <li><a href="#en-s3">3. Loop-Specific KV &amp; Bandwidth Techniques</a></li>
+      <li><a href="#en-s3">3. Loop-Specific KV &amp;amp; Bandwidth Techniques</a></li>
       <li><a href="#en-s4">4. Practical Boundaries Across General KV-Serving</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
       <li><a href="#zh-s1">1. 三类基础序列混合器的 KV 体积对比</a></li>
@@ -66,18 +66,18 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
       <li><a href="#en-s1">1. Sequence Mixers Compared: Full Attention vs. SWA vs. Linear States</a></li>
       <li><a href="#en-s2">2. YOCO: One Shared Cache Across Layers, and Why Prefill Drops $30.3\times$</a></li>
-      <li><a href="#en-s3">3. Loop-Specific KV &amp; Bandwidth Techniques</a></li>
+      <li><a href="#en-s3">3. Loop-Specific KV &amp;amp; Bandwidth Techniques</a></li>
       <li><a href="#en-s4">4. Practical Boundaries Across General KV-Serving</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>在前面显存算术和 Prefill IO 分析里能看到两个直接的问题：一是在长序列或高并发服务里，真正撑满 HBM 的往往不是权重而是持久 KV Cache；二是朴素的 Loop 模型虽然靠共享权重削掉了参数量，推理时却照旧存了 $R$ 份全长 KV，单请求 Decode 还要把核心权重从 HBM 重读 $R$ 遍。</p>
 
 <p>这篇先把主流的 KV 压缩思路（SWA、线性状态与 YOCO）摆在同一张对照表上，再专门梳理解决 Loop 缓存与带宽难题的几套具体机制：两路精确 LSE 合并、G-SWA、PLT 以及 FlashLoop。</p>
@@ -203,7 +203,7 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 
 <h4 id="zh-s3-3">3.3 PLT：错位并发解开单请求的 HBM 带宽瓶颈</h4>
 
-<p>在<a href="../llm-memory-arithmetic-and-loop-bandwidth/">第 8 篇显存算术</a>里我们看到，单请求 Decode 下把模型压缩成 $M_W/R$ 并不会减少从 HBM 读取的权重字节数（因为核心依然装不进 L2，$R$ 轮总读取仍等于 $M_W$）。</p>
+<p>在<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">第 8 篇显存算术</a>里我们看到，单请求 Decode 下把模型压缩成 $M_W/R$ 并不会减少从 HBM 读取的权重字节数（因为核心依然装不进 L2，$R$ 轮总读取仍等于 $M_W$）。</p>
 
 <p><strong>PLT（Parallel Loop Transformer，Wu et al., 2025）</strong> 用一种时空错位调度的办法直接绕开了这个矛盾：在生成第 $t$ 个词的同一次前向传播里，GPU 把 3 个相邻位置的不同循环轮次打包进同一个 Batch 并发处理——最新词元 $x_t$ 跑第 1 轮输出 $h_t^{(1)}$，前一词元 $x_{t-1}$ 的状态 $h_{t-1}^{(1)}$ 同步跑第 2 轮输出 $h_{t-1}^{(2)}$，再前一个位置跑第 3 轮输出 $h_{t-2}^{(3)}$，最后汇总这三条在因果律上都已算完的轨道去联合预测 $x_{t+1}$。这么一来，GPU 在这 1 步里<strong>只需从 HBM 流式读取 1 遍缩小的核心权重 $M_W/R$（以及首轮全局 KV）</strong>，就能把这 $R$ 路轮次并发算完，权重访存耗时相比同有效深度的非循环模型直接降到了 $1/R$。它的明确妥协是改动了常规逐词递推的计算图依赖，最新输入的词元 $x_t$ 只经过 1 轮浅特征提取便直接参与当下预测。</p>
 
@@ -331,7 +331,7 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
+  <article class="post-body" lang="en" data-lang-content="en">
 <p>The previous notes highlighted two serving bottlenecks: persistent KV Cache dominates HBM at long context and high concurrency, and naive looped models store $R$ full sets of KV entries while still streaming shared weights $R$ times per decoded token.</p>
 
 <p>Here we compare general KV-saving designs (<code>SWA</code>, <code>GDN</code>/<code>KDA</code>, <code>YOCO</code>) side by side, then inspect four loop-specific optimizations: exact LSE merging, G-SWA gating, Parallel Loop Transformers (PLT), and FlashLoop residual quantization.</p>
@@ -429,7 +429,7 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 
 <hr>
 
-<h3 id="en-s3">3. Loop-Specific KV & Bandwidth Techniques</h3>
+<h3 id="en-s3">3. Loop-Specific KV &amp; Bandwidth Techniques</h3>
 
 <p>Representing 32 effective layers as <code>8 physical layers × 4 passes</code> trims weights by 75%, yet naively produces $32$ full KV tables. Four loop-aware designs address that cost:</p>
 
@@ -455,7 +455,7 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 
 <h4 id="en-s3-3">3.3 PLT: Resolving Looped Decode's Bandwidth Bottleneck</h4>
 
-<p>To break the single-request HBM weight reread loop from <a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=en">Part 8</a>, <strong>Parallel Loop Transformer (PLT)</strong> (Wu et al., 2025) aligns different loop passes across adjacent positions in one batched sweep. At decode step $t$, one forward pass processes $x_t$ at loop 1 ($h_t^{(1)}$), shifted $x_{t-1}$ at loop 2 ($h_{t-1}^{(2)}$), and shifted $x_{t-2}$ at loop 3 ($h_{t-2}^{(3)}$) together to predict $x_{t+1}$. Streaming the compact $M_W/R$ core from HBM <strong>once</strong> executes all $R$ passes simultaneously, reducing weight traffic $R\times$—with the tradeoff that the newest token $x_t$ passes through only one loop before emission.</p>
+<p>To break the single-request HBM weight reread loop from <a href="../llm-memory-arithmetic-and-loop-bandwidth/">Part 8</a>, <strong>Parallel Loop Transformer (PLT)</strong> (Wu et al., 2025) aligns different loop passes across adjacent positions in one batched sweep. At decode step $t$, one forward pass processes $x_t$ at loop 1 ($h_t^{(1)}$), shifted $x_{t-1}$ at loop 2 ($h_{t-1}^{(2)}$), and shifted $x_{t-2}$ at loop 3 ($h_{t-2}^{(3)}$) together to predict $x_{t+1}$. Streaming the compact $M_W/R$ core from HBM <strong>once</strong> executes all $R$ passes simultaneously, reducing weight traffic $R\times$—with the tradeoff that the newest token $x_t$ passes through only one loop before emission.</p>
 
 <h4 id="en-s3-4">3.4 FlashLoop: Cross-Loop Residual Quantization and Lazy Updates</h4>
 
@@ -557,7 +557,7 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 <ol>
   <li><strong>Low-bit grouped quantization (KIVI)</strong>: Empirical outliers sit per-channel in Keys and per-token in Values, motivating <strong>Key-per-Channel / Value-per-Token</strong> quantization (Liu et al., 2024) with small FP16 residual buffers; in production, native FP8 KV Cache remains the main default.</li>
   <li><strong>Lossy token eviction (StreamingLLM / H₂O / SnapKV)</strong>: Rarely enabled on precision-sensitive coding, math, or long-document retrieval, because once a variable declaration or constraint gets evicted early, it cannot be recovered.</li>
-  <li><strong>Lossless paging & tiering (PagedAttention / RadixAttention / Offloading)</strong>: Production engines continue to rely on virtual-memory paging, prefix-tree sharing, and asynchronous CPU/NVMe tiering.</li>
+  <li><strong>Lossless paging &amp; tiering (PagedAttention / RadixAttention / Offloading)</strong>: Production engines continue to rely on virtual-memory paging, prefix-tree sharing, and asynchronous CPU/NVMe tiering.</li>
 </ol>
 
 <p>Instead of only shrinking Attention caches, another line of work moves static factual capacity out of FFN weights altogether into host-side lookup tables. That brings its own bus constraint: PCIe prefetching vs. training-time optimizer state.</p>
@@ -585,7 +585,7 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 </main>
 <script>
   (function () {
-    var titles = { zh: '长上下文与 Loop 推理的 KV 压缩：从 SWA、YOCO 到 PLT 与 FlashLoop', en: 'Cutting KV Cache in Long-Context and Looped LLMs: SWA, YOCO, PLT, and FlashLoop' };
+    var titles = { zh: '怎么把长上下文和循环推理的 KV Cache 压下来', en: 'Shrinking KV Cache for Long Contexts and Loops' };
     var pills = { zh: 'LLM 架构（11）', en: 'LLM Architecture (11)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -607,11 +607,11 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {

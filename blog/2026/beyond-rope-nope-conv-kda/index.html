@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>拿掉 RoPE 之后：NoPE、因果短卷积与 KDA 线性注意力 / Without RoPE: NoPE, Causal Short Convolutions, and Kimi Delta Attention · Feiyang Liu</title>
-  <meta name="description" content="How NoPE recovers position from causal masking alone, what causal short convolutions contribute locally, and deriving KDA&#x27;s channel-wise delta update from online least squares.">
-  <meta property="og:title" content="拿掉 RoPE 之后：NoPE、因果短卷积与 KDA 线性注意力 / Without RoPE: NoPE, Causal Short Convolutions, and Kimi Delta Attention">
-  <meta property="og:description" content="How NoPE recovers position from causal masking alone, what causal short convolutions contribute locally, and deriving KDA&#x27;s channel-wise delta update from online least squares.">
+  <title>Attention Without Positional Encodings / 拿掉位置编码之后：NoPE 与线性注意力的门控擦写 · Feiyang Liu</title>
+  <meta name="description" content="How causal masking alone encodes position in NoPE, what a 4-tap convolution actually buys, and why Kimi Delta Attention turns linear attention into an online least-squares update.">
+  <meta property="og:title" content="Attention Without Positional Encodings / 拿掉位置编码之后：NoPE 与线性注意力的门控擦写">
+  <meta property="og:description" content="How causal masking alone encodes position in NoPE, what a 4-tap convolution actually buys, and why Kimi Delta Attention turns linear attention into an online least-squares update.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/beyond-rope-nope-conv-kda/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,23 +21,23 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（3）</a>
-    <h1 id="post-title">拿掉 RoPE 之后：NoPE、因果短卷积与 KDA 线性注意力</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (3)</a>
+    <h1 id="post-title">Attention Without Positional Encodings</h1>
     <p class="post-meta"><time datetime="2026-11-27">27 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
       <li><a href="#zh-s1">1. NoPE：全零打分与置换等变性的边界</a></li>
       <li><a href="#zh-s2">2. 因果短卷积：用极少参数补齐近邻搭配</a></li>
@@ -46,7 +46,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
       <li><a href="#en-s1">1. NoPE: Zero-Logit Counting vs. Set Equivariance</a></li>
       <li><a href="#en-s2">2. Causal Depthwise Short Convolutions</a></li>
@@ -56,7 +56,7 @@
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
       <li><a href="#zh-s1">1. NoPE：全零打分与置换等变性的边界</a></li>
@@ -66,7 +66,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
       <li><a href="#en-s1">1. NoPE: Zero-Logit Counting vs. Set Equivariance</a></li>
@@ -77,7 +77,7 @@
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>既然 RoPE 在几十万词的长文本检索和低秩矩阵吸收上会带来麻烦，把显式位置编码拿掉（NoPE）之后，模型还能区分 <code>&quot;猫咬狗&quot;</code> 和 <code>&quot;狗咬猫&quot;</code> 吗？</p>
 
 <p>答案取决于注意力有没有因果掩码。如果没有因果掩码，拿掉位置编码会直接丢失语序；但在自回归 Decoder 里，不加 RoPE 同样能恢复位置信息，只不过收敛偏慢、局部搭配偏弱。现代混合序列架构通常靠三样机制补位：<strong>因果掩码隐式计步（NoPE）</strong>、<strong>前置因果短卷积（Causal Short Conv1D）</strong>，以及<strong>带衰减和覆盖更新的线性记忆矩阵（如 DeltaNet 与 KDA）</strong>。</p>
@@ -228,7 +228,7 @@
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
+  <article class="post-body" lang="en" data-lang-content="en">
 <p>Once RoPE causes headaches for ultra-long retrieval and MLA matrix absorption, removing positional encodings altogether (<strong>NoPE</strong>) becomes tempting. If we delete RoPE, can a Transformer still tell <code>&quot;dog bites cat&quot;</code> from <code>&quot;cat bites dog&quot;</code>?</p>
 
 <p>The answer depends on whether attention is masked. Without a causal mask, a position-free Transformer collapses into a permutation-equivariant set function. Inside an autoregressive decoder, causal masking alone preserves ordering—though training convergence on fine-grained local syntax slows down. Modern hybrids compensate with three pieces: <strong>implicit NoPE counting</strong>, <strong>causal short convolutions</strong>, and <strong>decaying linear state matrices with delta-rule overwrites (DeltaNet / KDA)</strong>.</p>
@@ -381,7 +381,7 @@
 </main>
 <script>
   (function () {
-    var titles = { zh: '拿掉 RoPE 之后：NoPE、因果短卷积与 KDA 线性注意力', en: 'Without RoPE: NoPE, Causal Short Convolutions, and Kimi Delta Attention' };
+    var titles = { zh: '拿掉位置编码之后：NoPE 与线性注意力的门控擦写', en: 'Attention Without Positional Encodings' };
     var pills = { zh: 'LLM 架构（3）', en: 'LLM Architecture (3)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -403,11 +403,11 @@
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {

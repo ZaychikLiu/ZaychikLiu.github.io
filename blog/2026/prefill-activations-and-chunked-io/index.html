@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>32K Prefill 的显存峰值从哪来？以及 Chunked Prefill 的额外 KV 读取 / Where 32K Prefill Memory Spikes Come From (and What Chunked Prefill Costs) · Feiyang Liu</title>
-  <meta name="description" content="Tracing operator-by-operator activation lifetimes in a 70B 32K prefill, FlashAttention&#x27;s O(N^2) savings, and Chunked Prefill&#x27;s quadratic history-KV reread penalty.">
-  <meta property="og:title" content="32K Prefill 的显存峰值从哪来？以及 Chunked Prefill 的额外 KV 读取 / Where 32K Prefill Memory Spikes Come From (and What Chunked Prefill Costs)">
-  <meta property="og:description" content="Tracing operator-by-operator activation lifetimes in a 70B 32K prefill, FlashAttention&#x27;s O(N^2) savings, and Chunked Prefill&#x27;s quadratic history-KV reread penalty.">
+  <title>Inside a 32K Prefill Memory Spike / 32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价 · Feiyang Liu</title>
+  <meta name="description" content="Tracing temporary SwiGLU workspaces versus persistent KV Cache in a 70B prefill—and why slicing prompts into chunks trades VRAM peaks for quadratic KV rereads.">
+  <meta property="og:title" content="Inside a 32K Prefill Memory Spike / 32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价">
+  <meta property="og:description" content="Tracing temporary SwiGLU workspaces versus persistent KV Cache in a 70B prefill—and why slicing prompts into chunks trades VRAM peaks for quadratic KV rereads.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,23 +21,23 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（9）</a>
-    <h1 id="post-title">32K Prefill 的显存峰值从哪来？以及 Chunked Prefill 的额外 KV 读取</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (9)</a>
+    <h1 id="post-title">Inside a 32K Prefill Memory Spike</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
       <li><a href="#zh-s1">1. 70B 模型 32K Prefill 逐算子显存占用</a></li>
       <li><a href="#zh-s2">2. 瞬时激活复用与 FlashAttention 的角色</a></li>
@@ -45,7 +45,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
       <li><a href="#en-s1">1. Operator-by-Operator 32K Prefill Breakdown (70B, GQA-8)</a></li>
       <li><a href="#en-s2">2. Why Transient Peaks Reuse Memory While KV Cache Accumulates</a></li>
@@ -54,7 +54,7 @@
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
       <li><a href="#zh-s1">1. 70B 模型 32K Prefill 逐算子显存占用</a></li>
@@ -63,7 +63,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
       <li><a href="#en-s1">1. Operator-by-Operator 32K Prefill Breakdown (70B, GQA-8)</a></li>
@@ -73,7 +73,7 @@
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>只算权重加上 10 GiB KV Cache，一台 8 卡 H100 节点完全装得下 70B 模型；可一旦真正发进一条 32K 长输入或者几条并发 Prefill 请求，服务还是会半路 OOM。</p>
 
 <p>原因出在推理显存里有两套生命周期完全不同的张量：算完当前层就会释放的<strong>瞬时激活</strong>（尤其在 SwiGLU 升维和注意力打分矩阵处产生很高的峰值），以及随上下文和层数一直累积到会话结束的<strong>持久 KV Cache</strong>。而工程上用来压低瞬时峰值的 <strong>Chunked Prefill</strong>，本质上是拿显存带宽里的多次历史 KV 重读来换显存空间。</p>
@@ -239,7 +239,7 @@
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
+  <article class="post-body" lang="en" data-lang-content="en">
 <p>On paper, an 8× H100 node has plenty of headroom for 70B weights plus 10 GiB of KV Cache. Yet serving a 32K prompt or a handful of concurrent long-context prefills frequently triggers sudden OOM crashes mid-forward.</p>
 
 <p>That happens because inference VRAM contains two classes of tensors with completely different lifetimes: <strong>transient layer activations</strong> (which spike inside SwiGLU and attention projections, then get freed) and <strong>persistent KV Cache</strong> (which accumulates across every layer until generation finishes). <strong>Chunked Prefill</strong> tames the transient spike—at the price of quadratic historical KV rereads.</p>
@@ -254,10 +254,10 @@
   <table class="tb-table">
     <thead><tr><th>Stage in Layer $\ell$ ($N=32{,}768$)</th><th>Aggregated Shape</th><th>Lifetime</th><th>Aggregated Size / Per-GPU Shard (TP=$T_p$)</th></tr></thead>
     <tbody>
-      <tr><td><strong>Input residual $X$ & $Q$ proj</strong></td><td>$[N, 8192]$</td><td>Transient (freed right after use)</td><td>$512\text{ MiB}$ each ($Q$ sharded $\div T_p$)</td></tr>
+      <tr><td><strong>Input residual $X$ &amp; $Q$ proj</strong></td><td>$[N, 8192]$</td><td>Transient (freed right after use)</td><td>$512\text{ MiB}$ each ($Q$ sharded $\div T_p$)</td></tr>
       <tr><td><strong>KV projection write</strong></td><td>$2\times [N, 1024]$</td><td><strong>Persistent across all $L$ layers</strong></td><td>$128\text{ MiB/layer}$ (<strong>$10\text{ GiB}$</strong> across 80L; $10/T_p\text{ GiB}$/GPU)</td></tr>
       <tr><td><strong>FlashAttention (SRAM tiles)</strong></td><td>On-chip $[B_r, B_c]$</td><td>Avoids $[64, N, N]$ matrix ($128\text{ GiB}$ BF16)</td><td>Output $512\text{ MiB}$; no $O(N^2)$ HBM allocation</td></tr>
-      <tr><td><strong>SwiGLU Gate + Up expansion</strong></td><td>$2\times [N, 28672]$</td><td><strong>Per-layer transient memory peak</strong></td><td>Gate $1.75\text{ GiB}$ + Up $1.75\text{ GiB}$ ($\approx\mathbf{4.5\text{–}5.25\text{ GiB}}$ incl. residual & un-fused SiLU product buffer, $\div T_p$)</td></tr>
+      <tr><td><strong>SwiGLU Gate + Up expansion</strong></td><td>$2\times [N, 28672]$</td><td><strong>Per-layer transient memory peak</strong></td><td>Gate $1.75\text{ GiB}$ + Up $1.75\text{ GiB}$ ($\approx\mathbf{4.5\text{–}5.25\text{ GiB}}$ incl. residual &amp; un-fused SiLU product buffer, $\div T_p$)</td></tr>
       <tr><td><strong>LM Head final token slice</strong></td><td>$[1, 8192]\times V_{128\text{K}}$</td><td>Only final token predicts next ID</td><td>Just <strong>$256\text{ KiB}$</strong> (full $N$ logits would cost $8\text{–}16\text{ GiB}$)</td></tr>
     </tbody>
   </table>
@@ -413,7 +413,7 @@
 </main>
 <script>
   (function () {
-    var titles = { zh: '32K Prefill 的显存峰值从哪来？以及 Chunked Prefill 的额外 KV 读取', en: 'Where 32K Prefill Memory Spikes Come From (and What Chunked Prefill Costs)' };
+    var titles = { zh: '32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价', en: 'Inside a 32K Prefill Memory Spike' };
     var pills = { zh: 'LLM 架构（9）', en: 'LLM Architecture (9)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -435,11 +435,11 @@
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {

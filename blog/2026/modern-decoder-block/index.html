@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>现代 LLM 的 Decoder Block 是怎么演化成今天这样的？ / How the Modern LLM Decoder Block Evolved · Feiyang Liu</title>
-  <meta name="description" content="Why mainstream LLMs moved from Encoder-Decoder and Post-LN to Pre-Norm, RMSNorm, SwiGLU, and GQA, with worked numbers revising the classic 12d² rule.">
-  <meta property="og:title" content="现代 LLM 的 Decoder Block 是怎么演化成今天这样的？ / How the Modern LLM Decoder Block Evolved">
-  <meta property="og:description" content="Why mainstream LLMs moved from Encoder-Decoder and Post-LN to Pre-Norm, RMSNorm, SwiGLU, and GQA, with worked numbers revising the classic 12d² rule.">
+  <title>Anatomy of a Modern Transformer Layer / 现代 Transformer 单层拆解 · Feiyang Liu</title>
+  <meta name="description" content="Why every open-weight LLM quietly converged on Pre-Norm, RMSNorm, SwiGLU, and GQA—and why the textbook 12d² rule now undercounts parameters.">
+  <meta property="og:title" content="Anatomy of a Modern Transformer Layer / 现代 Transformer 单层拆解">
+  <meta property="og:description" content="Why every open-weight LLM quietly converged on Pre-Norm, RMSNorm, SwiGLU, and GQA—and why the textbook 12d² rule now undercounts parameters.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/modern-decoder-block/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,23 +21,23 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（1）</a>
-    <h1 id="post-title">现代 LLM 的 Decoder Block 是怎么演化成今天这样的？</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (1)</a>
+    <h1 id="post-title">Anatomy of a Modern Transformer Layer</h1>
     <p class="post-meta"><time datetime="2026-11-26">26 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
       <li><a href="#zh-s1">1. 序列维度的并行：为什么训练能整句一起算，而生成必须逐词走？</a></li>
       <li><a href="#zh-s2">2. 为什么通用底座普遍只留了 Decoder-only？</a></li>
@@ -46,7 +46,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
       <li><a href="#en-s1">1. Sequence Parallelism: Why Prefill Runs in Parallel While Decode Steps One Token at a Time</a></li>
       <li><a href="#en-s2">2. Why Foundation Models Settled on Decoder-Only</a></li>
@@ -56,7 +56,7 @@
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
       <li><a href="#zh-s1">1. 序列维度的并行：为什么训练能整句一起算，而生成必须逐词走？</a></li>
@@ -66,7 +66,7 @@
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
       <li><a href="#en-s1">1. Sequence Parallelism: Why Prefill Runs in Parallel While Decode Steps One Token at a Time</a></li>
@@ -77,7 +77,7 @@
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>对比 2017 年原始 Transformer 论文和今天常见的开源权重配置，单层结构几乎完全换了一套写法：当年的 <code>Encoder-Decoder + Post-LN + ReLU + MHA</code>，在主流语言模型里大多演变成了 <strong>Decoder-only + Pre-Norm + RMSNorm + SwiGLU + GQA</strong>。</p>
 
 <p>这些改动很少源于单一的理论突破，更多是对四件事的折中：序列训练能并行到什么程度、深层梯度会不会漂、推理时 KV Cache 要读多少字节，以及参数量主要应该堆在 Attention 还是 FFN。这一篇按计算图顺序，把这些变化逐个算清楚。</p>
@@ -274,7 +274,7 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
 
 <h4 id="zh-s4-1">4.1 RMSNorm：省掉减均值与平移项</h4>
 
-<p>LayerNorm 要对每个 token 向量做两次统计归约：先求均值 $\mu$，再算减去均值后的方差 $\sigma^2$，最后接缩放 $g$ 和偏置 $\beta$。RMSNorm（Zhang & Sennrich, 2019）观察到稳定深层训练起主要作用的是尺度归一化（re-scaling invariance），于是直接去掉均值中心化和偏置 $\beta$：</p>
+<p>LayerNorm 要对每个 token 向量做两次统计归约：先求均值 $\mu$，再算减去均值后的方差 $\sigma^2$，最后接缩放 $g$ 和偏置 $\beta$。RMSNorm（Zhang &amp; Sennrich, 2019）观察到稳定深层训练起主要作用的是尺度归一化（re-scaling invariance），于是直接去掉均值中心化和偏置 $\beta$：</p>
 
 <p>$$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \qquad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$</p>
 
@@ -356,7 +356,7 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
+  <article class="post-body" lang="en" data-lang-content="en">
 <p>If you open the config of almost any modern open-weight language model, the layer topology looks remarkably uniform: <strong>Decoder-only + Pre-Norm + RMSNorm + SwiGLU + GQA</strong>. Compare that to the 2017 Transformer paper (<code>Encoder-Decoder + Post-LN + ReLU + MHA</code>), and nearly every building block has been replaced or moved.</p>
 
 <p>None of these choices happened by chance. Each edit resolves a specific bottleneck across training parallelism, gradient scaling, KV Cache bandwidth, or where parameters actually buy capacity. Walking through the block from input to output makes the logic straightforward.</p>
@@ -553,7 +553,7 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
 
 <h4 id="en-s4-1">4.1 RMSNorm: Dropping Mean Subtraction</h4>
 
-<p>LayerNorm runs two reductions per vector to compute the mean $\mu$ and variance $\sigma^2$, plus a bias $\beta$. RMSNorm (Zhang & Sennrich, 2019) drops both mean centering and the bias term because scale invariance already provides the optimization stability needed in deep residual stacks:</p>
+<p>LayerNorm runs two reductions per vector to compute the mean $\mu$ and variance $\sigma^2$, plus a bias $\beta$. RMSNorm (Zhang &amp; Sennrich, 2019) drops both mean centering and the bias term because scale invariance already provides the optimization stability needed in deep residual stacks:</p>
 
 <p>$$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \qquad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$</p>
 
@@ -639,7 +639,7 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
 </main>
 <script>
   (function () {
-    var titles = { zh: '现代 LLM 的 Decoder Block 是怎么演化成今天这样的？', en: 'How the Modern LLM Decoder Block Evolved' };
+    var titles = { zh: '现代 Transformer 单层拆解', en: 'Anatomy of a Modern Transformer Layer' };
     var pills = { zh: 'LLM 架构（1）', en: 'LLM Architecture (1)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -661,11 +661,11 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {

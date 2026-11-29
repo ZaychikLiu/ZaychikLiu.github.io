@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>用查表代替 FFN 记忆：PLE 与 Engram 的 N-gram 哈希及 PCIe 预取边界 / Offloading FFN Memorization to Lookup Tables: PLE, Engram, and PCIe Prefetching · Feiyang Liu</title>
-  <meta name="description" content="How PLE and DeepSeek&#x27;s Engram offload factual memorization into deterministic N-gram tables, when PCIe prefetching hides transfer latency, and why optimizer states still stay huge.">
-  <meta property="og:title" content="用查表代替 FFN 记忆：PLE 与 Engram 的 N-gram 哈希及 PCIe 预取边界 / Offloading FFN Memorization to Lookup Tables: PLE, Engram, and PCIe Prefetching">
-  <meta property="og:description" content="How PLE and DeepSeek&#x27;s Engram offload factual memorization into deterministic N-gram tables, when PCIe prefetching hides transfer latency, and why optimizer states still stay huge.">
+  <title>Replacing FFN Memorization with Lookup Tables / 把 FFN 死记的知识搬进哈希查表 · Feiyang Liu</title>
+  <meta name="description" content="When static N-gram tables let models trade GPU matmuls for 2.6 μs PCIe prefetches from host RAM—and where long prefills, synonyms, and full-table AdamW states push back.">
+  <meta property="og:title" content="Replacing FFN Memorization with Lookup Tables / 把 FFN 死记的知识搬进哈希查表">
+  <meta property="og:description" content="When static N-gram tables let models trade GPU matmuls for 2.6 μs PCIe prefetches from host RAM—and where long prefills, synonyms, and full-table AdamW states push back.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/external-lookup-memory-ple-engram/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,76 +21,72 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129c">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM 架构（12）</a>
-    <h1 id="post-title">用查表代替 FFN 记忆：PLE 与 Engram 的 N-gram 哈希及 PCIe 预取边界</h1>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (12)</a>
+    <h1 id="post-title">Replacing FFN Memorization with Lookup Tables</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="zh" aria-pressed="true">中文</button>
-      <button type="button" data-lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="en" aria-pressed="true">English</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
     </div>
   </header>
 
-  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
-      <li><a href="#zh-s1">1. 从 PLE、SCONE、STEM 到 Engram 的 N-gram 哈希门控</a></li>
-      <li><a href="#zh-s2">2. PCIe 异步预取重叠条件与训练期 AdamW 显存占用</a></li>
-      <li><a href="#zh-s3">3. 这套方案的适用范围与局限</a></li>
+      <li><a href="#zh-s1">1. 从单 token 查表到 Engram 为什么非要加哈希和门控</a></li>
+      <li><a href="#zh-s2">2. 等一下：把表扔进主机内存，跨 PCIe 拿数据不会卡死吗？</a></li>
+      <li><a href="#zh-s3">3. 适用边界，以及留给下代设计的两个真问题</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
-  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en" hidden>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
-      <li><a href="#en-s1">1. PLE, SCONE, STEM, and Engram&#x27;s N-Gram Hashing</a></li>
-      <li><a href="#en-s2">2. PCIe Prefetch Overlap Bounds and Training-Time AdamW Residency</a></li>
-      <li><a href="#en-s3">3. Where Lookup Memory Fits Best</a></li>
+      <li><a href="#en-s1">1. Following the Pain-Point Chain from token_id Lookup to Engram</a></li>
+      <li><a href="#en-s2">2. Wait—Doesn&#x27;t Fetching Gigabytes Over PCIe Stall the GPU?</a></li>
+      <li><a href="#en-s3">3. Where It Fits Today, and Two Open Problems</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </nav>
 
-  <details class="toc toc-inline" data-lang-content="zh">
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
-      <li><a href="#zh-s1">1. 从 PLE、SCONE、STEM 到 Engram 的 N-gram 哈希门控</a></li>
-      <li><a href="#zh-s2">2. PCIe 异步预取重叠条件与训练期 AdamW 显存占用</a></li>
-      <li><a href="#zh-s3">3. 这套方案的适用范围与局限</a></li>
+      <li><a href="#zh-s1">1. 从单 token 查表到 Engram 为什么非要加哈希和门控</a></li>
+      <li><a href="#zh-s2">2. 等一下：把表扔进主机内存，跨 PCIe 拿数据不会卡死吗？</a></li>
+      <li><a href="#zh-s3">3. 适用边界，以及留给下代设计的两个真问题</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
-  <details class="toc toc-inline" data-lang-content="en" hidden>
+  <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
-      <li><a href="#en-s1">1. PLE, SCONE, STEM, and Engram&#x27;s N-Gram Hashing</a></li>
-      <li><a href="#en-s2">2. PCIe Prefetch Overlap Bounds and Training-Time AdamW Residency</a></li>
-      <li><a href="#en-s3">3. Where Lookup Memory Fits Best</a></li>
+      <li><a href="#en-s1">1. Following the Pain-Point Chain from token_id Lookup to Engram</a></li>
+      <li><a href="#en-s2">2. Wait—Doesn&#x27;t Fetching Gigabytes Over PCIe Stall the GPU?</a></li>
+      <li><a href="#en-s3">3. Where It Fits Today, and Two Open Problems</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
 
-  <article class="post-body" lang="zh-CN" data-lang-content="zh">
-<p>把主干压缩到 4B 或者靠循环省去一大半物理层之后，性能最先掉下来的往往不是几步代数推演，而是大模型平时靠巨大 FFN 参数硬背下来的事实百科和常见实体搭配。</p>
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>把模型缩到 4B 体积，或者靠权重循环省去一半物理层之后，最先碎掉的通常不是逻辑推导，而是“澳大利亚的首都是哪座城市”这类靠巨大 FFN 矩阵硬背下来的静态百科——拿掉参数就像撤走了图书馆的书架。这逼出了一个很直白的念头：<strong>算推理和背字典根本是两件事，能不能把死记硬背从昂贵的 GPU 矩阵乘里拆出来，放进一张便宜的大查表里？</strong></p>
 
-<p>近两年的 <strong>PLE（Per-Layer Embeddings，Gemma 3n）</strong>、<strong>SCONE</strong>（Yu et al., 2025）、<strong>STEM</strong>（Sadhukhan et al., 2026）和 DeepSeek 与北大合作的 <strong>Engram</strong>（2026）给出了一个共同的工程拆解方向：<strong>把低计算密度的静态知识查表从矩阵乘主干里拆出来，放进廉价的大容量嵌入表，通过静态地址哈希提前在推理期从主机内存预取进来</strong>。但把这些参数移出 GPU 算力主干之后，系统瓶颈也会跟着从算力和 HBM 容量转向 PCIe 带宽与训练优化器显存。</p>
+<p>过去两年里，<strong>PLE（Gemma 3n）</strong>、<strong>SCONE</strong>、<strong>STEM</strong> 与 <strong>Engram</strong> 顺着不同切口都在干这一件事。可把参数挪出计算图以后，系统瓶颈并没有消失，而是立刻搬去了 PCIe 总线和训练期的 AdamW 优化器显存上。</p>
 
 <hr>
 
-<h3 id="zh-s1">1. 从 PLE、SCONE、STEM 到 Engram 的 N-gram 哈希门控</h3>
+<h3 id="zh-s1">1. 从单 token 查表到 Engram 为什么非要加哈希和门控</h3>
 
-<p>把表征查阅从算力主干里拆出来，近期几篇代表性工作给出了四种不同的粒度：</p>
+<p>按痛点一步步往下推，就能看清这一脉设计为什么越写越细致。</p>
 
-<ul>
-  <li><strong>PLE（Per-Layer Embeddings，Gemma 3n）</strong> 为每一层（或每个循环步 $t$）配一张独立嵌入表，用当前输入的 <code>token_id</code> 直接索引出 $e_t = E^{(t)}[\text{token\_id}]$ 并经上下文门控融合进残差流。由于表参数不跨层共享，各深度只收本地梯度，学会分层存储静态词法先验。</li>
-  <li><strong>SCONE（Yu et al., 2025）</strong> 则不扩大最终词表 softmax，而是在训练期用辅助模型给高频 n-gram 学习带局部语境的表示、预计算并卸载到片外主机内存里——论文实验里，1B 加速器常驻参数的模型在相近算力下超过了 1.9B 的常规密集基线。</li>
-  <li><strong>STEM（Sadhukhan et al., 2026）</strong> 直接改动 SwiGLU FFN 的计算结构：拿掉稠密的升维投影矩阵 $W_\ell^{(u)}$，换成按词表下标查表的逐层静态嵌入 $U_\ell[t] \in \mathbb{R}^{d_{\text{ff}}}$： $$\mathbf{y}_\ell = W_\ell^{(d)} \left( \mathrm{SiLU}\big(W_\ell^{(g)} \mathbf{x}_\ell\big) \odot U_\ell[t] \right)$$ 一举省掉了约三分之一的 FFN 参数与乘法量，也顺便把静态知识编辑落到了单条行向量 $U_\ell[t]$ 上。</li>
-</ul>
+<p>最直接的查表思路是 <strong>PLE（Per-Layer Embeddings，Gemma 3n）</strong>：直接用当前词的 <code>token_id</code> 在每层各自维护一张独立的嵌入表，查出 $e_t = E^{(t)}[\text{token\_id}]$ 门控加回残差流。好处是表参数不跨层共享，低成本扩出了逐层的词法容量。但问题马上就来了：词表 ID 只认识单个子词，面对 <code>&quot;New York Times&quot;</code> 这种跨了好几个 subword 的固定实体，单靠 <code>token_id</code> 查表根本拼不出完整词义。</p>
 
-<p>针对单 <code>token_id</code> 认不出 <code>&quot;New York Times&quot;</code> 这类跨子词实体的短板，<strong>Engram</strong>（<em>Conditional Memory via Scalable Lookup</em>，DeepSeek-AI &amp; Peking University, 2026）将索引推广为可微的 <strong>N-gram 多头哈希门控</strong>：先对邻近词段 $g_{t,n}$ 做大小写与前导空白规范化（Tokenizer Compression），再用 $K_{\text{hash}}$ 个哈希函数从大表 $E_{n,k}\in\mathbb{R}^{M_{n,k}\times d_{\text{mem}}}$ 中拼出向量 $e_t$。为防哈希碰撞误伤语境，Engram 让主干当前隐状态 $h_t^{(l)}$ 与 $e_t$ 各自过 RMSNorm 后算点积相关性门控 $\alpha_t$，再叠一层因果短卷积写回残差流：</p>
+<p>想要直接索引短语，就得把查表窗口拉长到连续的 <strong>N-gram</strong>；可一旦把 2-gram、3-gram 全摊平存表，词表组合瞬间爆炸，根本建不动全表——唯一可行的办法就是哈希取模，可哈希又一定会把毫无关系的词组撞进同一个桶里，把噪声带进主干。为了压住这两件事，DeepSeek 与北大合作的 <strong>Engram</strong>（2026）把每一步都焊进了公式里：先对邻近词段 $g_{t,n}$ 做大小写和前导空白规范化（Tokenizer Compression），再用 $K_{\text{hash}}$ 个哈希函数从大表 $E_{n,k}\in\mathbb{R}^{M_{n,k}\times d_{\text{mem}}}$ 里拉出向量拼成 $e_t$；为了防止哈希碰撞误伤当前语境，再拿主干隐状态 $h_t^{(l)}$ 和 $e_t$ 各自过 RMSNorm 做点积相关性门控 $\alpha_t$，最后叠一层因果短卷积融回残差流：</p>
 
 <p>$$\begin{aligned}
 e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
@@ -99,22 +95,29 @@ e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
 
 <p>$$\Delta h_t^{\text{mem}} = \mathrm{CausalShortConv1D}\!\big(\alpha_t \odot W_V e_t\big) + \alpha_t \odot W_V e_t, \qquad h_t^{(l+1)} = h_t^{(l)} + \Delta h_t^{\text{mem}}$$</p>
 
+<p>此外还有两种贴着计算图不同位置下手的变体：如果干脆把 FFN 内部替换掉，<strong>STEM（Sadhukhan et al., 2026）</strong> 直接删掉了 SwiGLU 里的稠密升维矩阵 $W_\ell^{(u)}$，换成按词表下标查表的逐层向量 $U_\ell[t] \in \mathbb{R}^{d_{\text{ff}}}$：</p>
+
+<p>$$\mathbf{y}_\ell = W_\ell^{(d)} \left( \mathrm{SiLU}\big(W_\ell^{(g)} \mathbf{x}_\ell\big) \odot U_\ell[t] \right)$$</p>
+
+<p>直接省掉了约三分之一的 FFN 参数和乘法量，还方便事后按行做精确知识编辑；而 <strong>SCONE（Yu et al., 2025）</strong> 则提前用辅助模型给高频 n-gram 算出带局部语境的表示、预存进主机内存查表（论文里 1B GPU 常驻参数的模型在相近算力下跑赢了 1.9B 的稠密基线）。</p>
+
 <hr>
 
-<h3 id="zh-s2">2. PCIe 异步预取重叠条件与训练期 AdamW 显存占用</h3>
+<h3 id="zh-s2">2. 等一下：把表扔进主机内存，跨 PCIe 拿数据不会卡死吗？</h3>
 
-<p>相比 MoE，这种条件查表在推理系统上最大的优势在于<strong>地址完全在计算开始前就静态确定</strong>：MoE 必须等第 $l$ 层的路由投影算完才能确定去拉取哪几个专家的权重；而 Engram 只需要看原始输入 <code>token_ids</code>，在进入第一层矩阵乘之前的第 0 毫秒就已经把后面所有查表位置算出来了。</p>
+<p>看到这里十个人里有九个会问：动辄几 GB 到几十 GB 的嵌入表全塞进便宜的 CPU 主机内存（Host RAM），推理的时候每次跨 PCIe 去抓数据，不会把昂贵的 GPU 算力单元晾在那里干等吗？</p>
 
-<p>这意味着我们可以把数 GB 到几十 GB 的大嵌入表直接放在价格低得多的 <strong>Host CPU 内存（或端侧闪存）</strong> 里，趁着前面几层主干在 GPU 上计算的空闲时间，同步通过 <strong>PCIe 异步预取</strong> 把这批查出来的词向量拉回显存。设当前批内去重后的唯一哈希槽位总数是 $T_{\text{uniq}}$、每槽读出维度总计 $K_{\text{hash}} d_e$（BF16 每元素 2 字节）：</p>
+<p>答案要分两头看。相比 MoE，静态查表在系统上有一个得天独厚的优势——<strong>确定性寻址</strong>：MoE 必须老老实实等到第 $l$ 层的路由矩阵算完，才知道要去搬哪几个专家；而 Engram 的查表地址只看输入的 <code>token_ids</code>，<strong>在进入第 1 层矩阵乘之前的第 0 毫秒就已经全部算定了</strong>。于是推理引擎可以把大表扔在 Host RAM，趁着前面几层在 GPU 上跑矩阵乘的功夫，提前挂出 <strong>PCIe 异步预取</strong>。设当前批内去重后的唯一哈希槽位是 $T_{\text{uniq}}$、每槽读出维度总计 $K_{\text{hash}} d_e$（BF16 占 2 字节）：</p>
 
 <p>$$T_{\text{PCIe}} = \frac{2 \cdot T_{\text{uniq}} \cdot K_{\text{hash}} \cdot d_e}{\mathrm{BW}_{\text{PCIe}}} \;\le\; T_{\text{compute}}(\text{preceding layers})$$</p>
 
-<p>把推理和训练拆开算一遍，两头的系统表现非常不一样：</p>
+<p>先算一笔低并发解码的数据：每步只新生成少数几个 token，取 $T_{\text{uniq}} = 64,\; K_{\text{hash}} d_e = 1024$（BF16），总传输量一共只有 $2 \times 64 \times 1024 = \mathbf{128\text{ KiB}}$——在 PCIe Gen5（约 $50\text{ GB/s}$）下耗时仅仅 <strong>$2.6\,\mu\text{s}$</strong>，比前几层 GPU 算子的零头还短，论文实测端到端延迟开销 <strong>&lt; 3%</strong>。</p>
+
+<p>但千万别以为所有场景都这么省心。一换到下面两个阶段，成本立刻反咬回来：</p>
 
 <ul>
-  <li><strong>低并发 Decode 下延迟几乎全被藏住（论文实测开销 &lt; 3%）</strong>：每步新生成的词元很少，例如取 $T_{\text{uniq}} = 64,\; K_{\text{hash}} d_e = 1024$（BF16），总共只需传 $2 \times 64 \times 1024 = 128\text{ KiB}$，在 PCIe Gen5（约 $50\text{ GB/s}$）下仅耗时约 $2.6\,\mu\text{s}$，轻松藏在前置层计算耗时里。</li>
-  <li><strong>高并发长 Prefill 阶段容易撞上 PCIe 随机读瓶颈</strong>：一旦单步去重后的唯一词组槽位 $T_{\text{uniq}}$ 跳升到 $8{,}192$ 以上，单次传输上百 MB 的小块随机地址读取会让主机内存和 PCIe 总线排队等待。</li>
-  <li><strong>训练阶段的静态优化器显存并不会缩小</strong>：前反向只激活并更新 $\mathcal{O}(T K_{\text{hash}})$ 个稀疏行梯度，看起来很省算力；但在常规分布式训练里，这张超大嵌入表的 <strong>FP32 主权重以及 AdamW 一阶、二阶动量 $m, v$</strong> 依然得按全表规模 $\mathcal{O}(M d_e)$ 常驻分布式内存或经过复杂卸载管理！</li>
+  <li><strong>长上下文高并发 Prefill 会直接塞满 PCIe 随机读</strong>：当一批请求的去重槽位 $T_{\text{uniq}}$ 跳升到 $8{,}192$ 以上，主机内存里零散分布的百兆级随机聚集读取，很快就会把总线拖进排队拥堵；</li>
+  <li><strong>训练阶段的静态优化器显存并不会缩小</strong>：前反向看似每次只更新 $\mathcal{O}(T K_{\text{hash}})$ 个稀疏行，可在常规分布式训练框架里，这张超大嵌入表的 <strong>FP32 主权重与 AdamW 一阶、二阶动量 $m, v$</strong> 照样得按全表 $\mathcal{O}(M d_e)$ 常驻内存或做复杂的分层卸载。</li>
 </ul>
 
 <div class="tb-table-wrap">
@@ -195,11 +198,16 @@ e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
 
 <hr>
 
-<h3 id="zh-s3">3. 这套方案的适用范围与局限</h3>
+<h3 id="zh-s3">3. 适用边界，以及留给下代设计的两个真问题</h3>
 
-<p>结合目前公开结果来看，查表条件记忆还有两道明显的能力边界：第一，字面 N-gram 哈希对<strong>同义改写、跨语种表达转换</strong>天生不敏感（换个同义词就会撞进毫无关系的哈希桶，仍需要前置或主干注意力完成语义归一）；第二，在 30B–40B 以上本身已经拥有很宽 FFN 的大型底座里，继续追加外挂查表的边际收益往往开始走平（Engram 原文同样指出主干算力模块与静态记忆之间存在 U 形缩放分配关系）。</p>
+<p>从目前实测看，外挂查表最舒适的生态位其实卡在两头：<strong>内存吃紧的端侧小模型或循环模型</strong>（配合 PLE 从 Flash/Host RAM 借回词法与事实密度），以及 <strong>GPU 显存紧张但机器插满大容量 Host RAM 的推理服务器</strong>（跑 Engram 异步卸载）。一旦基座自己扩到 30B–40B 以上、FFN 已经足够宽裕，再往外挂查表的边际收益就会明显走平（Engram 原文同样给出了主干算力与静态记忆之间的 U 形分配曲线）。</p>
 
-<p>综合工程代价与收益来看，查表记忆最舒服的落点是两类配置：<strong>内存受限的端侧小模型 + PLE / Loop</strong>（在 Flash 或轻量 CPU 内存上换知识密度），以及 <strong>主干容量有限、同时配备大容量 Host RAM 的推理服务器 + Engram Host 卸载</strong>。</p>
+<p>沿着这条路线再往下想，眼下至少还有两个实打实的硬问题没有解漂亮：</p>
+
+<ol>
+  <li><strong>怎么在不破坏“第 0 毫秒静态寻址”的前提下，让查表能看懂同义改写和跨语种等价表达？</strong> 只要输入换成同义词，字面 N-gram 哈希就立刻滑进毫无关系的桶里，还得靠主干注意力来擦屁股。</li>
+  <li><strong>超大嵌入表的训练期全表 AdamW 显存怎么彻底瘦身？</strong> 如果推理时成功把大表踢出了 HBM，却在训练期被全表稀疏更新的优化器状态卡死在集群内存上，规模化预训的性价比依然会被拉低。</li>
+</ol>
 
 <hr>
 
@@ -212,24 +220,20 @@ e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
 </ol>
   </article>
 
-  <article class="post-body" lang="en" data-lang-content="en" hidden>
-<p>When a model shrinks down to ~4B active parameters—or trades distinct physical layers for weight-tied loops—the first capability to slip is usually factual recall stored across massive FFN matrices rather than multi-step syntax.</p>
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>When you shrink a language model to 4B active weights—or collapse half its layers into weight-tied loops—the first capability to crack is rarely step-by-step syntax or arithmetic. It is world trivia: entities, fixed phrases, and textbook facts normally memorized across huge FFN matrices. Once reasoning and memorization pull in opposite directions, a blunt engineering question comes up: <strong>why burn dense GPU matrix multiplies on dictionary lookup at all?</strong></p>
 
-<p>Recent designs such as <strong>PLE</strong> (Gemma 3n), <strong>SCONE</strong> (Yu et al., 2025), <strong>STEM</strong> (Sadhukhan et al., 2026), and <strong>Engram</strong> (DeepSeek-AI &amp; Peking University, 2026) separate static memorization from active matrix multiplies: <strong>move factual knowledge into large $O(1)$ hash-indexed embedding tables and prefetch only needed rows asynchronously during inference</strong>. Moving weights out of the dense compute core, however, shifts bottlenecks directly onto host bus bandwidth and optimizer state residency.</p>
+<p>Over the past two years, <strong>PLE (Gemma 3n)</strong>, <strong>SCONE</strong>, <strong>STEM</strong>, and <strong>Engram</strong> all attacked that split from slightly different angles. Pushing knowledge tables out of the compute stack, however, immediately moves the bottleneck onto host-to-GPU bus traffic and training-time optimizer memory.</p>
 
 <hr>
 
-<h3 id="en-s1">1. PLE, SCONE, STEM, and Engram's N-Gram Hashing</h3>
+<h3 id="en-s1">1. Following the Pain-Point Chain from <code>token_id</code> Lookup to Engram</h3>
 
-<p>Four recent designs explore different granularities for externalizing factual capacity:</p>
+<p>Tracing each design bottleneck in order makes the mechanics far clearer than listing four unrelated architectures side by side.</p>
 
-<ul>
-  <li><strong>PLE (Per-Layer Embeddings)</strong> gives each layer (or loop pass $t$) its own lookup table indexed by <code>token_id</code>, retrieving $e_t = E^{(t)}[\text{token\_id}]$ and gating it into the residual stream without tying table weights across depth.</li>
-  <li><strong>SCONE</strong> (Yu et al., 2025) leaves the output vocabulary head untouched while learning contextualized embeddings for frequent n-grams during training via an auxiliary model and offloading the lookup tables to host memory—letting a 1B accelerator-resident model match or beat a 1.9B dense baseline at half the FLOPs.</li>
-  <li><strong>STEM</strong> (Sadhukhan et al., 2026) directly modifies the SwiGLU FFN by dropping the dense up-projection $W_\ell^{(u)}$ and substituting a layer-local, token-indexed embedding $U_\ell[t] \in \mathbb{R}^{d_{\text{ff}}}$: $$\mathbf{y}_\ell = W_\ell^{(d)} \left( \mathrm{SiLU}\big(W_\ell^{(g)} \mathbf{x}_\ell\big) \odot U_\ell[t] \right)$$ This eliminates roughly one-third of FFN parameters and multiplies while isolating token memory for targeted post-hoc edits.</li>
-</ul>
+<p>The simplest move is <strong>PLE (Per-Layer Embeddings)</strong> from Gemma 3n: attach an independent <code>token_id</code>-indexed table $E^{(t)}$ to each layer (or loop iteration $t$), pull out $e_t = E^{(t)}[\text{token\_id}]$, and gate it into the residual stream. Because tables are untied across depth, each layer picks up local lexical priors cheaply. The catch shows up immediately on multi-token entities like <code>&quot;New York Times&quot;</code>: a single subword ID carries none of the phrase's joint identity.</p>
 
-<p>Single-token IDs miss multi-token entities such as <code>&quot;New York Times&quot;</code>. <strong>Engram</strong> (<em>Conditional Memory via Scalable Lookup</em>, arXiv:2601.07372) generalizes lookup to normalized <strong>multi-head N-gram hashing</strong>: canonicalizing surface text variations (casing, spacing), hashing local N-grams $g_{t,n}$ via $K_{\text{hash}}$ hash functions into static tables $E_{n,k}\in\mathbb{R}^{M_{n,k}\times d_{\text{mem}}}$, and gating retrieved embeddings against the current backbone state $h_t^{(l)}$ using RMSNorm similarity plus a short causal convolution:</p>
+<p>Indexing whole phrases requires <strong>N-gram</strong> tables, yet enumerating raw 2-gram and 3-gram combinations explodes vocabulary size into impossibility. The standard workaround is hashing into fixed buckets—which introduces random hash collisions that pollute hidden states with unrelated phrases. <strong>Engram</strong> (<em>Conditional Memory via Scalable Lookup</em>, DeepSeek-AI &amp; Peking University, 2026) fixes both steps directly inside the layer equations: first normalize surface casing and spacing across local N-grams $g_{t,n}$ (Tokenizer Compression), pull embeddings across $K_{\text{hash}}$ heads from $E_{n,k}\in\mathbb{R}^{M_{n,k}\times d_{\text{mem}}}$, and suppress collision noise via RMSNorm dot-product gating $\alpha_t$ against the current backbone state $h_t^{(l)}$ plus a short causal convolution:</p>
 
 <p>$$\begin{aligned}
 e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
@@ -238,20 +242,29 @@ e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
 
 <p>$$\Delta h_t^{\text{mem}} = \mathrm{CausalShortConv1D}\!\big(\alpha_t \odot W_V e_t\big) + \alpha_t \odot W_V e_t, \qquad h_t^{(l+1)} = h_t^{(l)} + \Delta h_t^{\text{mem}}$$</p>
 
+<p>Two sister designs plug static tables into different parts of the graph. <strong>STEM</strong> (Sadhukhan et al., 2026) reaches right inside SwiGLU, deleting the dense up-projection $W_\ell^{(u)}$ in favor of a layer-local token-indexed table $U_\ell[t] \in \mathbb{R}^{d_{\text{ff}}}$:</p>
+
+<p>$$\mathbf{y}_\ell = W_\ell^{(d)} \left( \mathrm{SiLU}\big(W_\ell^{(g)} \mathbf{x}_\ell\big) \odot U_\ell[t] \right)$$</p>
+
+<p>That drops roughly one-third of FFN parameters and multiplies while pinning factual knowledge onto single editable rows. <strong>SCONE</strong> (Yu et al., 2025) takes an offline route: an auxiliary training module learns contextualized representations for frequent n-grams and offloads those tables to host memory, letting a 1B accelerator-resident model match or beat a 1.9B dense baseline at half the FLOPs.</p>
+
 <hr>
 
-<h3 id="en-s2">2. PCIe Prefetch Overlap Bounds and Training-Time AdamW Residency</h3>
+<h3 id="en-s2">2. Wait—Doesn't Fetching Gigabytes Over PCIe Stall the GPU?</h3>
 
-<p>The main systems win over Mixture-of-Experts lies in <strong>deterministic addressing</strong>: MoE routing must wait for layer $\ell$'s router GEMM before knowing which experts to load, whereas Engram's N-gram hash indices are completely determined from raw <code>token_ids</code> at millisecond zero. Multi-gigabyte tables can therefore sit in cheap <strong>Host DRAM</strong> and stream asynchronously over PCIe while preceding backbone layers run. With $T_{\text{uniq}}$ deduplicated hash slots per step and $K_{\text{hash}} d_e$ BF16 elements per slot:</p>
+<p>That is the first objection almost every systems engineer raises: put multi-gigabyte tables in cheap CPU Host DRAM, and wouldn't PCIe latency leave Tensor Cores sitting idle?</p>
+
+<p>Against Mixture-of-Experts, lookup memory holds one decisive systems card: <strong>deterministic addressing</strong>. An MoE block must wait for layer $\ell$'s router projection before it knows which experts to fetch. Engram's N-gram hash slots depend only on raw <code>token_ids</code>—<strong>every address is completely known at millisecond zero</strong>, before layer 1 even starts. While early backbone layers execute on GPU, an asynchronous <strong>PCIe prefetch</strong> streams needed rows from Host DRAM. With $T_{\text{uniq}}$ deduplicated hash slots per step and $K_{\text{hash}} d_e$ BF16 elements per slot:</p>
 
 <p>$$T_{\text{PCIe}} = \frac{2 \cdot T_{\text{uniq}} \cdot K_{\text{hash}} \cdot d_e}{\mathrm{BW}_{\text{PCIe}}} \;\le\; T_{\text{compute}}(\text{preceding layers})$$</p>
 
-<p>Checking inference vs. training shows two very different regimes:</p>
+<p>Check a typical low-concurrency Decode step: at $T_{\text{uniq}} = 64$ and $K_{\text{hash}} d_e = 1024$ (BF16), total transfer is just $2 \times 64 \times 1024 = \mathbf{128\text{ KiB}}$—barely <strong>$2.6\,\mu\text{s}$</strong> on PCIe Gen5 (~50 GB/s), easily hidden inside preceding layers (reported end-to-end overhead stays <strong>&lt; 3%</strong>).</p>
+
+<p>Two regimes break that clean story right away:</p>
 
 <ul>
-  <li><strong>Decode hides latency well (&lt; 3% overhead)</strong>: At $T_{\text{uniq}} = 64$ and $K_{\text{hash}} d_e = 1024$ (BF16), total transfer is just $128\text{ KiB}$—roughly $2.6\,\mu\text{s}$ on PCIe Gen5 (~50 GB/s), easily hidden behind earlier layers.</li>
-  <li><strong>Large batched Prefill saturates PCIe random reads</strong>: Once deduplicated slots reach $T_{\text{uniq}} \ge 8{,}192$, random host-memory gathers stall the bus.</li>
-  <li><strong>Training still pays full-table AdamW residency</strong>: Even though forward/backward passes touch only $\mathcal{O}(T K_{\text{hash}})$ sparse rows, distributed FP32 master weights and AdamW moments $m, v$ still scale as $\mathcal{O}(M d_e)$ across the full table unless explicitly offloaded.</li>
+  <li><strong>Large batched Prefill saturates random Host DRAM reads</strong>: Once deduplicated slots jump to $T_{\text{uniq}} \ge 8{,}192$, gathering tens or hundreds of megabytes across scattered host pages turns PCIe bandwidth into a real queue.</li>
+  <li><strong>Training still pays full-table AdamW residency</strong>: Even though each forward/backward step only modifies $\mathcal{O}(T K_{\text{hash}})$ sparse rows, standard distributed trainers still keep FP32 master weights and AdamW moments $m, v$ resident across the entire $\mathcal{O}(M d_e)$ table unless offloaded deliberately.</li>
 </ul>
 
 <div class="tb-table-wrap">
@@ -332,11 +345,16 @@ e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
 
 <hr>
 
-<h3 id="en-s3">3. Where Lookup Memory Fits Best</h3>
+<h3 id="en-s3">3. Where It Fits Today, and Two Open Problems</h3>
 
-<p>Empirical evaluations highlight two content boundaries: surface N-gram hashes miss semantic paraphrases (a synonym maps to unrelated hash buckets until attention contextualizes it), and marginal gains taper off once dense backbones grow above 30B–40B parameters (reflecting the U-shaped allocation curve between neural MoE capacity and static memory reported in Engram).</p>
+<p>Right now, external lookup memory pays off clearest in two places: <strong>RAM-tight edge models or small loops paired with PLE</strong> (buying back factual recall from flash or light host RAM), and <strong>inference servers with modest GPU VRAM and generous Host DRAM</strong> running asynchronously prefetched Engram tables. Once dense backbones scale past 30B–40B parameters with plenty of native FFN capacity, marginal lookup gains flatten along the U-shaped MoE-vs-memory curve reported in Engram.</p>
 
-<p>Taken together, static lookup tables make the strongest case in two places: <strong>memory-constrained edge models or small loops paired with PLE</strong>, and <strong>cloud inference nodes with modest GPU VRAM and generous Host DRAM running offloaded Engram tables</strong>.</p>
+<p>Two practical problems remain open if lookup tables are going to scale much further:</p>
+
+<ol>
+  <li><strong>Can static lookup tables handle paraphrases and cross-lingual synonyms without sacrificing millisecond-0 deterministic prefetching?</strong> Swap one word for a synonym and literal N-gram hashing misses completely, dumping disambiguation back onto backbone attention.</li>
+  <li><strong>How do you train massive sparse tables without getting pinned down by full-table $\mathcal{O}(M d_e)$ AdamW states?</strong> Until training-side optimizer residency shrinks alongside inference-side HBM offloading, scaling these tables during pretraining stays awkward.</li>
+</ol>
 
 <hr>
 
@@ -355,7 +373,7 @@ e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
 </main>
 <script>
   (function () {
-    var titles = { zh: '用查表代替 FFN 记忆：PLE 与 Engram 的 N-gram 哈希及 PCIe 预取边界', en: 'Offloading FFN Memorization to Lookup Tables: PLE, Engram, and PCIe Prefetching' };
+    var titles = { zh: '把 FFN 死记的知识搬进哈希查表', en: 'Replacing FFN Memorization with Lookup Tables' };
     var pills = { zh: 'LLM 架构（12）', en: 'LLM Architecture (12)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
@@ -377,11 +395,11 @@ e_{t,n,k} &= E_{n,k}\!\big[h_{n,k}(g_{t,n}) \bmod M_{n,k}\big], \\
         var lang = b.getAttribute('data-lang');
         show(lang);
         if (window.history && typeof window.history.replaceState === 'function') {
-          history.replaceState(null, '', lang === 'en' ? '?lang=en' : location.pathname);
+          history.replaceState(null, '', lang === 'zh' ? '?lang=zh' : location.pathname);
         }
       });
     });
-    if (new URLSearchParams(location.search).get('lang') === 'en') show('en');
+    if (new URLSearchParams(location.search).get('lang') === 'zh') show('zh');
   })();
 
   document.addEventListener("DOMContentLoaded", function () {
