@@ -1229,7 +1229,7 @@
         group: 'Navigate',
         title: 'News',
         hint: '#news',
-        keywords: 'news updates pixelbench cags',
+        keywords: 'news updates llm architecture tpu-rtx pixelbench cags',
         run: function () {
           jumpTo('#news');
         }
@@ -1301,7 +1301,7 @@
       {
         group: 'Writing',
         title: 'Anatomy of a Modern Transformer Layer',
-        hint: 'Nov 2026 · LLM Architecture (1)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture 现代 Transformer 解码层结构拆解',
         run: function () {
           location.href = 'blog/2026/modern-decoder-block/';
@@ -1310,7 +1310,7 @@
       {
         group: 'Writing',
         title: 'Rotary Position Embeddings: Derivation and Long-Context Limits',
-        hint: 'Nov 2026 · LLM Architecture (2)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'rope rotary embedding pi ntk yarn attention sink mla decoupling RoPE 旋转位置编码的推导与长上下文边界',
         run: function () {
           location.href = 'blog/2026/rope-math-and-long-context/';
@@ -1319,7 +1319,7 @@
       {
         group: 'Writing',
         title: 'Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA',
-        hint: 'Nov 2026 · LLM Architecture (3)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'nope conv1d kda deltanet gdn linear attention dplr 512 无显式位置编码的注意力：NoPE、因果短卷积与 KDA',
         run: function () {
           location.href = 'blog/2026/beyond-rope-nope-conv-kda/';
@@ -1328,7 +1328,7 @@
       {
         group: 'Writing',
         title: 'Residual Streams and Circuit Depth in Looped Transformers',
-        hint: 'Nov 2026 · LLM Architecture (4)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'loop residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck 循环 Transformer 的残差流机制与电路深度边界',
         run: function () {
           location.href = 'blog/2026/why-transformers-can-loop/';
@@ -1337,7 +1337,7 @@
       {
         group: 'Writing',
         title: 'Adaptive Halting in Neural Networks: From ACT to PonderNet',
-        hint: 'Nov 2026 · LLM Architecture (5)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'universal transformer act pondernet halting jensen elbo kl 自适应停机机制：从 ACT 梯度缺陷到 PonderNet',
         run: function () {
           location.href = 'blog/2026/adaptive-halting-act-to-pondernet/';
@@ -1346,7 +1346,7 @@
       {
         group: 'Writing',
         title: 'Stabilizing Deep Looped Transformers',
-        hint: 'Nov 2026 · LLM Architecture (6)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 深层循环 Transformer 的训练稳定性',
         run: function () {
           location.href = 'blog/2026/training-stable-loop-models/';
@@ -1355,7 +1355,7 @@
       {
         group: 'Writing',
         title: 'Compute-Matched Evaluation of Looped Transformers',
-        hint: 'Nov 2026 · LLM Architecture (7)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency 等算力与等参数视角下的循环 Transformer 评测',
         run: function () {
           location.href = 'blog/2026/are-loop-models-worth-it/';
@@ -1364,7 +1364,7 @@
       {
         group: 'Writing',
         title: 'LLM Memory Arithmetic and the Looped Decode Bandwidth Bound',
-        hint: 'Nov 2026 · LLM Architecture (8)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'vram si iec tp ep 2t moe kv crossover 300k loop bandwidth 大模型显存算术与循环解码的带宽瓶颈',
         run: function () {
           location.href = 'blog/2026/llm-memory-arithmetic-and-loop-bandwidth/';
@@ -1373,7 +1373,7 @@
       {
         group: 'Writing',
         title: 'Prefill Activation Memory and Chunked Prefill I/O',
-        hint: 'Nov 2026 · LLM Architecture (9)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'prefill swiglu 32k activations flashattention chunked sarathi io 长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价',
         run: function () {
           location.href = 'blog/2026/prefill-activations-and-chunked-io/';
@@ -1382,7 +1382,7 @@
       {
         group: 'Writing',
         title: 'Dynamic Compute Under GPU Roofline Bounds',
-        hint: 'Nov 2026 · LLM Architecture (10)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'roofline b_crit nonzero mod token compaction cdb longcat null experts GPU Roofline 约束下的动态计算调度',
         run: function () {
           location.href = 'blog/2026/dynamic-compute-roofline-scheduling/';
@@ -1391,7 +1391,7 @@
       {
         group: 'Writing',
         title: 'KV Cache Compression for Long-Context and Looped Inference',
-        hint: 'Nov 2026 · LLM Architecture (11)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention 长上下文与循环推理中的 KV Cache 压缩',
         run: function () {
           location.href = 'blog/2026/kv-efficient-architectures-and-loop-cache/';
@@ -1400,7 +1400,7 @@
       {
         group: 'Writing',
         title: 'Offloading Memorization to Static Lookup Tables',
-        hint: 'Nov 2026 · LLM Architecture (12)',
+        hint: 'Nov 2026 · LLM Architecture',
         keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw 将静态记忆卸载至外部查表：PLE、STEM 与 Engram',
         run: function () {
           location.href = 'blog/2026/external-lookup-memory-ple-engram/';

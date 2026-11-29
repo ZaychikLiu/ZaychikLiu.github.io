@@ -21,14 +21,14 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130a">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (7)</a>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
     <h1 id="post-title">Compute-Matched Evaluation of Looped Transformers</h1>
     <p class="post-meta"><time datetime="2026-11-28">28 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
@@ -85,11 +85,11 @@
 <p>尽管 <strong>Huginn</strong>、<strong>Ouro</strong>、<strong>SMELT</strong> 与 <strong>Coconut</strong> 都围绕跨步权重共享展开，但它们沿着“可展开深度 vs. 固定浅循环”与“部分解绑策略”形成了两条分化明确的技术路线：</p>
 
 <ol>
-  <li><strong>深度测试期外推核心（Huginn 路线）与固定中段浅循环（Inkling 2 Mini / SMELT / GLM-5.4 路线）</strong>：前者刻意构建极薄的共享循环核（如 4 个物理层），去掉步数编码，期望在遇到高难度推理样本时动态外推至数十步。后者则放弃无限步数外推，通常采用“非共享前端 + 共享中段 + 非共享末端”（<code>Prelude + Core × r + Coda</code>）的三段拓扑，由首尾不共享层承担词元特征接入与词表映射，同时为中训阶段从常规权重平滑折叠保留接口。例如在 Inkling 2 Mini（<code>6 + 12 + 6 = 24</code> 个物理层将中段 12 层循环两次，得到 48 层等效深度）一类架构中，为了保证首尾接口容量，总体参数压缩率通常被主动限制在约 $2\times$ 左右，且推理时若尝试额外追加一轮循环，计算增量将以整段中核（12 层）为单位跳跃增长，粒度远不如单层微调灵活。</li>
+  <li><strong>深度测试期外推核心（Huginn 路线）与固定中段浅循环（Inkling 2 Mini / SMELT / GLM-5.4 路线）</strong>：前者刻意构建极薄的共享循环核（如 4 个物理层），去掉步数编码，期望在遇到高难度推理样本时动态外推至数十步。后者则放弃无限步数外推，通常采用“非共享前端 + 共享中段 + 非共享末端”（<code>Prelude + Core × r + Coda</code>）的三段拓扑，由首尾不共享层承担词元特征接入与词表映射，同时为中训阶段从常规权重平滑折叠保留接口。例如在 <strong>Inkling 2 Mini</strong>（26.4B 总参数、单步激活 3.4B，将 <code>6 + 12 + 6 = 24</code> 个物理层中的中段 12 层连续执行 <strong>3 轮</strong>（1 次初过 + 2 次重复），得到 $6 + 12\times 3 + 6 = 48$ 层等效深度）一类架构中，为了保证首尾接口容量，总体参数压缩率通常被主动限制在约 $2\times$ 左右，且推理时若尝试额外追加一轮循环，计算增量将以整段中核（12 层）为单位跳跃增长，粒度远不如单层微调灵活。此外，Ouro 团队的受控实验还明确指出了循环带来的本质区分：<strong>权重循环主要增强的是既有知识的“操纵与组合推理（knowledge manipulation）”能力，而非扩增静态“知识存储容量（knowledge capacity）”</strong>——这也解释了为何它需要与<a href="../external-lookup-memory-ple-engram/?lang=zh">将静态记忆卸载至外部查表</a>讨论的条件记忆形成互补。</li>
   <li><strong>极微比例的步间参数解绑（仅增加 $0.0041\%$ 参数）</strong>：在 $K = 2\text{–}4$ 的实用浅循环中，工程实现几乎从不要求各轮计算完全一模一样。主流做法是将占参数主体超过 $99.9\%$ 的注意力投影矩阵和 FFN 矩阵严格跨轮绑定，同时为每一轮保留独立的 RMSNorm 缩放向量 $\gamma^{(t)}$ 与残差缩放门控 $\alpha^{(t)}$。以 $d = 4096$（单层约 200M 参数）的规模估算，为每个子层在单轮增设 $2 \times 4096 = \mathbf{8{,}192}$ 个独立标量参数，总参数增量仅占 <strong>$0.0041\%$</strong>——这是一个几乎不计入显存统计的微小代价，却能为不同循环轮次提供独立的数值分布调制能力，明显加快固定 $K$ 次展开下的预训练收敛。代价在于，一旦模型依赖于第 $t$ 轮专属的归一化缩放参数，推理步数实质上便与训练预设深度 $K_{\text{train}}$ 耦合，难以在不微调的情况下直接外推更多步数。</li>
 </ol>
 
-<p>除了架构分工差异之外，循环结构还面临着一道本质性的潜空间信用分配难题：<strong>中间循环步既没有直接的词表输出目标，也缺乏人工可读的监督信号</strong>。如果仅在最终一轮 $H^{(K)}$ 后接交叉熵损失，优化器只检验终态输出而放任中间轨迹自由演变，网络往往会在早期迭代中学习近似恒等变换，将真正的非平凡表征更新推迟到最后少数几步。若像 <a href="../adaptive-halting-act-to-pondernet/?lang=zh">第 5 篇</a> 分析的 PonderNet 那样对每一步强制接入独立词表损失，又能保证 anytime 可解耦性，却会在高词表尺寸下放大训练期的 <code>lm_head</code> 计算开销。此外，在长程连续潜状态轨迹上直接应用强化学习进行探索也远比离散文本思维链（CoT）困难——缺乏显式采样概率空间使策略梯度难以对隐式中间步分配探索奖赏，这也是 <strong>Coconut（Hao et al., 2024）</strong> 选择先从显式文本推理轨迹起步，再在课程学习过程中逐步将前段词元替换为连续潜向量更新的重要原因。</p>
+<p>除了架构分工差异之外，循环结构还面临着一道本质性的潜空间信用分配难题：<strong>中间循环步既没有直接的词表输出目标，也缺乏人工可读的监督信号</strong>。如果仅在最终一轮 $H^{(K)}$ 后接交叉熵损失，优化器只检验终态输出而放任中间轨迹自由演变，网络往往会在早期迭代中学习近似恒等变换，将真正的非平凡表征更新推迟到最后少数几步。若像<a href="../adaptive-halting-act-to-pondernet/?lang=zh">自适应停机机制：从 ACT 到 PonderNet</a>分析的 PonderNet 那样对每一步强制接入独立词表损失，又能保证 anytime 可解耦性，却会在高词表尺寸下放大训练期的 <code>lm_head</code> 计算开销。此外，在长程连续潜状态轨迹上直接应用强化学习进行探索也远比离散文本思维链（CoT）困难——缺乏显式采样概率空间使策略梯度难以对隐式中间步分配探索奖赏，这也是 <strong>Coconut（Hao et al., 2024）</strong> 选择先从显式文本推理轨迹起步，再在课程学习过程中逐步将前段词元替换为连续潜向量更新的重要原因。</p>
 
 <hr>
 
@@ -110,7 +110,15 @@
   </table>
 </div>
 
-<p>需要特别留意表格第二行中的参数再分配方式：SMELT 并非把通过循环省出来的层直接删减掉去对比一个“更小参数的弱基线”，而是把原本属于被折叠 8 层的权重预算全部折算成<strong>同层内的更多 MoE 路由专家数量</strong>（即用 <code>16 层 × 每层 6 专家</code> 等价对齐 <code>24 层 × 每层 4 专家</code> 的总参数包大小）。在这种 FLOPs、独立参数量、KV Cache 容量三者严格齐平的设计下，SMELT 得出了三项更具说服力的实证结论：</p>
+<p>需要特别留意表格第二行中的参数再分配方式：SMELT 并非把通过循环省出来的层直接删减掉去对比一个“更小参数的弱基线”，而是把原本属于被折叠 8 层的权重预算全部折算成<strong>同层内的更多 MoE 路由专家数量</strong>（即用 <code>16 层 × 每层 6 专家</code> 等价对齐 <code>24 层 × 每层 4 专家</code> 的总参数包大小）：</p>
+
+<pre><code class="language-python"># Verify SMELT 54B triple parity: active depth, total experts, KV layers
+base_L, base_E = 24, 4
+prelude, core, passes, coda, loop_E = 4, 8, 2, 4, 6
+assert prelude + core * passes + coda == base_L       # 24 effective layers &amp; KV
+assert (prelude + core + coda) * loop_E == base_L * base_E  # 96 unique experts</code></pre>
+
+<p>在这种 FLOPs、独立参数量、KV Cache 容量三者严格齐平的设计下，SMELT 得出了三项更具说服力的实证结论：</p>
 
 <ol>
   <li><strong>局部中段循环优于全栈循环</strong>：在同等三重预算下，把循环严格限定在网络中部约 50% 的层区间内（同时保留独立前导层对原始词嵌入做编码解耦、保留独立尾层适应词表映射），其验证损失和下游综合表现显著优于从第 1 层共享到最后一层的全局对称循环设计。</li>
@@ -174,8 +182,8 @@
 
 <ol>
   <li><strong>中训折叠（Mid-Training Folding）常优于从零随机训起</strong>：在现代前沿规模（数十 B 至数百 B 参数）下，从随机初始化直接从头训练深层权重绑定网络，往往在预训练早期面临较慢的损失下降斜率与较高的超参调节难度。更务实的工业路线是先以非共享配置完成大部分基础预训练阶段使表征充分分化，随后在中训（mid-training）阶段按成对折叠方式（例如 <code>aabbcc</code> 拓扑将相邻独立层权重平均或择一绑定后微调适应）转换成共享中段核。例如在 GLM-5.4 相关技术路线的实践中，即通过在 78 个物理层内对中部 28 层执行两次重复展开，以较低转换成本将等效计算深度扩充至 106 层。</li>
-  <li><strong>测试期强行多步展开很难打赢同延迟下的并行采样 <code>maj@n</code></strong>：针对固定步数（$K = 2\text{–}4$）训出来的浅循环模型，若在推理期强行追加循环轮次往往反而引发准确度下降（分布外步数漂移）。即便在 Huginn 等专为测试期外推训练的系统上，在相同墙钟延迟或总计算 FLOPs 约束下，将多余预算分配给多个循环步去做连续潜空间修正，在绝大多数数学与代码竞赛基准上依然难以稳定胜过最基础的并行独立采样加多数投票基线（<strong><code>maj@n</code></strong>）。其中一项关键原因在于，单条确定性潜空间轨迹一旦早期走偏，后续循环往往围绕局部吸引子微调难以自我纠偏，而 <code>maj@n</code> 能够在推理早期就覆盖多条彼此独立的语义采样路径。</li>
-  <li><strong>权重压缩无法自动转化为单请求推理提速</strong>：正如在<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">第 8 篇显存算术</a>将详细核算的那样，权重绑定虽将静态模型体积缩小为 $1/R$，但若共享核仍远大于 GPU 片上 L2 缓存，单请求 Decode 阶段的 HBM 总访存量依然原封不动地等于完整深度模型的读取总量 $M_W$，反而额外承担了多轮核函数启动开销。在主流 GPU 集群架构下，目前最具确定性的云端收益，仍集中在类似 <strong>SMELT</strong> 所验证的“用中段权重绑定节省层数预算、进而塞进更多 MoE 专家”这一固定参数上限下的容量再分配路径上。</li>
+  <li><strong>测试期强行多步展开很难打赢同延迟下的并行采样 <code>maj@n</code></strong>：针对固定步数（$K = 2\text{–}4$）训出来的浅循环模型，若在推理期强行追加循环轮次往往反而引发准确度下降（分布外步数漂移）。即便在 Huginn 等专为测试期外推训练的系统上，在相同墙钟延迟或总计算 FLOPs 约束下，将多余预算分配给多个循环步去做连续潜空间修正，在绝大多数数学与代码竞赛基准上依然难以稳定胜过最基础的并行独立采样加多数投票基线（<strong><code>maj@n</code></strong>）。其中一项关键原因在于，单条确定性潜空间轨迹一旦早期走偏，后续循环往往围绕局部吸引子微调难以自我纠偏，而 <code>maj@n</code> 能够在推理早期就覆盖多条彼此独立的语义采样路径。同时实际部署中的长程推理循环还可能伴随“过度思考（overthinking）”步数膨胀（例如部署中观察到的总生成步数放大效应），即使单步延时略有优势，端到端完成任务的总时间也可能因总步数过多而被拉长。</li>
+  <li><strong>权重压缩无法自动转化为单请求推理提速</strong>：正如在<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">大模型显存算术与循环解码的带宽瓶颈</a>中所核算的那样，权重绑定虽将静态模型体积缩小为 $1/R$，但若共享核仍远大于 GPU 片上 L2 缓存，单请求 Decode 阶段的 HBM 总访存量依然原封不动地等于完整深度模型的读取总量 $M_W$，反而额外承担了多轮核函数启动开销。在主流 GPU 集群架构下，目前最具确定性的云端收益，仍集中在类似 <strong>SMELT</strong> 所验证的“用中段权重绑定节省层数预算、进而塞进更多 MoE 专家”这一固定参数上限下的容量再分配路径上。</li>
 </ol>
 
 <p>回望整个循环大模型分支的现状，在脱离基准微调与局部实验表格之后，以下三个本质问题目前依然处于开放探索状态：</p>
@@ -253,11 +261,11 @@
 <p>Although <strong>Huginn</strong>, <strong>Ouro</strong>, <strong>SMELT</strong>, and <strong>Coconut</strong> all share weights across computation passes, they occupy two diverging design regimes optimized for incompatible inference assumptions:</p>
 
 <ol>
-  <li><strong>Stepless test-time unrolling (Huginn) vs. fixed middle-stack folding (Inkling 2 Mini, SMELT, GLM-5.4)</strong>: The first design builds a thin, stepless recurrent core (such as four physical layers) intended to scale up compute at inference by looping dozens of extra steps on difficult prompts. The second design rarely relies on unbounded extrapolation; instead, it organizes the stack into <code>Prelude + Core × r + Coda</code>, preserving untied outer layers to interface cleanly with token embeddings and output logits while retaining compatibility with mid-training checkpoint folding. In models such as Inkling 2 Mini (<code>6 + 12 + 6 = 24</code> physical layers expanding the middle 12-layer block twice to 48 effective layers), keeping outer layers untied caps total parameter reduction near $2\times$, and increasing pass count adds compute in coarse 12-layer increments.</li>
+  <li><strong>Stepless test-time unrolling (Huginn) vs. fixed middle-stack folding (Inkling 2 Mini, SMELT, GLM-5.4)</strong>: The first design builds a thin, stepless recurrent core (such as four physical layers) intended to scale up compute at inference by looping dozens of extra steps on difficult prompts. The second design rarely relies on unbounded extrapolation; instead, it organizes the stack into <code>Prelude + Core × r + Coda</code>, preserving untied outer layers to interface cleanly with token embeddings and output logits while retaining compatibility with mid-training checkpoint folding. In models such as <strong>Inkling 2 Mini</strong> (26.4B total, 3.4B active per pass, executing its middle 12-layer block across <strong>three passes</strong>—1 initial + 2 repeats—inside <code>6 + 12 + 6 = 24</code> physical layers to reach <code>6 + 12×3 + 6 = 48</code> effective layers), keeping outer layers untied caps parameter compression near $2\times$, and increasing pass count adds compute in coarse 12-layer jumps. Mechanistically, Ouro's controlled experiments also isolate what looping buys: recurrence strengthens <strong>knowledge manipulation</strong> over existing facts rather than expanding static <strong>knowledge storage capacity</strong>—a natural complement to the lookup-table offloading examined in <a href="../external-lookup-memory-ple-engram/">Offloading Memorization to Static Lookup Tables</a>.</li>
   <li><strong>Minimal per-step untying (<code>0.0041%</code> scalar overhead)</strong>: Practical shallow loops ($K = 2\text{–}4$) almost never enforce strict mathematical weight identity across iterations. Instead, systems tie the massive Attention and FFN linear matrices—accounting for over $99.9\%$ of sublayer parameters—while giving each pass $t$ dedicated RMSNorm scaling vectors $\gamma^{(t)}$ and residual gating scalars $\alpha^{(t)}$. At model width $d = 4096$ (~200M parameters per layer), allocating $2 \times 4096 = \mathbf{8{,}192}$ extra scalars per sublayer adds merely <strong>$0.0041\%$</strong> to parameter count. That negligible memory footprint improves fixed-$K$ convergence rate noticeably by letting each pass rescale activation distributions independently, though it implicitly couples the trained weights to the training horizon $K_{\text{train}}$.</li>
 </ol>
 
-<p>Beyond architectural topology, recurrent depth faces an intrinsic credit-assignment bottleneck: intermediate loop passes receive no direct ground-truth supervision at the token level. When cross-entropy loss is evaluated strictly at the final iteration $H^{(K)}$, optimization places minimal pressure on early passes, allowing the network to drift toward near-identity updates early on and defer non-trivial transformation to the final two passes. Enforcing per-step readout losses (as in PonderNet in <a href="../adaptive-halting-act-to-pondernet/">Part 5</a>) solves anytime readability at the expense of repeated vocabulary projection overhead during training. Moreover, continuous latent rollouts resist reinforcement-learning exploration far more stubbornly than discrete Chain-of-Thought: without explicit discrete token choices to sample and reinforce, exploratory credit over latent trajectories stagnates—which is why <strong>Coconut</strong> (Hao et al., 2024) initializes from explicit text reasoning traces and anneals them progressively into continuous latent passes.</p>
+<p>Beyond architectural topology, recurrent depth faces an intrinsic credit-assignment bottleneck: intermediate loop passes receive no direct ground-truth supervision at the token level. When cross-entropy loss is evaluated strictly at the final iteration $H^{(K)}$, optimization places minimal pressure on early passes, allowing the network to drift toward near-identity updates early on and defer non-trivial transformation to the final two passes. Enforcing per-step readout losses (as in PonderNet, discussed in <a href="../adaptive-halting-act-to-pondernet/">Adaptive Halting in Neural Networks</a>) solves anytime readability at the expense of repeated vocabulary projection overhead during training. Moreover, continuous latent rollouts resist reinforcement-learning exploration far more stubbornly than discrete Chain-of-Thought: without explicit discrete token choices to sample and reinforce, exploratory credit over latent trajectories stagnates—which is why <strong>Coconut</strong> (Hao et al., 2024) initializes from explicit text reasoning traces and anneals them progressively into continuous latent passes.</p>
 
 <hr>
 
@@ -278,7 +286,15 @@
   </table>
 </div>
 
-<p>Row 2 marks the central architectural insight of SMELT: instead of discarding the parameters saved by tying the 8-layer core, the authors reinvested every saved parameter directly into <strong>expanding the number of routed MoE experts per physical layer</strong> (<code>16L × 6</code> matching <code>24L × 4</code> in total non-embedding weights). With per-token FLOPs, unique parameter capacity, and KV Cache held strictly equal, three systematic results emerged:</p>
+<p>Row 2 marks the central architectural insight of SMELT: instead of discarding the parameters saved by tying the 8-layer core, the authors reinvested every saved parameter directly into <strong>expanding the number of routed MoE experts per physical layer</strong> (<code>16L × 6</code> matching <code>24L × 4</code> in total non-embedding weights):</p>
+
+<pre><code class="language-python"># Verify SMELT 54B triple parity: active depth, unique experts, KV
+base_L, base_E = 24, 4
+prelude, core, passes, coda, loop_E = 4, 8, 2, 4, 6
+assert prelude + core * passes + coda == base_L       # 24 effective layers &amp; KV
+assert (prelude + core + coda) * loop_E == base_L * base_E  # 96 unique experts</code></pre>
+
+<p>With per-token FLOPs, unique parameter capacity, and KV Cache held strictly equal, three systematic results emerged:</p>
 
 <ol>
   <li><strong>Middle-stack tying outperforms whole-stack tying</strong>: Restricting weight sharing to roughly the middle 50% of the network consistently beats tying from layer 1 to the output layer under fixed resource caps. Untied prelude and coda layers appear important for stabilizing token embedding alignment and output distribution calibration.</li>
@@ -342,8 +358,8 @@
 
 <ol>
   <li><strong>Mid-training checkpoint folding frequently outperforms training from scratch</strong>: At frontier parameter scales, training a deep weight-tied stack directly from random initialization exhibits slower early loss convergence and narrower hyperparameter margins. In practice, pretraining a standard untied model first and folding adjacent middle layers during mid-training—for instance in an <strong><code>aabbcc</code></strong> pattern followed by continuous adaptation—offers a far smoother path. Models such as GLM-5.4 follow this recipe by repeating 28 middle layers twice inside a 78-layer physical model to reach 106 effective layers without paying full scratch-loop optimization penalties.</li>
-  <li><strong>Test-time unrolling rarely surpasses iso-latency <code>maj@n</code></strong>: Fixed shallow loops trained with $K = 2\text{–}4$ frequently degrade when forced to execute extra passes out-of-distribution at inference. Even for architectures designed specifically for test-time depth scaling such as Huginn, allocating extra latency or FLOP budget to additional deterministic latent passes usually trails straightforward parallel sampling with majority voting (<strong><code>maj@n</code></strong>) across reasoning benchmarks. Because a single continuous latent rollout locks onto one trajectory early, it lacks the global search diversity that independent text samples explore concurrently.</li>
-  <li><strong>Parameter tying leaves single-request Decode bandwidth unchanged</strong>: As derived in <a href="../llm-memory-arithmetic-and-loop-bandwidth/">Part 8</a>, compressing model weights $R\times$ by looping does not reduce single-request HBM read traffic whenever the shared core exceeds GPU L2 cache size; instead, each pass reloads the core from HBM and incurs extra kernel launch latency. Today's clearest cloud deployment win for weight tying remains SMELT's capacity-reallocation pattern—packing richer MoE routing width under a fixed GPU memory cap rather than accelerating sequential generation via weight compression alone.</li>
+  <li><strong>Test-time unrolling rarely surpasses iso-latency <code>maj@n</code></strong>: Fixed shallow loops trained with $K = 2\text{–}4$ frequently degrade when forced to execute extra passes out-of-distribution at inference. Even for architectures designed specifically for test-time depth scaling such as Huginn, allocating extra latency or FLOP budget to additional deterministic latent passes usually trails straightforward parallel sampling with majority voting (<strong><code>maj@n</code></strong>) across reasoning benchmarks. Because a single continuous latent rollout locks onto one trajectory early, it lacks the global search diversity that independent text samples explore concurrently; in deployed reasoning systems, extended latent iteration can also trigger multi-step overthinking that inflates total task completion time even when per-step latency stays competitive.</li>
+  <li><strong>Parameter tying leaves single-request Decode bandwidth unchanged</strong>: As derived in <a href="../llm-memory-arithmetic-and-loop-bandwidth/">LLM Memory Arithmetic and the Looped Decode Bandwidth Bound</a>, compressing model weights $R\times$ by looping does not reduce single-request HBM read traffic whenever the shared core exceeds GPU L2 cache size; instead, each pass reloads the core from HBM and incurs extra kernel launch latency. Today's clearest cloud deployment win for weight tying remains SMELT's capacity-reallocation pattern—packing richer MoE routing width under a fixed GPU memory cap rather than accelerating sequential generation via weight compression alone.</li>
 </ol>
 
 <p>Stepping past specific benchmark tables, three foundational questions remain unresolved across the literature:</p>
@@ -416,7 +432,7 @@
 <script>
   (function () {
     var titles = { zh: '等算力与等参数视角下的循环 Transformer 评测', en: 'Compute-Matched Evaluation of Looped Transformers' };
-    var pills = { zh: 'LLM 架构（7）', en: 'LLM Architecture (7)' };
+    var pills = { zh: 'LLM 架构', en: 'LLM Architecture' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

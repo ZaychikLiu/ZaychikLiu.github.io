@@ -21,14 +21,14 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130a">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (10)</a>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
     <h1 id="post-title">Dynamic Compute Under GPU Roofline Bounds</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
@@ -90,6 +90,11 @@
 
 <p>值得注意的是，即便切换到 <strong>FP8 推理</strong>，由于 H100 的 FP8 Tensor Core 峰值（$\sim 1979\text{ TFLOP/s}$）与权重量化后字节减半（$b_w = 1$）恰好同时发生同倍变化，$B_{\text{crit}} = \frac{1979}{3.35} \cdot \frac{1}{2} \approx 295$ 依然落在同一位置；若激活或权重开启 INT4 且缺乏配套极速反量化融合，实际算力阈值同样维持在高位。</p>
 
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">数值验证</span>
+  <p><strong>算子级手算验证（70B FFN 单层投影，$d_{\text{in}}=8192,\; d_{\text{out}}=28672$，BF16）</strong>：单个矩阵权重体积固定为 $8192 \times 28672 \times 2\text{ B} \approx \mathbf{469.8\text{ MB}}$，在 H100（$3.35\text{ TB/s}$）仅读取权重就固定耗时 $\approx \mathbf{140.2\,\mu\text{s}}$；而计算耗时在 $B = 32$ 时仅为 $2 \times 32 \times 8192 \times 28672 / 989\text{ TFLOP/s} \approx \mathbf{15.2\,\mu\text{s}}$，砍到 $B = 8$ 更只有 <strong>$3.8\,\mu\text{s}$</strong>，完全被 $140\,\mu\text{s}$ 的 HBM 权重搬运遮盖。</p>
+</div>
+
 <p>这一拐点直接解释了刚才 <strong>$B = 32 \to 8$ 为什么毫无提速效果</strong>：只要当前活跃词元数远小于 $295$，Tensor Core 在完整算子耗时中绝大多数周期都在空等 HBM 搬运权重数据。任何在低批大小下试图“少算几个词”的代码写法都会触碰硬件边界：</p>
 
 <ul>
@@ -97,9 +102,9 @@
   <li><strong>动态重排压缩（Token Compaction）</strong>：</li>
 </ul>
 
-<pre><code class="language-python">active_idx = torch.nonzero(~halted).squeeze(-1)  # 1. 动态输出长度触发 GPU -&gt; CPU 阻塞同步并破坏 CUDA Graph
-H_small = H[active_idx]                          # 2. Gather 重排活跃 token 占用额外带宽
-H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0，仍须从 HBM 流式读入 100% 核心权重</code></pre>
+<pre><code class="language-python">active_idx = torch.nonzero(~halted).squeeze(-1)  # GPU-&gt;CPU sync; breaks CUDA Graph
+H_small = H[active_idx]                          # extra HBM Gather/Scatter traffic
+H[active_idx] = shared_block(H_small)            # any active &gt; 0 loads 100% weights</code></pre>
 
 <p>观察这三行代码暴露出的双重瓶颈：首先，<code>torch.nonzero</code> 返回的 <code>active_idx</code> 形状在每步动态变化，一方面迫使 CUDA 流等待 GPU 向主机回传长度数值触发 <code>StreamSynchronize</code> 阻塞，另一方面会彻底破坏基于静态显存地址的 <strong>CUDA Graph</strong> 捕获执行（改由 CPU 逐算子重新下发发射开销，延迟反而大幅恶化）；其次，即便忍受动态开销，<strong>只要批里还剩下至少 1 个活跃词元（$1 \le \alpha B &lt; B_{\text{crit}}$），这层共享核心的全套权重仍必须从 HBM 完整读取 100%</strong>。减少掉的只是原本富余、被访存完全掩盖掉的计算周期，实际凭空增加了 <code>Gather</code> 与 <code>Scatter</code> 造成的 $4\alpha B d b_w$ 字节读写流转以及主机同步延时。</p>
 
@@ -132,10 +137,18 @@ H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0，仍须
       <rect class="tz-outer" x="12" y="12" width="776" height="256" rx="16"/>
       <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">NVIDIA H100 SXM5 BF16 双对数 Roofline（拐点 B_crit = 295 tokens，989 TFLOP/s ÷ 3.35 TB/s）</text>
 
+      <text class="tz-warn-text" x="260" y="64" text-anchor="middle" font-size="9.5">HBM 带宽受限区</text>
+      <text class="tz-op-text" x="638" y="64" text-anchor="middle" font-size="9.5">Tensor Core 算力受限区</text>
+
       <line x1="90" y1="212" x2="742" y2="212" stroke="var(--tz-edge-muted)" stroke-width="1.4"/>
       <line x1="90" y1="54" x2="90" y2="212" stroke="var(--tz-edge-muted)" stroke-width="1.4"/>
       <text class="tz-sub" x="416" y="252" text-anchor="middle" font-size="10">有效活跃词元 B（对数刻度，AI ≈ B）</text>
-      <text class="tz-sub" x="46" y="132" text-anchor="middle" font-size="9.5" transform="rotate(-90 46 132)">算力吞吐 (TFLOP/s)</text>
+      <text class="tz-sub" x="42" y="132" text-anchor="middle" font-size="9.5" transform="rotate(-90 42 132)">算力吞吐 (TFLOP/s)</text>
+
+      <text class="tz-mono" x="82" y="213.0" text-anchor="end" font-size="8">3.35</text>
+      <text class="tz-mono" x="82" y="188.1" text-anchor="end" font-size="8">10</text>
+      <text class="tz-mono" x="82" y="135.6" text-anchor="end" font-size="8">100</text>
+      <text class="tz-mono" x="82" y="83.3" text-anchor="end" font-size="8">989</text>
 
       <text class="tz-mono" x="90.0" y="227" text-anchor="middle" font-size="8.5">1</text>
       <text class="tz-mono" x="250.0" y="227" text-anchor="middle" font-size="8.5">10</text>
@@ -147,23 +160,26 @@ H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0，仍须
       <path class="tz-edge-op" stroke-width="3" d="M 90.0 210.0 L 485.2 80.3 L 730.0 80.3"/>
       <line x1="485.2" y1="80.3" x2="485.2" y2="212" stroke="var(--crimson)" stroke-width="1.4" stroke-dasharray="4 3"/>
       <circle cx="485.2" cy="80.3" r="5" fill="var(--crimson)"/>
-      <text x="485.2" y="66" text-anchor="middle" font-size="10" font-weight="600" fill="var(--crimson)">拐点 B=295, 989 TF/s</text>
+      <text x="485.2" y="64" text-anchor="middle" font-size="10" font-weight="600" fill="var(--crimson)">拐点 B=295</text>
 
-      <text class="tz-op-text" x="280" y="106" text-anchor="middle" font-size="9.5">带宽受限斜坡 3.35·B TFLOP/s</text>
-      <text class="tz-op-text" x="638" y="66" text-anchor="middle" font-size="9.5">算力封顶 989 TFLOP/s</text>
+      <text class="tz-op-text" x="356" y="102" text-anchor="middle" font-size="9">带宽斜坡 3.35·B</text>
+      <text class="tz-op-text" x="638" y="96" text-anchor="middle" font-size="9">算力封顶 989 TF/s</text>
 
       <circle cx="90.0" cy="210.0" r="4.5" fill="var(--tz-warn-stroke)"/>
-      <text class="tz-warn-text" x="104.0" y="200.0" font-size="8.8">B=1 (3.35)</text>
+      <line x1="95.0" y1="208.0" x2="128" y2="200" stroke="var(--tz-warn-stroke)" stroke-width="1.1"/>
+      <text class="tz-warn-text" x="132" y="203" text-anchor="start" font-size="8.5">B=1 (3.35 TF/s)</text>
 
-      <circle cx="234.5" cy="162.6" r="5" fill="var(--tz-warn-stroke)"/>
-      <line x1="234.5" y1="162.6" x2="276.5" y2="186.6" stroke="var(--tz-warn-stroke)" stroke-width="1.2"/>
-      <rect class="tz-warn" x="276" y="170" width="184" height="30" rx="6"/>
-      <text class="tz-warn-text" x="368" y="189" text-anchor="middle" font-size="9">早停后 αB=8 (26.8)</text>
+      <circle cx="330.8" cy="131.0" r="4.5" fill="var(--tz-warn-stroke)"/>
+      <circle cx="234.5" cy="162.6" r="4.5" fill="var(--tz-warn-stroke)"/>
+      <line x1="330.8" y1="135.0" x2="238.5" y2="158.6" stroke="var(--crimson)" stroke-width="1.4" stroke-dasharray="3 2"/>
+      <line x1="246.5" y1="174.6" x2="290" y2="178" stroke="var(--tz-warn-stroke)" stroke-width="1.1"/>
+      <rect class="tz-warn" x="242" y="178" width="232" height="28" rx="6"/>
+      <text class="tz-warn-text" x="358" y="196" text-anchor="middle" font-size="8.6">B=32 → 8：降 75% FLOPs 提速 ~0%</text>
 
       <circle cx="619.8" cy="80.3" r="5" fill="var(--tz-op-stroke)"/>
-      <line x1="619.8" y1="80.3" x2="619.8" y2="114" stroke="var(--tz-edge)" stroke-width="1.2"/>
-      <rect class="tz-node" x="520" y="114" width="212" height="30" rx="6"/>
-      <text class="tz-label" x="626" y="133" text-anchor="middle" font-size="9" font-weight="600">Prefill/CDB B=2048 (989)</text>
+      <line x1="619.8" y1="80.3" x2="619.8" y2="122" stroke="var(--tz-edge)" stroke-width="1.2"/>
+      <rect class="tz-node" x="520" y="122" width="212" height="30" rx="6"/>
+      <text class="tz-label" x="626" y="141" text-anchor="middle" font-size="9" font-weight="600">Prefill/CDB B=2048 (989)</text>
     </svg>
   </div>
   <figcaption>图 1：NVIDIA H100 SXM5 BF16 精确双对数 Roofline 曲线与 B_crit = 295 拐点标定。</figcaption>
@@ -177,13 +193,13 @@ H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0，仍须
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>调度方案</th><th>如何维持静态形状或算术密度</th><th>核心工程瓶颈与适用边界</th></tr></thead>
+    <thead><tr><th>调度方案</th><th>静态形状与算术密度维持机制</th><th>核心瓶颈与适用边界</th></tr></thead>
     <tbody>
-      <tr><td><strong>1. 序列级固定步数 / 请求分桶</strong></td><td>取消词内差异，同批请求统一走固定 $K \in \{2,3,4\}$ 步，或按任务难度分队列调度</td><td><strong>零动态同步</strong>、100% 兼容 CUDA Graph 且不缺 KV；代价是无法对同一句内高频简单词元跳过步数</td></tr>
-      <tr><td><strong>2. MoD（Mixture-of-Depths）</strong></td><td>预设静态容量上限 $C = \lfloor c S \rfloor$，路由选取固定 Top-$C$ 词元进入子层</td><td>静态形状编译友好；但自回归 Decode 单步仅 1 词无法横向排序，且跳过 Attention 会导致<strong>历史 KV 出现空洞</strong></td></tr>
-      <tr><td><strong>3. Token Compaction 动态重排</strong></td><td>通过 <code>Gather</code> 抽出活跃词构成 $\alpha B$ 紧密矩阵计算后再 <code>Scatter</code> 写回</td><td>仅在 $\alpha B \gg B_{\text{crit}}$（超大并发 Prefill 或极高吞吐）时划算；低批下呈负收益，且同样缺跳过层 KV</td></tr>
-      <tr><td><strong>4. Continuous Depth Batching（CDB）</strong></td><td>某请求提前停机时，空出槽位立刻补入另一条新请求的第 1 轮循环，维持高活跃密度</td><td>同一物理批中混合不同步数轮次，须改造 PagedAttention 页表为二维 <code>(req_id, loop_step)</code> 索引，调度与捕图极其复杂</td></tr>
-      <tr><td><strong>5. 仅 FFN 引入空专家（LongCat-Flash 等）</strong></td><td>在 MoE 路由池内混入零计算空专家（Zero-Compute），但<strong>严格保留所有层的完整 Attention 与 KV</strong></td><td><strong>完全规避 KV 空洞并保持自回归兼容</strong>，算力按词自适应浮动；工程难点转为路由器 Z-Loss/MuP 稳态及 EP 跨卡负载均衡</td></tr>
+      <tr><td><strong>1. 序列定步长 / 请求分桶</strong></td><td>取消词内差异，同批统一走 $K \in \{2,3,4\}$ 步或分桶调度</td><td><strong>零同步</strong>、兼容 CUDA Graph 且不缺 KV；无法按词提前早退</td></tr>
+      <tr><td><strong>2. MoD (Mixture-of-Depths)</strong></td><td>预设静态容量 $C = \lfloor c S \rfloor$，路由选取 Top-$C$ 词元</td><td>编译友好；但自回归 Decode 仅 1 词难排序且<strong>留 KV 空洞</strong></td></tr>
+      <tr><td><strong>3. Token Compaction 重排</strong></td><td><code>Gather</code> 出 $\alpha B$ 活跃词密算后再 <code>Scatter</code> 写回</td><td>仅 $\alpha B \gg B_{\text{crit}}$ 时划算；低批呈负收益且缺跳过层 KV</td></tr>
+      <tr><td><strong>4. CDB 连续深度批</strong></td><td>空槽位即时补入新请求的第 1 轮循环维持高密度</td><td>混合不同轮次，须改二维页表 <code>(req_id, loop_step)</code> 且捕图复杂</td></tr>
+      <tr><td><strong>5. 仅 FFN 空专家 (LongCat)</strong></td><td>MoE 池内混入零计算空专家，<strong>保留全层完整 Attention</strong></td><td><strong>无 KV 空洞且兼容自回归</strong>；难点转为 Z-Loss/MuP 与 EP 均衡</td></tr>
     </tbody>
   </table>
 </div>
@@ -267,6 +283,11 @@ H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0，仍须
 
 <p>Even switching weights and GEMMs to <strong>FP8</strong> keeps this ridge virtually identical: FP8 doubles Tensor Core peak (~$1979\text{ TFLOP/s}$) while halving $b_w$ from $2$ to $1$, yielding $B_{\text{crit}} = \frac{1979}{3.35} \cdot \frac{1}{2} \approx 295$.</p>
 
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">Calculation</span>
+  <p><strong>Worked Verification (70B FFN Projection, $[B, 8192]\times[8192, 28672]$ in BF16)</strong>: One projection matrix weights $8192 \times 28672 \times 2\text{ B} \approx \mathbf{469.8\text{ MB}}$, taking ~$\mathbf{140.2\,\mu\text{s}}$ purely to stream from H100 HBM ($3.35\text{ TB/s}$). Corresponding Tensor Core compute takes $2\cdot 32\cdot 8192\cdot 28672 / 989\text{ TFLOP/s} \approx \mathbf{15.2\,\mu\text{s}}$ at $B = 32$ and shrinks to <strong>$\mathbf{3.8\,\mu\text{s}}$</strong> at $B = 8$—entirely buried inside the $140\,\mu\text{s}$ HBM weight fetch.</p>
+</div>
+
 <p>That single threshold explains why shrinking $B = 32$ down to $8$ saves essentially zero wall-clock time: everywhere below $295$ active tokens, Tensor Cores sit mostly idle waiting for weights to stream over HBM. Both straightforward implementations of token-level skipping run directly into this physical wall:</p>
 
 <ul>
@@ -274,9 +295,9 @@ H[active_idx] = shared_block(H_small)            # 3. 只要 αB &gt; 0，仍须
   <li><strong>Dynamic token compaction</strong>:</li>
 </ul>
 
-<pre><code class="language-python">active_idx = torch.nonzero(~halted).squeeze(-1)  # 1. Dynamic output length triggers GPU -&gt; CPU sync &amp; breaks CUDA Graph
-H_small = H[active_idx]                          # 2. Extra HBM bandwidth for Gather compaction
-H[active_idx] = shared_block(H_small)            # 3. Any αB &gt; 0 still streams 100% of layer weights from HBM</code></pre>
+<pre><code class="language-python">active_idx = torch.nonzero(~halted).squeeze(-1)  # GPU-&gt;CPU sync; breaks CUDA Graph
+H_small = H[active_idx]                          # extra HBM Gather/Scatter traffic
+H[active_idx] = shared_block(H_small)            # any active &gt; 0 loads 100% weights</code></pre>
 
 <p>Compaction creates two immediate penalties. First, <code>torch.nonzero</code> returns a runtime-variable tensor shape, forcing a blocking GPU-to-CPU synchronization to read the active count and breaking <strong>CUDA Graph</strong> static capture—replacing ultra-low-overhead graph replay with per-kernel CPU launch latency. Second, <strong>as long as even one token in the batch remains active ($1 \le \alpha B &lt; B_{\text{crit}}$), 100% of the layer's weight bytes still have to stream from HBM</strong>. Every skipped FLOP comes out of idle headroom already masked by memory latency, while <code>Gather</code>/<code>Scatter</code> compaction adds $4\alpha B d b_w$ bytes of memory traffic plus synchronization delay.</p>
 
@@ -309,10 +330,18 @@ H[active_idx] = shared_block(H_small)            # 3. Any αB &gt; 0 still strea
       <rect class="tz-outer" x="12" y="12" width="776" height="256" rx="16"/>
       <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">NVIDIA H100 SXM5 BF16 Log-Log Roofline (Ridge B_crit = 295, 989 TFLOP/s)</text>
 
+      <text class="tz-warn-text" x="260" y="64" text-anchor="middle" font-size="9.5">HBM Bandwidth-Bound</text>
+      <text class="tz-op-text" x="638" y="64" text-anchor="middle" font-size="9.5">Compute-Bound</text>
+
       <line x1="90" y1="212" x2="742" y2="212" stroke="var(--tz-edge-muted)" stroke-width="1.4"/>
       <line x1="90" y1="54" x2="90" y2="212" stroke="var(--tz-edge-muted)" stroke-width="1.4"/>
       <text class="tz-sub" x="416" y="252" text-anchor="middle" font-size="10">Active Batch B (Log Scale, AI ≈ B)</text>
-      <text class="tz-sub" x="46" y="132" text-anchor="middle" font-size="9.5" transform="rotate(-90 46 132)">Throughput (TFLOP/s)</text>
+      <text class="tz-sub" x="42" y="132" text-anchor="middle" font-size="9.5" transform="rotate(-90 42 132)">Throughput (TFLOP/s)</text>
+
+      <text class="tz-mono" x="82" y="213.0" text-anchor="end" font-size="8">3.35</text>
+      <text class="tz-mono" x="82" y="188.1" text-anchor="end" font-size="8">10</text>
+      <text class="tz-mono" x="82" y="135.6" text-anchor="end" font-size="8">100</text>
+      <text class="tz-mono" x="82" y="83.3" text-anchor="end" font-size="8">989</text>
 
       <text class="tz-mono" x="90.0" y="227" text-anchor="middle" font-size="8.5">1</text>
       <text class="tz-mono" x="250.0" y="227" text-anchor="middle" font-size="8.5">10</text>
@@ -324,23 +353,26 @@ H[active_idx] = shared_block(H_small)            # 3. Any αB &gt; 0 still strea
       <path class="tz-edge-op" stroke-width="3" d="M 90.0 210.0 L 485.2 80.3 L 730.0 80.3"/>
       <line x1="485.2" y1="80.3" x2="485.2" y2="212" stroke="var(--crimson)" stroke-width="1.4" stroke-dasharray="4 3"/>
       <circle cx="485.2" cy="80.3" r="5" fill="var(--crimson)"/>
-      <text x="485.2" y="66" text-anchor="middle" font-size="10" font-weight="600" fill="var(--crimson)">Ridge B=295, 989 TF/s</text>
+      <text x="485.2" y="64" text-anchor="middle" font-size="10" font-weight="600" fill="var(--crimson)">Ridge B=295</text>
 
-      <text class="tz-op-text" x="280" y="106" text-anchor="middle" font-size="9.5">BW slope: 3.35·B TFLOP/s</text>
-      <text class="tz-op-text" x="638" y="66" text-anchor="middle" font-size="9.5">Compute ceiling: 989 TFLOP/s</text>
+      <text class="tz-op-text" x="356" y="102" text-anchor="middle" font-size="9">BW slope 3.35·B</text>
+      <text class="tz-op-text" x="638" y="96" text-anchor="middle" font-size="9">Compute ceil 989 TF/s</text>
 
       <circle cx="90.0" cy="210.0" r="4.5" fill="var(--tz-warn-stroke)"/>
-      <text class="tz-warn-text" x="104.0" y="200.0" font-size="8.8">B=1 (3.35)</text>
+      <line x1="95.0" y1="208.0" x2="128" y2="200" stroke="var(--tz-warn-stroke)" stroke-width="1.1"/>
+      <text class="tz-warn-text" x="132" y="203" text-anchor="start" font-size="8.5">B=1 (3.35 TF/s)</text>
 
-      <circle cx="234.5" cy="162.6" r="5" fill="var(--tz-warn-stroke)"/>
-      <line x1="234.5" y1="162.6" x2="276.5" y2="186.6" stroke="var(--tz-warn-stroke)" stroke-width="1.2"/>
-      <rect class="tz-warn" x="276" y="170" width="184" height="30" rx="6"/>
-      <text class="tz-warn-text" x="368" y="189" text-anchor="middle" font-size="9">Early-exit αB=8 (26.8)</text>
+      <circle cx="330.8" cy="131.0" r="4.5" fill="var(--tz-warn-stroke)"/>
+      <circle cx="234.5" cy="162.6" r="4.5" fill="var(--tz-warn-stroke)"/>
+      <line x1="330.8" y1="135.0" x2="238.5" y2="158.6" stroke="var(--crimson)" stroke-width="1.4" stroke-dasharray="3 2"/>
+      <line x1="246.5" y1="174.6" x2="290" y2="178" stroke="var(--tz-warn-stroke)" stroke-width="1.1"/>
+      <rect class="tz-warn" x="242" y="178" width="232" height="28" rx="6"/>
+      <text class="tz-warn-text" x="358" y="196" text-anchor="middle" font-size="8.6">B=32 → 8: 75% less FLOPs, ~0% faster</text>
 
       <circle cx="619.8" cy="80.3" r="5" fill="var(--tz-op-stroke)"/>
-      <line x1="619.8" y1="80.3" x2="619.8" y2="114" stroke="var(--tz-edge)" stroke-width="1.2"/>
-      <rect class="tz-node" x="520" y="114" width="212" height="30" rx="6"/>
-      <text class="tz-label" x="626" y="133" text-anchor="middle" font-size="9" font-weight="600">Prefill/CDB B=2048 (989)</text>
+      <line x1="619.8" y1="80.3" x2="619.8" y2="122" stroke="var(--tz-edge)" stroke-width="1.2"/>
+      <rect class="tz-node" x="520" y="122" width="212" height="30" rx="6"/>
+      <text class="tz-label" x="626" y="141" text-anchor="middle" font-size="9" font-weight="600">Prefill/CDB B=2048 (989)</text>
     </svg>
   </div>
   <figcaption>Figure 1: Exact log-log NVIDIA H100 SXM5 BF16 Roofline marking B=1, B=8, and ridge B_crit=295.</figcaption>
@@ -354,13 +386,13 @@ H[active_idx] = shared_block(H_small)            # 3. Any αB &gt; 0 still strea
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Scheduling Design</th><th>How Tensor Density or Shape Is Preserved</th><th>Primary Engineering Constraint</th></tr></thead>
+    <thead><tr><th>Scheduling Design</th><th>Shape &amp; Density Mechanism</th><th>Primary Constraint</th></tr></thead>
     <tbody>
-      <tr><td><strong>1. Sequence-Level Fixed Steps / Bucketing</strong></td><td>Removes per-token variance; runs every batch at fixed $K \in \{2,3,4\}$ or splits requests across depth queues</td><td><strong>Zero dynamic sync</strong>; 100% CUDA Graph compatible with full KV; cannot skip easy tokens within a sequence</td></tr>
-      <tr><td><strong>2. Mixture-of-Depths (MoD)</strong></td><td>Enforces static router capacity $C = \lfloor c S \rfloor$ via Top-$C$ token selection per layer</td><td>Compile-time static GEMM shapes; incompatible with causal 1-token Decode ranking and leaves <strong>KV Cache holes</strong></td></tr>
-      <tr><td><strong>3. Token Compaction</strong></td><td>Gathers active tokens into dense $\alpha B$ matrices, computes, and scatters back</td><td>Net speedup only when $\alpha B \gg B_{\text{crit}}$; loses at low batch and shares skipped-KV gaps</td></tr>
-      <tr><td><strong>4. Continuous Depth Batching (CDB)</strong></td><td>Slots new requests' pass 1 directly into slots vacated by early-halted requests</td><td>Mixes different loop steps in one GEMM; requires 2D <code>(req_id, loop_step)</code> PagedAttention tables and graph rewrites</td></tr>
-      <tr><td><strong>5. FFN Null Experts (LongCat-Flash)</strong></td><td>Mixes zero-compute null experts into MoE FFN routing while <strong>preserving 100% of Attention &amp; KV</strong></td><td>Maintains causal AR integrity and continuous KV; shifts engineering focus to Z-Loss/MuP stability &amp; EP balance</td></tr>
+      <tr><td><strong>1. Fixed Steps / Bucketing</strong></td><td>Removes per-token variance; fixed $K \in \{2,3,4\}$ or request queues</td><td><strong>Zero dynamic sync</strong>; 100% CUDA Graph &amp; full KV; no intra-seq skip</td></tr>
+      <tr><td><strong>2. MoD (Mixture-of-Depths)</strong></td><td>Enforces static router cap $C = \lfloor c S \rfloor$ via Top-$C$</td><td>Compile-time static GEMMs; causal Decode mismatch &amp; <strong>KV holes</strong></td></tr>
+      <tr><td><strong>3. Token Compaction</strong></td><td>Gathers $\alpha B$ active tokens, computes, and scatters back</td><td>Net gain only if $\alpha B \gg B_{\text{crit}}$; loses at low batch + KV holes</td></tr>
+      <tr><td><strong>4. Continuous Depth Batching</strong></td><td>Fills freed halted slots immediately with new pass-1 requests</td><td>Mixes loop indices; needs 2D <code>(req_id, loop_step)</code> page tables</td></tr>
+      <tr><td><strong>5. FFN Null Experts (LongCat)</strong></td><td>Zero-compute MoE experts; <strong>preserves 100% Attention &amp; KV</strong></td><td>Intact causal KV &amp; AR flow; hinges on Z-Loss/MuP &amp; EP load balance</td></tr>
     </tbody>
   </table>
 </div>
@@ -430,7 +462,7 @@ H[active_idx] = shared_block(H_small)            # 3. Any αB &gt; 0 still strea
 <script>
   (function () {
     var titles = { zh: 'GPU Roofline 约束下的动态计算调度', en: 'Dynamic Compute Under GPU Roofline Bounds' };
-    var pills = { zh: 'LLM 架构（10）', en: 'LLM Architecture (10)' };
+    var pills = { zh: 'LLM 架构', en: 'LLM Architecture' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

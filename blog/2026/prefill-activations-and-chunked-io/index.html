@@ -21,14 +21,14 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130a">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (9)</a>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
     <h1 id="post-title">Prefill Activation Memory and Chunked Prefill I/O</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
@@ -86,13 +86,13 @@
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>算子阶段（第 $\ell$ 层，$N=32{,}768$，BF16）</th><th>张量形状（全局聚合）</th><th>生命周期属性</th><th>聚合显存体积 / 单卡分片比例</th></tr></thead>
+    <thead><tr><th>算子阶段（$\ell$ 层，$N=32{,}768$，BF16）</th><th>张量形状</th><th>生命周期</th><th>聚合显存 / 单卡分片</th></tr></thead>
     <tbody>
-      <tr><td><strong>输入残差 $X$ 与 $Q$ 投影输出</strong></td><td>$[N, 8192]$</td><td>瞬时激活（层算完即释放）</td><td>各 $512\text{ MiB}$（$Q$ 按 $1/T_p$ 分片）</td></tr>
-      <tr><td><strong>KV 投影写入 Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>持久驻留至会话结束</strong></td><td>$128\text{ MiB/层}$（80 层共 <strong>$10\text{ GiB}$</strong>；单卡 $10/T_p\text{ GiB}$）</td></tr>
-      <tr><td><strong>FlashAttention 分块计算</strong></td><td>SRAM 块 $[B_r, B_c]$</td><td>规避 $[64, N, N]$ 分数阵落地</td><td>写回输出 $512\text{ MiB}$，规避了 <strong>$128\text{ GiB}$</strong> 全局分数表</td></tr>
-      <tr><td><strong>SwiGLU Gate + Up 升维</strong></td><td>$2\times [N, 28672]$</td><td><strong>全层瞬时激活峰值所在</strong></td><td>Gate $1.75\text{ GiB}$ + Up $1.75\text{ GiB}$；叠残差与未融合乘积缓冲约 <strong>$4.5\text{–}5.25\text{ GiB}$</strong>（$\div T_p$）</td></tr>
-      <tr><td><strong>LM Head 末位词元切片</strong></td><td>$[1, 8192]\times V_{128\text{K}}$</td><td>Prefill 仅需末尾位置 logits</td><td>仅 <strong>$256\text{ KiB}$</strong>（若未切片全算，logits 另占 $8\text{ GiB}$ / FP32 $16\text{ GiB}$）</td></tr>
+      <tr><td><strong>输入 $X$ 与 $Q$ 投影</strong></td><td>$[N, 8192]$</td><td>瞬时激活（层完释放）</td><td>各 $512\text{ MiB}$（$Q$ 按 $1/T_p$ 分片）</td></tr>
+      <tr><td><strong>KV 写入 Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>持久驻留至会话结束</strong></td><td>$128\text{ MiB/层}$（80 层共 <strong>$10\text{ GiB}$</strong>；$\div T_p$）</td></tr>
+      <tr><td><strong>FlashAttention 分块</strong></td><td>SRAM $[B_r, B_c]$</td><td>规避 $[64, N, N]$ 分数阵</td><td>输出 $512\text{ MiB}$，省去 <strong>$128\text{ GiB}$</strong> 分数表</td></tr>
+      <tr><td><strong>SwiGLU Gate + Up</strong></td><td>$2\times [N, 28672]$</td><td><strong>全层瞬时峰值所在</strong></td><td>Gate / Up 各 $1.75\text{ GiB}$；含残差共 <strong>$4.5\text{–}5.25\text{ GiB}$</strong></td></tr>
+      <tr><td><strong>LM Head 末位切片</strong></td><td>$[1, 8192]\times V$</td><td>仅需末尾位置 logits</td><td><strong>$250.5\text{ KiB}$</strong>（按 $128{,}256$ 词表；未切片则 $8\text{ GiB}$）</td></tr>
     </tbody>
   </table>
 </div>
@@ -114,7 +114,7 @@
 <ol>
   <li><strong>瞬时激活上限由单层最宽算子决定，与 $L$ 无关</strong>：当第 1 层完成 FFN 下投影并把输出加回残差流后，那块 $4.5\text{–}5.25\text{ GiB}$ 的 SwiGLU 缓冲立刻交还给分配池，紧接着被第 2 层完全复用。整张网络的瞬时工作区上限由单层“高水位线（high-water mark）”——通常是未融合时的 SwiGLU 升维或注意力输出投影——封顶，只有 KV Cache 真正沿着 $L = 80$ 层线性累加至 $10\text{ GiB}$。</li>
   <li><strong>FlashAttention（Dao et al., 2022）的核心显存价值在于消除中间 $S \in \mathbb{R}^{n_q \times N \times N}$ 落地</strong>：在传统朴素实现里，为了计算 $\mathrm{Softmax}(QK^\top / \sqrt{d_k})$，必须把 64 个头的全长注意力打分矩阵完整写入 HBM。在 $N = 32{,}768$ 下，这单独一张张量的大小即高达 $64 \times 32{,}768^2 \times 2\text{ B} = \mathbf{128\text{ GiB}}$（若为提高 Softmax 数值稳定而先转成 FP32，更是惊人的 <strong>$256\text{ GiB}$</strong>），足以在第一层就直接耗尽任何单卡显存。FlashAttention 借助分块加载（tiling）和<strong>在线 Softmax 重归一化（online Softmax rescaling）</strong>，将局部小块分数矩阵完全锁定在 GPU 片上极高速 SRAM 内消费完毕，永远不把 $O(N^2)$ 矩阵写回全局 HBM，从而把注意力层的全局激活足迹压回线性 $O(N \cdot d)$ 的 $512\text{ MiB}$ 输出。</li>
-  <li><strong>LM Head 末位切片防呆设计</strong>：推理 Prefill 的唯一产出是紧接着提示词末尾的第 $N+1$ 个词元的概率分布，第 $1$ 至 $N-1$ 位的输出 logits 在生成阶段毫无用途。因此现代推理框架会在进入 <code>lm_head</code> 前显式切出末尾一行隐状态 $[1, 8192]$ 乘以词表权重，开销仅 <strong>$256\text{ KiB}$</strong>（$128{,}000 \times 2\text{ B}$）；若误传整个 $[32{,}768, 8192]$ 张量去投影 $128\text{K}$ 词表，末端瞬间会冒出 $8\text{ GiB}$（BF16）乃至 $16\text{ GiB}$（FP32）的无效 logits 峰值。</li>
+  <li><strong>LM Head 末位切片防呆设计</strong>：推理 Prefill 的唯一产出是紧接着提示词末尾的第 $N+1$ 个词元的概率分布，第 $1$ 至 $N-1$ 位的输出 logits 在生成阶段毫无用途。因此现代推理框架会在进入 <code>lm_head</code> 前显式切出末尾一行隐状态 $[1, 8192]$ 乘以词表权重：按 LLaMA-3 的 $V = 128{,}256$ 计，开销仅 <strong>$250.5\text{ KiB}$</strong>（$128{,}256 \times 2\text{ B}$；若词表对齐至 $2^{17}=131{,}072$ 则恰好 <strong>$256\text{ KiB}$</strong>）；若误传整个 $[32{,}768, 8192]$ 张量去投影 $128\text{K}$ 词表，末端瞬间会冒出近 $8\text{ GiB}$（BF16）乃至 $16\text{ GiB}$（FP32）的无效 logits 峰值。</li>
 </ol>
 
 <figure class="tb-figure">
@@ -189,8 +189,20 @@
 
 <ol>
   <li><strong>持久 KV 总占内存一比特不少</strong>：全部 $M = 16$ 块先后计算结束时，写入并留存在显存中的 KV Cache 总额依然精准等于 $10\text{ GiB}$。</li>
-  <li><strong>历史 KV 被迫经历二次方级别的重复读取</strong>：由于自回归因果注意力的需要，当执行第 $m$ 个分块的前向计算时，当前块的 $C$ 个查询必须回溯访问前 $m - 1$ 个分块已经生成并落盘进 HBM 的全部历史键值（若一并计入当前块自身的 KV 扫描，则读取前 $m$ 块总量）。将全部 $M$ 块累加下来，整个 Prefill 过程从 HBM 额外重读历史 KV（不含本块自身单次写入后消耗）与全量 KV 总读取量分别呈现清晰的三角形级数增长： $$\text{Extra KV Reread Bytes} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$ $$\text{Total KV Read Bytes} = \sum_{m=1}^{M} m\, C\, \kappa = \frac{M(M+1)}{2}\, C\, \kappa$$ 代入我们一直沿用的 <strong>70B 32K</strong> 算例检验：$M = 16,\; C = 2{,}048,\; \kappa = 320\text{ KiB/token}$，每一块对应的全网 KV 体积为 $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$（16 块完整相加恰好 $16 \times 0.625 = 10\text{ GiB}$）。在不切块一次算完的整句 Prefill 中，Attention 对这批 KV 只需读入 $1\times$（$10\text{ GiB}$）；而拆成 16 块顺次执行后，全网额外多发生了 $\frac{16 \times 15}{2} = 120$ 份整块大小的<strong>纯冗余历史重读</strong>（$120 \times 0.625 = \mathbf{75\text{ GiB}}$），加上本块自身扫描总共引发 $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$（整整 <strong>$8.5\times$</strong>）的全局 HBM KV 读取量。倘若为了极端省显存把块长切得过小（例如降至 $C = 256$ 即 $M = 128$ 块），重读倍率将直接呈 $1/C$ 关系增加 8 倍（历史重读跃升至约 $635\text{ GiB}$）。</li>
-  <li><strong>块大小 $C$ 必须高于硬件 Roofline 拐点 $B_{\text{crit}}$</strong>：每推进一个 Chunk，全网 80 层权重都必须再次从 HBM 流式加载一遍（累计读取 $M \cdot M_W$ 权重字节，在 70B BF16 下 16 块意味着总权重读取从 $140\text{ GB}$ 膨胀为 $2.24\text{ TB}$）。正如<a href="../dynamic-compute-roofline-scheduling/?lang=zh">第 10 篇</a>将精确推导的那样，在 H100 BF16 上如果单块 token 数 $C$ 低于临界阈值 $B_{\text{crit}} \approx 295$，算子会瞬间滑入权重带宽受限区，显著拉低算力利用率与首字延迟（TTFT）。这也是主流推理系统（如 vLLM 与 Sarathi-Serve）几乎统一将 <code>max_num_batched_tokens</code> 或 chunk 粒度定在 $512\text{–}2048$ 区间的原因——在消除激活 OOM、平抑 ITL 延迟毛刺与遏制二次方 KV/权重重复读取三者之间，只有落在这个窄带内才能把系统吞吐维持在计算受限区。</li>
+  <li><strong>历史 KV 被迫经历二次方级别的重复读取</strong>：由于自回归因果注意力的需要，当执行第 $m$ 个分块的前向计算时，当前块的 $C$ 个查询必须回溯访问前 $m - 1$ 个分块已经生成并落盘进 HBM 的全部历史键值（若一并计入当前块自身的 KV 扫描，则读取前 $m$ 块总量）。将全部 $M$ 块累加下来，整个 Prefill 过程从 HBM 额外重读历史 KV 与全量 KV 总读取量分别呈现清晰的三角形级数增长：</li>
+</ol>
+
+<p>$$\text{Extra KV Reread Bytes} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$</p>
+
+<p>$$\text{Total KV Read Bytes} = \sum_{m=1}^{M} m\, C\, \kappa = \frac{M(M+1)}{2}\, C\, \kappa$$</p>
+
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">数值验证</span>
+  <p><strong>手算核对（$N=32\text{K},\; M=16,\; C=2{,}048,\; \kappa=320\text{ KiB/token}$）</strong>：每一块对应的全网 KV 体积为 $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$（16 块完整相加恰好 $10\text{ GiB}$）。不切块的整句 Prefill 无需跨块重读历史（仅写入 $1\times$ 即 $10\text{ GiB}$）；而拆成 $16$ 块顺次执行后，全网额外多发生 $\frac{16 \times 15}{2} = 120$ 份整块大小的<strong>纯冗余历史重读</strong>（$120 \times 0.625 = \mathbf{75\text{ GiB}}$），加上本块自身扫描总共引发 $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$（整整 <strong>$8.5\times$</strong>）的全局 HBM KV 读取量。若把块长压小至 $C = 256$（$M = 128$ 块），重读倍率将呈 $1/C$ 再涨 $8$ 倍（历史重读跃升至约 $635\text{ GiB}$）。</p>
+</div>
+
+<ol>
+  <li><strong>块大小 $C$ 必须高于硬件 Roofline 拐点 $B_{\text{crit}}$</strong>：每推进一个 Chunk，全网 80 层权重都必须再次从 HBM 流式加载一遍（累计读取 $M \cdot M_W$ 权重字节，在 70B BF16 下 16 块意味着总权重读取从 $140\text{ GB}$ 膨胀为 $2.24\text{ TB}$）。正如<a href="../dynamic-compute-roofline-scheduling/?lang=zh">GPU Roofline 约束下的动态计算调度</a>中推导的那样，在 H100 BF16 上如果单块 token 数 $C$ 低于临界阈值 $B_{\text{crit}} \approx 295$，算子会瞬间滑入权重带宽受限区，显著拉低算力利用率与首字延迟（TTFT）。这也是主流推理系统（如 vLLM 与 Sarathi-Serve）几乎统一将 <code>max_num_batched_tokens</code> 或 chunk 粒度定在 $512\text{–}2048$ 区间的原因——在消除激活 OOM、平抑 ITL 延迟毛刺与遏制二次方 KV/权重重复读取三者之间，只有落在这个窄带内才能把系统吞吐维持在计算受限区。</li>
 </ol>
 
 <figure class="tb-figure">
@@ -217,20 +229,24 @@
       <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Full vs. Chunked Prefill：以三角形累计历史 KV 重读换取平滑激活峰值</text>
 
       <rect class="tz-inner" x="24" y="48" width="276" height="190" rx="12"/>
-      <text class="tz-label" x="162" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Full Prefill (1× 权重扫读)</text>
-      <rect class="tz-warn" x="108" y="84" width="108" height="106" rx="8"/>
-      <text class="tz-warn-text" x="162" y="132" text-anchor="middle" font-size="10">~5 GiB</text>
-      <text class="tz-sub" x="162" y="150" text-anchor="middle" font-size="8.5">~5 GiB 峰值</text>
+      <text class="tz-label" x="162" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Full Prefill (1× 权重)</text>
+      <rect class="tz-warn" x="108" y="88" width="108" height="106" rx="8"/>
+      <text class="tz-warn-text" x="162" y="135" text-anchor="middle" font-size="11">~5 GiB</text>
+      <text class="tz-sub" x="162" y="153" text-anchor="middle" font-size="8.8">SwiGLU 瞬时峰值</text>
       <text class="tz-sub" x="162" y="218" text-anchor="middle" font-size="9.5">1× 历史 KV · 1× 权重</text>
 
       <rect class="tz-inner" x="314" y="48" width="462" height="190" rx="12"/>
-      <text class="tz-label" x="545" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (C=2048)</text>
-      <rect class="tz-node" x="342" y="78" width="12" height="12" rx="2"/>
-      <text class="tz-sub" x="360" y="88" font-size="8.8">单块激活 (~300 MiB)</text>
-      <rect class="tz-warn" x="518" y="78" width="12" height="12" rx="2"/>
-      <text class="tz-sub" x="536" y="88" font-size="8.8">累计重读历史 KV (∝ m·C·κ)</text>
-      <rect class="tz-node" x="340" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="340" y="188" width="42" height="6" rx="3"/><text class="tz-mono" x="361" y="208" text-anchor="middle" font-size="8.5">Ch1</text><rect class="tz-node" x="392" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="392" y="182" width="42" height="12" rx="3"/><text class="tz-mono" x="413" y="208" text-anchor="middle" font-size="8.5">Ch2</text><rect class="tz-node" x="444" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="444" y="176" width="42" height="18" rx="3"/><text class="tz-mono" x="465" y="208" text-anchor="middle" font-size="8.5">Ch3</text><rect class="tz-node" x="496" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="496" y="170" width="42" height="24" rx="3"/><text class="tz-mono" x="517" y="208" text-anchor="middle" font-size="8.5">Ch4</text><rect class="tz-node" x="548" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="548" y="164" width="42" height="30" rx="3"/><text class="tz-mono" x="569" y="208" text-anchor="middle" font-size="8.5">Ch5</text><rect class="tz-node" x="600" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="600" y="158" width="42" height="36" rx="3"/><text class="tz-mono" x="621" y="208" text-anchor="middle" font-size="8.5">Ch6</text><rect class="tz-node" x="652" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="652" y="152" width="42" height="42" rx="3"/><text class="tz-mono" x="673" y="208" text-anchor="middle" font-size="8.5">Ch7</text><rect class="tz-node" x="704" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="704" y="146" width="42" height="48" rx="3"/><text class="tz-mono" x="725" y="208" text-anchor="middle" font-size="8.5">Ch8</text>
-      <text class="tz-warn-text" x="545" y="226" text-anchor="middle" font-size="9">例 N=32K, C=2K (M=16)：重读 85 GiB (8.5× KV) + 权重读 16 遍</text>
+      <text class="tz-label" x="545" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (示范前 8 块 Ch1–Ch8)</text>
+      <rect class="tz-node" x="334" y="78" width="10" height="10" rx="2"/>
+      <text class="tz-sub" x="348" y="87" font-size="8.5">激活 (~300 MiB)</text>
+      <rect class="tz-op" x="478" y="78" width="10" height="10" rx="2"/>
+      <text class="tz-sub" x="492" y="87" font-size="8.5">本块 1× KV (0.625 GiB)</text>
+      <rect class="tz-warn" x="628" y="78" width="10" height="10" rx="2"/>
+      <text class="tz-sub" x="642" y="87" font-size="8.5">历史重读 (m−1)×0.625</text>
+      <line x1="330" y1="118" x2="762" y2="118" stroke="var(--tz-edge-muted)" stroke-width="1" stroke-dasharray="3 3"/>
+      <line x1="330" y1="196" x2="762" y2="196" stroke="var(--tz-edge-muted)" stroke-width="1.2"/>
+      <rect class="tz-node" x="340" y="98" width="42" height="12" rx="3"/><rect class="tz-op" x="340" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="361" y="209" text-anchor="middle" font-size="8.5">Ch1</text><rect class="tz-node" x="392" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="392" y="180" width="42" height="8" rx="2"/><rect class="tz-op" x="392" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="413" y="209" text-anchor="middle" font-size="8.5">Ch2</text><rect class="tz-node" x="444" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="444" y="172" width="42" height="16" rx="2"/><rect class="tz-op" x="444" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="465" y="209" text-anchor="middle" font-size="8.5">Ch3</text><rect class="tz-node" x="496" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="496" y="164" width="42" height="24" rx="2"/><rect class="tz-op" x="496" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="517" y="209" text-anchor="middle" font-size="8.5">Ch4</text><rect class="tz-node" x="548" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="548" y="156" width="42" height="32" rx="2"/><rect class="tz-op" x="548" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="569" y="209" text-anchor="middle" font-size="8.5">Ch5</text><rect class="tz-node" x="600" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="600" y="148" width="42" height="40" rx="2"/><rect class="tz-op" x="600" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="621" y="209" text-anchor="middle" font-size="8.5">Ch6</text><rect class="tz-node" x="652" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="652" y="140" width="42" height="48" rx="2"/><rect class="tz-op" x="652" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="673" y="209" text-anchor="middle" font-size="8.5">Ch7</text><rect class="tz-node" x="704" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="704" y="132" width="42" height="56" rx="2"/><rect class="tz-op" x="704" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="725" y="209" text-anchor="middle" font-size="8.5">Ch8</text>
+      <text class="tz-warn-text" x="545" y="227" text-anchor="middle" font-size="8.8">例 N=32K, C=2K (M=16)：额外重读 75 GiB · 总读 85 GiB (8.5×) · 16× 权重</text>
     </svg>
   </div>
   <figcaption>图 2：Full Prefill 与 Chunked Prefill 在激活峰值与累计历史 KV 重读量上的置换关系。</figcaption>
@@ -260,13 +276,13 @@
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Operator Stage (Layer $\ell$, $N=32{,}768$, BF16)</th><th>Aggregate Shape</th><th>Lifetime Semantics</th><th>Aggregate Footprint / Per-GPU Shard (TP=$T_p$)</th></tr></thead>
+    <thead><tr><th>Operator Stage ($\ell$, $N=32{,}768$)</th><th>Global Shape</th><th>Lifetime</th><th>Aggregate / Per-GPU (TP=$T_p$)</th></tr></thead>
     <tbody>
-      <tr><td><strong>Input Residual $X$ &amp; $Q$ Projection</strong></td><td>$[N, 8192]$</td><td>Transient (freed after sublayer)</td><td>$512\text{ MiB}$ each ($Q$ shards as $1/T_p$)</td></tr>
-      <tr><td><strong>KV Projection Write to Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>Persistent until sequence finishes</strong></td><td>$128\text{ MiB/layer}$ (<strong>$10\text{ GiB}$</strong> across 80L; $10/T_p\text{ GiB}$ / GPU)</td></tr>
-      <tr><td><strong>FlashAttention (SRAM Tiled)</strong></td><td>On-chip $[B_r, B_c]$</td><td>Avoids global $[64, N, N]$ scores</td><td>$512\text{ MiB}$ output; avoids <strong>$128\text{ GiB}$</strong> global score matrix</td></tr>
-      <tr><td><strong>SwiGLU Gate + Up Expansion</strong></td><td>$2\times [N, 28672]$</td><td><strong>Peak transient activation spike</strong></td><td>Gate $1.75\text{ GiB}$ + Up $1.75\text{ GiB}$; w/ residual &amp; unfused elementwise buffer ~<strong>$4.5\text{–}5.25\text{ GiB}$</strong> ($\div T_p$)</td></tr>
-      <tr><td><strong>LM Head Final-Token Slice</strong></td><td>$[1, 8192]\times V_{128\text{K}}$</td><td>Prefill needs only last position</td><td>Only <strong>$256\text{ KiB}$</strong> (un-sliced logits cost $8\text{ GiB}$ BF16 / $16\text{ GiB}$ FP32)</td></tr>
+      <tr><td><strong>Input $X$ &amp; $Q$ Projection</strong></td><td>$[N, 8192]$</td><td>Transient (per sublayer)</td><td>$512\text{ MiB}$ each ($Q$ shards $1/T_p$)</td></tr>
+      <tr><td><strong>KV Write to Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>Persistent for session</strong></td><td>$128\text{ MiB/L}$ (<strong>$10\text{ GiB}$</strong> / 80L; $10/T_p\text{ GiB}$)</td></tr>
+      <tr><td><strong>FlashAttention (Tiled)</strong></td><td>SRAM $[B_r, B_c]$</td><td>Avoids $[64, N, N]$ scores</td><td>$512\text{ MiB}$ out; avoids <strong>$128\text{ GiB}$</strong> scores</td></tr>
+      <tr><td><strong>SwiGLU Gate + Up</strong></td><td>$2\times [N, 28672]$</td><td><strong>Peak transient spike</strong></td><td>$1.75 + 1.75\text{ GiB}$; total ~<strong>$4.5\text{–}5.25\text{ GiB}$</strong></td></tr>
+      <tr><td><strong>LM Head Last Slice</strong></td><td>$[1, 8192]\times V$</td><td>Last position only</td><td><strong>$250.5\text{ KiB}$</strong> (128,256 vocab; $8\text{ GiB}$ full)</td></tr>
     </tbody>
   </table>
 </div>
@@ -288,7 +304,7 @@
 <ol>
   <li><strong>Transient activation memory caps at the widest single layer, independent of $L$</strong>: Once Layer 1 finishes its MLP down-projection and adds the update back into the residual stream, the allocator immediately recycles that $4.5\text{–}5.25\text{ GiB}$ workspace for Layer 2. Total peak activation memory across all 80 layers therefore stays bounded by the widest single-layer temporary footprint, while only the persistent KV Cache grows linearly with $L$ to $10\text{ GiB}$.</li>
   <li><strong>FlashAttention (Dao et al., 2022) removes $O(N^2)$ global HBM allocation</strong>: Without tiled online Softmax, materializing $[64, 32{,}768, 32{,}768]$ attention scores for 64 query heads consumes <strong>$128\text{ GiB}$ in BF16</strong>—or <strong>$256\text{ GiB}$ in FP32</strong> if upcast for numerical stability—overflowing single-GPU memory inside the very first layer. FlashAttention streams $Q, K, V$ tiles into fast on-chip SRAM, maintains exact running normalization statistics via online Softmax rescaling, and writes only the final $512\text{ MiB}$ attention output back to HBM.</li>
-  <li><strong>Final-token slicing before <code>lm_head</code></strong>: Autoregressive prefill needs next-token probabilities strictly for the last prompt token at index $N$. Slicing $[1, 8192]$ before multiplying by a $128\text{K}$-token vocabulary matrix emits a trivial <strong>$256\text{ KiB}$</strong> vector; projecting all $32{,}768$ prompt positions unnecessarily creates an $8\text{–}16\text{ GiB}$ logits spike at the end of the forward pass.</li>
+  <li><strong>Final-token slicing before <code>lm_head</code></strong>: Autoregressive prefill needs next-token probabilities strictly for the last prompt token at index $N$. Slicing $[1, 8192]$ before multiplying by a LLaMA-3 vocabulary ($V = 128{,}256$) emits just <strong>$250.5\text{ KiB}$</strong> ($128{,}256 \times 2\text{ B}$, or <strong>$256\text{ KiB}$</strong> when padded to $2^{17} = 131{,}072$); projecting all $32{,}768$ prompt positions unnecessarily creates an $8\text{–}16\text{ GiB}$ logits spike at the end of the forward pass.</li>
 </ol>
 
 <figure class="tb-figure">
@@ -361,8 +377,20 @@
 
 <ol>
   <li><strong>Zero reduction in persistent KV capacity</strong>: Once all $M = 16$ chunks finish, the resident KV Cache still occupies the exact same <strong>$10\text{ GiB}$</strong>.</li>
-  <li><strong>Quadratic cumulative KV Cache reads over HBM</strong>: Under causal masking, evaluating chunk $m$ requires Attention to reload all previously materialized KV blocks $1, \dots, m - 1$ from HBM (alongside scanning chunk $m$ itself). Summing across chunks turns a single sequential read into a triangular series: $$\text{Extra History KV Rereads} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$ $$\text{Total KV Read Traffic} = \sum_{m=1}^{M} m\, C\, \kappa = \frac{M(M+1)}{2}\, C\, \kappa$$ Evaluating this on our <strong>70B 32K</strong> case ($M = 16,\; C = 2{,}048,\; \kappa = 320\text{ KiB/token}$): each chunk stores $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$ of KV state ($16 \times 0.625 = 10\text{ GiB}$ total). An unchunked prefill reads those KV bytes once ($10\text{ GiB}$). By contrast, chunking into 16 passes triggers $\frac{16 \times 15}{2} = 120$ chunk-equivalents of <strong>pure redundant history rereads</strong> ($120 \times 0.625 = \mathbf{75\text{ GiB}}$), bringing total cumulative HBM KV read volume across self-attention to $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$ (<strong>$8.5\times$</strong> total KV traffic). Over-chunking to $C = 256$ ($M = 128$) scales extra history rereads up roughly $8\times$ again ($\sim 635\text{ GiB}$).</li>
-  <li><strong>Chunk length must clear the Roofline ridge point $C \ge B_{\text{crit}}$</strong>: Every chunk boundary also forces the entire 80-layer weight stack to stream across HBM again ($M \cdot M_W$ total weight reads—expanding 70B BF16 weight traffic from $140\text{ GB}$ to $2.24\text{ TB}$ over 16 chunks). As derived in <a href="../dynamic-compute-roofline-scheduling/">Part 10</a>, falling below the H100 BF16 compute-intensity ridge point ($B_{\text{crit}} \approx 295$) puts chunks back into the weight-bandwidth-bound regime and inflates Time-to-First-Token (TTFT). Consequently, serving stacks such as vLLM and Sarathi-Serve usually set chunk sizes within $C \in [512, 2048]$, balancing activation peak clamping, decode ITL isolation, and quadratic I/O amplification.</li>
+  <li><strong>Quadratic cumulative KV Cache reads over HBM</strong>: Under causal masking, evaluating chunk $m$ requires Attention to reload all previously materialized KV blocks $1, \dots, m - 1$ from HBM alongside scanning chunk $m$ itself, turning a single sequential read into a triangular series:</li>
+</ol>
+
+<p>$$\text{Extra History KV Rereads} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$</p>
+
+<p>$$\text{Total KV Read Traffic} = \sum_{m=1}^{M} m\, C\, \kappa = \frac{M(M+1)}{2}\, C\, \kappa$$</p>
+
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">Calculation</span>
+  <p><strong>Worked Calculation ($N=32\text{K}, M=16, C=2{,}048, \kappa=320\text{ KiB/tok}$)</strong>: Each chunk stores $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$ of KV state ($16 \times 0.625 = 10\text{ GiB}$ total). An unchunked prefill reads those historical bytes zero extra times (writing $10\text{ GiB}$ once). Chunking into $16$ passes triggers $\frac{16 \times 15}{2} = 120$ chunk-equivalents of <strong>redundant history rereads</strong> ($120 \times 0.625 = \mathbf{75\text{ GiB}}$), bringing cumulative attention KV traffic to $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$ (<strong>$8.5\times$</strong> total KV traffic). Over-chunking to $C = 256$ ($M = 128$) expands redundant rereads roughly $8\times$ again ($\sim 635\text{ GiB}$).</p>
+</div>
+
+<ol>
+  <li><strong>Chunk length must clear the Roofline ridge point $C \ge B_{\text{crit}}$</strong>: Every chunk boundary also forces the entire 80-layer weight stack to stream across HBM again ($M \cdot M_W$ total weight reads—expanding 70B BF16 weight traffic from $140\text{ GB}$ to $2.24\text{ TB}$ over 16 chunks). As derived in <a href="../dynamic-compute-roofline-scheduling/">Dynamic Compute Under GPU Roofline Bounds</a>, falling below the H100 BF16 compute-intensity ridge point ($B_{\text{crit}} \approx 295$) puts chunks back into the weight-bandwidth-bound regime and inflates Time-to-First-Token (TTFT). Consequently, serving stacks such as vLLM and Sarathi-Serve usually set chunk sizes within $C \in [512, 2048]$, balancing activation peak clamping, decode ITL isolation, and quadratic I/O amplification.</li>
 </ol>
 
 <figure class="tb-figure">
@@ -390,19 +418,23 @@
 
       <rect class="tz-inner" x="24" y="48" width="276" height="190" rx="12"/>
       <text class="tz-label" x="162" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Full Prefill (1× weights)</text>
-      <rect class="tz-warn" x="108" y="84" width="108" height="106" rx="8"/>
-      <text class="tz-warn-text" x="162" y="132" text-anchor="middle" font-size="10">~5 GiB</text>
-      <text class="tz-sub" x="162" y="150" text-anchor="middle" font-size="8.5">~5 GiB peak</text>
+      <rect class="tz-warn" x="108" y="88" width="108" height="106" rx="8"/>
+      <text class="tz-warn-text" x="162" y="135" text-anchor="middle" font-size="11">~5 GiB</text>
+      <text class="tz-sub" x="162" y="153" text-anchor="middle" font-size="8.8">Transient peak</text>
       <text class="tz-sub" x="162" y="218" text-anchor="middle" font-size="9.5">1× KV · 1× weights</text>
 
       <rect class="tz-inner" x="314" y="48" width="462" height="190" rx="12"/>
-      <text class="tz-label" x="545" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (C=2048)</text>
-      <rect class="tz-node" x="342" y="78" width="12" height="12" rx="2"/>
-      <text class="tz-sub" x="360" y="88" font-size="8.8">Chunk act (~300 MiB)</text>
-      <rect class="tz-warn" x="518" y="78" width="12" height="12" rx="2"/>
-      <text class="tz-sub" x="536" y="88" font-size="8.8">Historical KV reread (∝ m·C·κ)</text>
-      <rect class="tz-node" x="340" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="340" y="188" width="42" height="6" rx="3"/><text class="tz-mono" x="361" y="208" text-anchor="middle" font-size="8.5">Ch1</text><rect class="tz-node" x="392" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="392" y="182" width="42" height="12" rx="3"/><text class="tz-mono" x="413" y="208" text-anchor="middle" font-size="8.5">Ch2</text><rect class="tz-node" x="444" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="444" y="176" width="42" height="18" rx="3"/><text class="tz-mono" x="465" y="208" text-anchor="middle" font-size="8.5">Ch3</text><rect class="tz-node" x="496" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="496" y="170" width="42" height="24" rx="3"/><text class="tz-mono" x="517" y="208" text-anchor="middle" font-size="8.5">Ch4</text><rect class="tz-node" x="548" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="548" y="164" width="42" height="30" rx="3"/><text class="tz-mono" x="569" y="208" text-anchor="middle" font-size="8.5">Ch5</text><rect class="tz-node" x="600" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="600" y="158" width="42" height="36" rx="3"/><text class="tz-mono" x="621" y="208" text-anchor="middle" font-size="8.5">Ch6</text><rect class="tz-node" x="652" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="652" y="152" width="42" height="42" rx="3"/><text class="tz-mono" x="673" y="208" text-anchor="middle" font-size="8.5">Ch7</text><rect class="tz-node" x="704" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="704" y="146" width="42" height="48" rx="3"/><text class="tz-mono" x="725" y="208" text-anchor="middle" font-size="8.5">Ch8</text>
-      <text class="tz-warn-text" x="545" y="226" text-anchor="middle" font-size="9">Ex: N=32K, C=2K (M=16) → 85 GiB KV reread (8.5×) + 16× weights</text>
+      <text class="tz-label" x="545" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (First 8 Chunks Ch1–Ch8)</text>
+      <rect class="tz-node" x="334" y="78" width="10" height="10" rx="2"/>
+      <text class="tz-sub" x="348" y="87" font-size="8.5">Chunk act (~300 MiB)</text>
+      <rect class="tz-op" x="478" y="78" width="10" height="10" rx="2"/>
+      <text class="tz-sub" x="492" y="87" font-size="8.5">1× Base KV (0.625 GiB)</text>
+      <rect class="tz-warn" x="628" y="78" width="10" height="10" rx="2"/>
+      <text class="tz-sub" x="642" y="87" font-size="8.5">Extra history reread</text>
+      <line x1="330" y1="118" x2="762" y2="118" stroke="var(--tz-edge-muted)" stroke-width="1" stroke-dasharray="3 3"/>
+      <line x1="330" y1="196" x2="762" y2="196" stroke="var(--tz-edge-muted)" stroke-width="1.2"/>
+      <rect class="tz-node" x="340" y="98" width="42" height="12" rx="3"/><rect class="tz-op" x="340" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="361" y="209" text-anchor="middle" font-size="8.5">Ch1</text><rect class="tz-node" x="392" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="392" y="180" width="42" height="8" rx="2"/><rect class="tz-op" x="392" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="413" y="209" text-anchor="middle" font-size="8.5">Ch2</text><rect class="tz-node" x="444" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="444" y="172" width="42" height="16" rx="2"/><rect class="tz-op" x="444" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="465" y="209" text-anchor="middle" font-size="8.5">Ch3</text><rect class="tz-node" x="496" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="496" y="164" width="42" height="24" rx="2"/><rect class="tz-op" x="496" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="517" y="209" text-anchor="middle" font-size="8.5">Ch4</text><rect class="tz-node" x="548" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="548" y="156" width="42" height="32" rx="2"/><rect class="tz-op" x="548" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="569" y="209" text-anchor="middle" font-size="8.5">Ch5</text><rect class="tz-node" x="600" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="600" y="148" width="42" height="40" rx="2"/><rect class="tz-op" x="600" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="621" y="209" text-anchor="middle" font-size="8.5">Ch6</text><rect class="tz-node" x="652" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="652" y="140" width="42" height="48" rx="2"/><rect class="tz-op" x="652" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="673" y="209" text-anchor="middle" font-size="8.5">Ch7</text><rect class="tz-node" x="704" y="98" width="42" height="12" rx="3"/><rect class="tz-warn" x="704" y="132" width="42" height="56" rx="2"/><rect class="tz-op" x="704" y="188" width="42" height="8" rx="2"/><text class="tz-mono" x="725" y="209" text-anchor="middle" font-size="8.5">Ch8</text>
+      <text class="tz-warn-text" x="545" y="227" text-anchor="middle" font-size="8.8">Ex: N=32K, C=2K (M=16) → 75 GiB extra / 85 GiB total (8.5×) + 16× weights</text>
     </svg>
   </div>
   <figcaption>Figure 2: Chunked Prefill trading flat per-chunk activation peaks for triangular cumulative history KV rereads.</figcaption>
@@ -426,7 +458,7 @@
 <script>
   (function () {
     var titles = { zh: '长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价', en: 'Prefill Activation Memory and Chunked Prefill I/O' };
-    var pills = { zh: 'LLM 架构（9）', en: 'LLM Architecture (9)' };
+    var pills = { zh: 'LLM 架构', en: 'LLM Architecture' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

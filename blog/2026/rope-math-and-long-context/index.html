@@ -21,14 +21,14 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130a">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (2)</a>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
     <h1 id="post-title">Rotary Position Embeddings: Derivation and Long-Context Limits</h1>
     <p class="post-meta"><time datetime="2026-11-26">26 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
@@ -104,7 +104,23 @@
 &\Longleftrightarrow \begin{pmatrix} q_1' \\ q_2' \end{pmatrix} = \begin{pmatrix} \cos m\theta & -\sin m\theta \\ \sin m\theta & \cos m\theta \end{pmatrix} \begin{pmatrix} q_1 \\ q_2 \end{pmatrix}
 \end{aligned}$$</p>
 
-<p>在常规的 $d_{\text{head}} = 128$ 注意力头里，邻近或半区配对的坐标组成 $d/2 = 64$ 个独立二维平面，各自以等比频率 $\theta_i = \mathrm{base}^{-2i/d}$ 旋转。这种稀疏分块结构免去了存储显式 $d\times d$ 旋转矩阵的开销，只需逐元素做一次极轻量的 $\sin / \cos$ 乘加，几乎不增加额外计算量。</p>
+<p>在常规的 $d_{\text{head}} = 128$ 注意力头里，坐标按相邻对 <code>(2i, 2i+1)</code>（RoFormer 与 MLA 原生口径）或前/后半区 <code>(i, i+d/2)</code>（HuggingFace <code>rotate_half</code> 常见写法）组成 $d/2 = 64$ 个独立二维平面，各自以等比频率 $\theta_i = \mathrm{base}^{-2i/d}$ 旋转。这两种配对在投影权重同步置换下数学完全等价，但在核函数集成时绝不能混用——例如 DeepSeek-V3.2 发布时即专门提示索引器 RoPE 与 MLA RoPE 期待不同的交错布局。因为稀疏分块无需构造完整 $d\times d$ 矩阵，实现上仅需几行逐元素三角函数乘加：</p>
+
+<pre><code class="language-python">import torch
+
+def apply_rope(x, pos, base=10000.0):
+    half = x.shape[-1] // 2
+    theta = base ** (-torch.arange(half, dtype=x.dtype) / half)
+    ang = pos[:, None] * theta[None, :]
+    x1, x2 = x[..., 0::2], x[..., 1::2]
+    y1 = x1 * ang.cos() - x2 * ang.sin()
+    y2 = x1 * ang.sin() + x2 * ang.cos()
+    return torch.stack((y1, y2), dim=-1).flatten(-2)
+
+v = torch.tensor([[1.0, 0.0, 1.0, 0.0]])
+s1 = (apply_rope(v, torch.tensor([3.])) * apply_rope(v, torch.tensor([1.]))).sum()
+s2 = (apply_rope(v, torch.tensor([103.])) * apply_rope(v, torch.tensor([101.]))).sum()
+assert torch.allclose(s1, s2)  # exact shift invariance</code></pre>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">数值验证</span>
@@ -188,17 +204,17 @@
 
 <p>为什么不让全部 64 个平面共用同一个旋转角速度，而要按指数规律拉开几万倍的频率跨度？直观上这正像机械表上的秒针、分针和时针：高频平面像秒针，每走一个词就跨出很大角度，极擅长分辨紧邻词元的句法关系，但几十个词之后就会转满一圈发生混叠；低频平面像时针，长距离上绝不回卷，但若单独使用，相邻几个词之间几乎转不动、无法给出局部分辨力。</p>
 
-<p>在标准参数 <code>base = 10000, d = 128</code> 下，最快平面频率 $\theta_0 = 1.0\text{ rad/tok}$（约 $57.3^\circ$），最慢平面 $\theta_{63} \approx 0.0001155\text{ rad/tok}$（每 $54{,}410$ 个词才转完一整圈；下面交互演示中为便于观察相邻词分离，快针采用了简洁的 $36.0^\circ/\text{tok}$ 演示刻度）。假设模型仅在 4K（4,096 tokens）窗口内完成预训练，那么这根最慢低频指针在整个训练阶段只扫过 $0^\circ\text{–}27.1^\circ$ 这一小段弧度。一旦测试时把序列直接推到 16K，低频角度被迫跨入从未经历过梯度更新的 $108.4^\circ$ 陌生区间，注意力打分分布就会失真、困惑度迅速抬升。</p>
+<p>在标准参数 <code>base = 10000, d = 128</code> 下，最快平面频率 $\theta_0 = 1.0\text{ rad/tok}$（约 $57.3^\circ$），最慢平面 $\theta_{63} \approx 0.0001155\text{ rad/tok}$（每 $54{,}410$ 个词才转完一整圈；图 2 的多频表盘中为便于观察相邻词分离，快针采用了简洁的 $36.0^\circ/\text{tok}$ 演示刻度）。假设模型仅在 4K（4,096 tokens）窗口内完成预训练，那么这根最慢低频指针在整个训练阶段只扫过 $0^\circ\text{–}27.1^\circ$ 这一小段弧度。一旦测试时把序列直接推到 16K，低频角度被迫跨入从未经历过梯度更新的 $108.4^\circ$ 陌生区间，注意力打分分布就会失真、困惑度迅速抬升。</p>
 
 <p>以 $d=6$（快速 $i=0$、中速 $i=1$、慢速 $i=2$ 三个频段）从 4K 外推到 16K 为例，就能看清三种主流长上下文扩展策略到底改了哪里：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>频段（<code>base=10000</code>）</th><th>原始转速（4K）</th><th><strong>PI</strong>（整体除以 $4$）</th><th><strong>NTK</strong>（底座 $\text{base}\times 8 \to 80000$）</th><th><strong>YaRN</strong>（按波长分带）</th></tr></thead>
+    <thead><tr><th>频段（<code>base=10000</code>）</th><th>4K 转速</th><th><strong>PI</strong>（统一 $\div 4$）</th><th><strong>NTK</strong>（$\text{base}\times 8$）</th><th><strong>YaRN</strong>（按波长分带）</th></tr></thead>
     <tbody>
-      <tr><td><strong>高频</strong>（$i=0, \text{base}^0$）</td><td>$1.0$</td><td>$0.25$（相邻词角距缩窄 4 倍）</td><td><strong>$1.0$（指数为 $0$，近邻区分度不降）</strong></td><td><strong>$1.0$（保留高频原速）</strong></td></tr>
-      <tr><td><strong>中频</strong>（$i=1, \text{base}^{-1/3}$）</td><td>$0.0464$</td><td>$0.0116$</td><td>$0.0232$（放慢 2 倍）</td><td>$1 \to 1/4$ 线性斜坡平滑过渡</td></tr>
-      <tr><td><strong>低频</strong>（$i=2, \text{base}^{-2/3}$）</td><td>$0.00215$</td><td>$0.00054$（压回 $27.1^\circ$ 以内）</td><td><strong>$0.00054$（恰好放慢 4 倍，安全）</strong></td><td><strong>$0.00054$（等价 PI 缩放）</strong></td></tr>
+      <tr><td><strong>高频</strong>（$i=0, \text{base}^0$）</td><td>$1.0$</td><td>$0.25$（相邻词角距缩窄 4 倍）</td><td><strong>$1.0$（近邻区分度不降）</strong></td><td><strong>$1.0$（保留高频原速）</strong></td></tr>
+      <tr><td><strong>中频</strong>（$i=1, \text{base}^{-1/3}$）</td><td>$0.0464$</td><td>$0.0116$</td><td>$0.0232$（放慢 2 倍）</td><td>$1 \to 1/4$ 线性斜坡过渡</td></tr>
+      <tr><td><strong>低频</strong>（$i=2, \text{base}^{-2/3}$）</td><td>$0.00215$</td><td>$0.00054$（压回 $27.1^\circ$ 内）</td><td><strong>$0.00054$（放慢 4 倍）</strong></td><td><strong>$0.00054$（等价 PI 缩放）</strong></td></tr>
     </tbody>
   </table>
 </div>
@@ -259,17 +275,19 @@
 
 <h4 id="zh-s3-1">3.1 远程衰减压制远距离精确检索</h4>
 
-<p>假设两个词元在各频段上承载高度一致的内容特征 $q = k = \mathbf{1}$，旋转后的内积近似等于各个旋转平面余弦之和 $\sum_i \cos(\Delta \theta_i)$。当相对距离 $\Delta \approx 0$ 时所有余弦同相叠加在 $+1$ 附近；而当 $\Delta$ 拉大到几千甚至几万时，几十组不等频率的向量相位错落甚至反相，借助 Abel 求和变换可以证明其内积上界随相对距离增大呈衰减趋势。这一先验有利于短距离局域语法，却会在超长上下文的大海捞针检索中系统性地压低远端精准匹配词元的得分权重。</p>
+<p>刚看到旋转公式时很容易产生一个疑问：单个平面里的余弦 $\cos(\Delta \theta_i)$ 本身是严格周期函数，为什么把几十个周期函数加到一起反而会出现整体衰减而非周期回弹？</p>
 
-<h4 id="zh-s3-2">3.2 Attention Sink 挤占宝贵的低频检索通道</h4>
+<p>设两个词元在各频段上承载高度一致的内容特征 $q = k = \mathbf{1}$，旋转后的内积近似等于各个旋转平面余弦之和 $\sum_i \cos(\Delta \theta_i)$。当相对距离 $\Delta \approx 0$ 时所有余弦同相叠加在 $+1$ 附近；而当 $\Delta$ 拉大到几千甚至几万时，不同等比频率的相位迅速错开并产生相互抵消（如图 3 左半部分的实际余弦求和振荡衰减包络所示），借助 Abel 求和变换可以写出其上界随距离增大下降的趋势。不过，Barbero 等人（2024）也给出了重要修正：由于离散频率仍是有限个余弦之和，RoPE 在局部区间上<strong>并非</strong>严格单调递减，甚至可构造出特定间距的反例；但就统计先验而言，高频维度主要构建局部句法与前词头，而低频通道实际上承载着大量抽象语义特征，这直接压低了远端精确回溯的余量。</p>
 
-<p>由于 Softmax 概率和恒等于 $1$，当模型处理 <code>&quot;的&quot;</code>、<code>&quot;is&quot;</code> 或标点符号等无需回指前文的功能词时，仍必须把多余的概率质量倾倒到某个位置上——实践中最稳定的倾倒目标就是位于序列第 0 位的 <code>&lt;BOS&gt;</code> 词元（Xiao et al., 2023）。</p>
+<h4 id="zh-s3-2">3.2 Attention Sink 挤占低频语义通道与部分旋转（p-RoPE）</h4>
 
-<p>问题在于 RoPE 的 128 维空间里全部坐标都要旋转，没有留给绝对锚点的“非旋转通道”。如果把指向 <code>&lt;BOS&gt;</code> 的高分信号写在高频维，间隔几个词就会转到负半轴导致得分剧烈震荡；为了保证隔着一万个词元依然能稳定给 <code>&lt;BOS&gt;</code> 打出高正分，网络被迫在几乎不发生旋转的最慢低频维度上固化巨大的向量偏置：</p>
+<p>由于 Softmax 概率和恒等于 $1$ 加上因果掩码限制，当模型处理 <code>&quot;的&quot;</code>、<code>&quot;is&quot;</code> 或标点符号等无需回指前文的功能词时，仍必须把多余的概率质量倾倒到某个位置上——实践中最稳定的倾倒目标就是位于序列第 0 位的 <code>&lt;BOS&gt;</code> 词元（Xiao et al., 2023）。这一现象的根因是 Softmax + 因果结构本身（因此不加 RoPE 的 NoPE 层也会出现 Sink）。</p>
+
+<p>在全维度旋转下，问题被进一步放大：RoPE 的 128 维空间里全部坐标都要旋转，没有留给绝对锚点或纯语义特征的“非旋转通道”。为了保证隔着一万个词元依然能稳定给 <code>&lt;BOS&gt;</code> 打出高正分，网络被迫在几乎不发生旋转的最慢低频维度上固化巨大的向量偏置：</p>
 
 <p>$$k_{\text{BOS}} = [0, 0,\; \mathbf{10, 0}], \qquad q_{\text{of}} = [0, 0,\; \mathbf{10, 0}] \implies q_{\text{of}}^\top k_{\text{BOS}} = \mathbf{+100}$$</p>
 
-<p>于是低频维同时被 <code>&lt;BOS&gt;</code> 的高幅值特征常驻占据，留给远距离精确检索的微弱语义信号容量明显变窄。因此近年部分新模型（如 GPT-OSS 等架构探索）选择在 Softmax 分母中直接加入一个独立可学习的 Sink Logit，把锚点机制彻底移出旋转向量空间。</p>
+<p>于是低频维同时被 <code>&lt;BOS&gt;</code> 的高幅值特征常驻占据，挤占了本该用于长距离语义检索的低频通道。工程上应对这一冲突出现了两条常见路线：一是在注意力输出端引入逐头门控或独立 Sink Logit（例如 Qwen3-Next 在 SDPA 输出后增加 Sigmoid 门控抑制大幅值激活与 Sink 堆积）；二是直接采用<strong>部分旋转（Partial RoPE, p-RoPE）</strong>，只旋转高频端的前 $25\%\text{–}50\%$ 维度（如 Qwen3-Next 仅对 25% 维度施加 RoPE，Marin 535B 在局部滑窗采用 50% Half-RoPE），把低频与静态语义彻底留给不旋转通道。</p>
 
 <h4 id="zh-s3-3">3.3 妨碍 MLA 的权重矩阵吸收（Matrix Absorption）</h4>
 
@@ -312,17 +330,18 @@
 
       <rect class="tz-inner" x="24" y="48" width="366" height="176" rx="12"/>
       <text class="tz-label" x="207" y="68" text-anchor="middle" font-size="10.5" font-weight="600">① 远程衰减上界与低频占坑</text>
-      <line x1="56" y1="180" x2="366" y2="180" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="56" y1="78" x2="56" y2="180" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.2" points="62,82 110,94 156,112 198,136 248,154 298,166 350,174"/>
-      <text class="tz-mono" x="64" y="193" text-anchor="middle" font-size="8.5">1</text>
-      <text class="tz-mono" x="132" y="193" text-anchor="middle" font-size="8.5">10</text>
-      <text class="tz-mono" x="200" y="193" text-anchor="middle" font-size="8.5">100</text>
-      <text class="tz-mono" x="268" y="193" text-anchor="middle" font-size="8.5">1K</text>
-      <text class="tz-mono" x="336" y="193" text-anchor="middle" font-size="8.5">10K</text>
-      <rect class="tz-warn" x="184" y="96" width="176" height="32" rx="6"/>
-      <text class="tz-warn-text" x="272" y="116" text-anchor="middle" font-size="8.5">&lt;BOS&gt; 占据低频维稳定打分，挤占中段检索</text>
-      <text class="tz-sub" x="207" y="212" text-anchor="middle" font-size="9">相对距离 Δ = m − n（对数刻度）</text>
+      <line x1="58" y1="166" x2="364" y2="166" stroke="var(--tz-edge-muted)" stroke-width="1" stroke-dasharray="3 3"/>
+      <line x1="58" y1="184" x2="366" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="58" y1="78" x2="58" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.1" points="58.0,88.4 61.3,88.9 64.5,89.5 67.8,90.3 71.0,91.1 74.3,92.2 77.6,93.3 80.8,94.7 84.1,96.2 87.3,97.9 90.6,99.7 93.8,101.5 97.1,103.2 100.4,104.7 103.6,106.0 106.9,106.8 110.1,107.1 113.4,107.2 116.7,107.2 119.9,107.6 123.2,108.7 126.4,110.4 129.7,112.2 132.9,113.0 136.2,113.0 139.5,113.4 142.7,115.1 146.0,116.5 149.2,116.5 152.5,117.4 155.8,119.2 159.0,118.9 162.3,121.0 165.5,120.6 168.8,123.2 172.0,121.9 175.3,124.4 178.6,127.0 181.8,123.3 185.1,123.8 188.3,129.7 191.6,129.3 194.9,126.8 198.1,130.5 201.4,133.0 204.6,132.7 207.9,128.5 211.1,138.9 214.4,132.9 217.7,133.2 220.9,133.8 224.2,140.7 227.4,139.6 230.7,135.2 234.0,142.9 237.2,140.5 240.5,141.9 243.7,142.5 247.0,150.4 250.2,145.9 253.5,145.1 256.8,141.7 260.0,147.2 263.3,150.9 266.5,149.7 269.8,158.6 273.1,153.5 276.3,150.4 279.6,147.6 282.8,153.1 286.1,156.1 289.3,149.0 292.6,162.6 295.9,148.7 299.1,145.6 302.4,161.3 305.6,157.3 308.9,158.9 312.2,153.9 315.4,168.7 318.7,167.4 321.9,160.8 325.2,159.8 328.4,172.6 331.7,164.9 335.0,157.8 338.2,169.9 341.5,168.9 344.7,165.7 348.0,168.2"/>
+      <text class="tz-mono" x="58" y="197" text-anchor="middle" font-size="8.5">1</text>
+      <text class="tz-mono" x="130.5" y="197" text-anchor="middle" font-size="8.5">10</text>
+      <text class="tz-mono" x="203" y="197" text-anchor="middle" font-size="8.5">100</text>
+      <text class="tz-mono" x="275.5" y="197" text-anchor="middle" font-size="8.5">1K</text>
+      <text class="tz-mono" x="348" y="197" text-anchor="middle" font-size="8.5">10K</text>
+      <rect class="tz-warn" x="184" y="84" width="192" height="30" rx="6"/>
+      <text class="tz-warn-text" x="280" y="103" text-anchor="middle" font-size="8.5">&lt;BOS&gt; 占据低频维稳定打分，挤占中段检索</text>
+      <text class="tz-sub" x="207" y="214" text-anchor="middle" font-size="9">相对距离 Δ = m − n（对数刻度）</text>
 
       <rect class="tz-inner" x="404" y="48" width="372" height="176" rx="12"/>
       <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.5" font-weight="600">② MLA 解耦 RoPE 路径（吸收矩阵避开位置夹层）</text>
@@ -355,6 +374,7 @@
   <li>Bowen Peng et al. (2023). <em>YaRN: Efficient Context Window Extension of Large Language Models</em>. <a href="https://arxiv.org/abs/2309.00071" target="_blank" rel="noopener">arXiv:2309.00071</a></li>
   <li>Guangxuan Xiao et al. (2023). <em>Efficient Streaming Language Models with Attention Sinks</em>. <a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">arXiv:2309.17453</a></li>
   <li>DeepSeek-AI (2024). <em>DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model</em> (MLA &amp; Decoupled RoPE). <a href="https://arxiv.org/abs/2405.04434" target="_blank" rel="noopener">arXiv:2405.04434</a></li>
+  <li>Federico Barbero et al. (2024). <em>Round and Round We Go! What Makes Rotary Positional Encodings Useful?</em> <a href="https://arxiv.org/abs/2410.06205" target="_blank" rel="noopener">arXiv:2410.06205</a></li>
 </ol>
   </article>
 
@@ -389,7 +409,23 @@
 &\Longleftrightarrow \begin{pmatrix} q_1' \\ q_2' \end{pmatrix} = \begin{pmatrix} \cos m\theta & -\sin m\theta \\ \sin m\theta & \cos m\theta \end{pmatrix} \begin{pmatrix} q_1 \\ q_2 \end{pmatrix}
 \end{aligned}$$</p>
 
-<p>Across a full attention head (such as $d_{\text{head}} = 128$), coordinates group into $d/2 = 64$ independent 2D planes rotating at geometrically spaced angular velocities $\theta_i = \mathrm{base}^{-2i/d}$. Because each $2\times 2$ block touches only a pair of dimensions, applying RoPE costs just elementwise $\sin / \cos$ multiplies rather than dense matrix projections.</p>
+<p>Across a full attention head (such as $d_{\text{head}} = 128$), coordinates group into $d/2 = 64$ independent 2D planes rotating at geometrically spaced angular velocities $\theta_i = \mathrm{base}^{-2i/d}$—either in interleaved pairs <code>(2i, 2i+1)</code> (used by RoFormer and MLA) or split-half pairs <code>(i, i+d/2)</code> (common in HuggingFace's <code>rotate_half</code>). Those conventions are isomorphic only when surrounding weights share the exact same pairing, a real kernel pitfall highlighted when DeepSeek-V3.2 noted its Indexer RoPE expects non-interleaved layout while MLA RoPE expects interleaved inputs. Because each $2\times 2$ block is sparse, applying RoPE takes only elementwise $\sin/\cos$ operations:</p>
+
+<pre><code class="language-python">import torch
+
+def apply_rope(x, pos, base=10000.0):
+    half = x.shape[-1] // 2
+    theta = base ** (-torch.arange(half, dtype=x.dtype) / half)
+    ang = pos[:, None] * theta[None, :]
+    x1, x2 = x[..., 0::2], x[..., 1::2]
+    y1 = x1 * ang.cos() - x2 * ang.sin()
+    y2 = x1 * ang.sin() + x2 * ang.cos()
+    return torch.stack((y1, y2), dim=-1).flatten(-2)
+
+v = torch.tensor([[1.0, 0.0, 1.0, 0.0]])
+s1 = (apply_rope(v, torch.tensor([3.])) * apply_rope(v, torch.tensor([1.]))).sum()
+s2 = (apply_rope(v, torch.tensor([103.])) * apply_rope(v, torch.tensor([101.]))).sum()
+assert torch.allclose(s1, s2)  # exact shift invariance</code></pre>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">Calculation</span>
@@ -473,17 +509,17 @@
 
 <p>Using $64$ geometrically separated frequencies serves the same role as hands on a mechanical clock. Fast planes advance rapidly per token, cleanly separating adjacent syntactic dependencies while wrapping every few tokens; slow planes avoid phase ambiguity across thousands of tokens, yet turn too little between neighboring positions to resolve local word order on their own.</p>
 
-<p>With <code>base = 10000, d = 128</code>, the fastest plane rotates at $\theta_0 = 1.0\text{ rad/tok}$ ($\approx 57.3^\circ$) and the slowest turns at $\theta_{63} \approx 0.0001155\text{ rad/tok}$ (one full revolution every ~54,410 tokens; the interactive dial below uses a clean $36.0^\circ/\text{tok}$ demo hand for legibility). If pretraining finishes at 4K context (4,096 tokens), that slowest coordinate pair has only swept across $0^\circ\text{–}27.1^\circ$. Evaluating directly at 16K rotates it into $108.4^\circ$—untrained phase space where attention logits misfire and perplexity spikes.</p>
+<p>With <code>base = 10000, d = 128</code>, the fastest plane rotates at $\theta_0 = 1.0\text{ rad/tok}$ ($\approx 57.3^\circ$) and the slowest turns at $\theta_{63} \approx 0.0001155\text{ rad/tok}$ (one full revolution every ~54,410 tokens; the interactive dial in Figure 2 uses a clean $36.0^\circ/\text{tok}$ demo hand for legibility). If pretraining finishes at 4K context (4,096 tokens), that slowest coordinate pair has only swept across $0^\circ\text{–}27.1^\circ$. Evaluating directly at 16K rotates it into $108.4^\circ$—untrained phase space where attention logits misfire and perplexity spikes.</p>
 
 <p>Tracking a 3-band toy head ($d=6$, extending 4K $\to$ 16K) clarifies how extension recipes differ:</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Band (<code>base=10000</code>)</th><th>Base Speed (4K)</th><th><strong>PI</strong> ($\div 4$ uniformly)</th><th><strong>NTK</strong> ($\text{base}\times 8 \to 80000$)</th><th><strong>YaRN</strong> (wavelength split)</th></tr></thead>
+    <thead><tr><th>Band (<code>base=10000</code>)</th><th>4K Rate</th><th><strong>PI</strong> ($\div 4$)</th><th><strong>NTK</strong> ($\text{base}\times 8$)</th><th><strong>YaRN</strong> (by band)</th></tr></thead>
     <tbody>
-      <tr><td><strong>Fast</strong> ($i=0, \text{base}^0$)</td><td>$1.0$</td><td>$0.25$ (adjacent separation shrinks 4×)</td><td><strong>$1.0$ (unchanged at $i=0$)</strong></td><td><strong>$1.0$ (kept intact)</strong></td></tr>
+      <tr><td><strong>Fast</strong> ($i=0, \text{base}^0$)</td><td>$1.0$</td><td>$0.25$ (4× tighter local step)</td><td><strong>$1.0$ (intact at $i=0$)</strong></td><td><strong>$1.0$ (kept intact)</strong></td></tr>
       <tr><td><strong>Mid</strong> ($i=1, \text{base}^{-1/3}$)</td><td>$0.0464$</td><td>$0.0116$</td><td>$0.0232$ (2× slower)</td><td>Linear ramp $1 \to 1/4$</td></tr>
-      <tr><td><strong>Slow</strong> ($i=2, \text{base}^{-2/3}$)</td><td>$0.00215$</td><td>$0.00054$ (stays inside arc)</td><td><strong>$0.00054$ (4× slower, safe)</strong></td><td><strong>$0.00054$ (PI-scaled)</strong></td></tr>
+      <tr><td><strong>Slow</strong> ($i=2, \text{base}^{-2/3}$)</td><td>$0.00215$</td><td>$0.00054$ (inside 4K arc)</td><td><strong>$0.00054$ (4× slower, safe)</strong></td><td><strong>$0.00054$ (PI-scaled)</strong></td></tr>
     </tbody>
   </table>
 </div>
@@ -544,15 +580,17 @@
 
 <h4 id="en-s3-1">3.1 Long-Range Decay Penalizes Distant Exact Matches</h4>
 
-<p>For aligned vectors across bands ($q = k = \mathbf{1}$), the rotated score behaves roughly like $\sum_i \cos(\Delta \theta_i)$. Near $\Delta = 0$, every cosine reinforces at $+1$; at large $\Delta$, rotating planes drift out of phase and partially cancel, producing a decaying upper bound via Abel summation. While helpful as a recency prior on short text, this decay systematically penalizes distant verbatim matches in needle-in-a-haystack retrieval.</p>
+<p>A natural puzzle arises right at the cosine formula: each individual rotation plane contributes $\cos(\Delta\theta_i)$, which is strictly periodic—so why doesn't the inner product simply oscillate back up at large distances instead of decaying?</p>
 
-<h4 id="en-s3-2">3.2 Attention Sinks Occupy the Low-Frequency Channels</h4>
+<p>For aligned vectors across bands ($q = k = \mathbf{1}$), the rotated score sums $\sum_i \cos(\Delta \theta_i)$. Near $\Delta = 0$, every cosine reinforces at $+1$; at large $\Delta$, rotating planes spin at geometrically distinct rates and fall out of phase (as plotted directly in Figure 3), yielding a decaying upper bound via Abel summation. Barbero et al. (2024) clarify two important refinements: finite discrete frequencies prevent strictly monotonic decay everywhere, and trained transformers specialize RoPE bands—high-frequency dims drive sharp local positional heads, whereas slow-frequency dims carry non-trivial semantic content alongside distance decay.</p>
 
-<p>Because Softmax weights sum to $1$, functional tokens requiring little context dump spare probability mass onto <code>&lt;BOS&gt;</code> at position $0$ (Xiao et al., 2023). RoPE reserves no unrotated dimensions inside the 128-dim head, so keeping high positive alignment toward <code>&lt;BOS&gt;</code> across thousands of tokens without sign flips forces the model to store large anchor magnitudes in the slowest-rotating dimensions:</p>
+<h4 id="en-s3-2">3.2 Attention Sinks Crowd Slow Semantic Channels (and Partial RoPE)</h4>
+
+<p>Because Softmax weights sum to $1$ under causal masking, functional tokens requiring little context dump spare probability mass onto <code>&lt;BOS&gt;</code> at position $0$ (Xiao et al., 2023)—a mechanism rooted in causal Softmax normalization rather than RoPE alone, so it also appears in NoPE layers. Standard full-head RoPE compounds the problem because it leaves no unrotated channels: keeping positive alignment toward <code>&lt;BOS&gt;</code> across thousands of tokens without sign flips forces the model to store large anchor magnitudes in the slowest-rotating dimensions:</p>
 
 <p>$$k_{\text{BOS}} = [0, 0,\; \mathbf{10, 0}], \qquad q_{\text{of}} = [0, 0,\; \mathbf{10, 0}] \implies q_{\text{of}}^\top k_{\text{BOS}} = \mathbf{+100}$$</p>
 
-<p>That persistent <code>&lt;BOS&gt;</code> anchor crowds out subtle long-range retrieval features sharing the exact same slow planes, contributing to mid-context recall degradation. Several recent architectures sidestep this conflict by moving the sink into an explicit learnable scalar logit outside the rotated space.</p>
+<p>That persistent <code>&lt;BOS&gt;</code> anchor crowds out subtle long-range semantic features sharing the same slow planes. Recent architectures address this in two ways: adding a per-head sigmoid output gate right after SDPA (as in Qwen3-Next) to suppress massive sink activations, or switching to <strong>Partial RoPE (<code>p-RoPE</code>)</strong> so only the fastest $25\%\text{–}50\%$ of head dimensions rotate (e.g., 25% RoPE in Qwen3-Next and 50% Half-RoPE on local SWA in Marin 535B), reserving slow dimensions for unrotated semantic matching.</p>
 
 <h4 id="en-s3-3">3.3 Breaking Matrix Absorption in MLA</h4>
 
@@ -595,17 +633,18 @@
 
       <rect class="tz-inner" x="24" y="48" width="366" height="176" rx="12"/>
       <text class="tz-label" x="207" y="68" text-anchor="middle" font-size="10.5" font-weight="600">1. Long-Range Upper Bound vs. Distance</text>
-      <line x1="56" y1="180" x2="366" y2="180" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="56" y1="78" x2="56" y2="180" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.2" points="62,82 110,94 156,112 198,136 248,154 298,166 350,174"/>
-      <text class="tz-mono" x="64" y="193" text-anchor="middle" font-size="8.5">1</text>
-      <text class="tz-mono" x="132" y="193" text-anchor="middle" font-size="8.5">10</text>
-      <text class="tz-mono" x="200" y="193" text-anchor="middle" font-size="8.5">100</text>
-      <text class="tz-mono" x="268" y="193" text-anchor="middle" font-size="8.5">1K</text>
-      <text class="tz-mono" x="336" y="193" text-anchor="middle" font-size="8.5">10K</text>
-      <rect class="tz-warn" x="184" y="96" width="176" height="32" rx="6"/>
-      <text class="tz-warn-text" x="272" y="116" text-anchor="middle" font-size="8.5">&lt;BOS&gt; crowds slow dims</text>
-      <text class="tz-sub" x="207" y="212" text-anchor="middle" font-size="9">Relative distance Δ = m − n (log scale)</text>
+      <line x1="58" y1="166" x2="364" y2="166" stroke="var(--tz-edge-muted)" stroke-width="1" stroke-dasharray="3 3"/>
+      <line x1="58" y1="184" x2="366" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="58" y1="78" x2="58" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.1" points="58.0,88.4 61.3,88.9 64.5,89.5 67.8,90.3 71.0,91.1 74.3,92.2 77.6,93.3 80.8,94.7 84.1,96.2 87.3,97.9 90.6,99.7 93.8,101.5 97.1,103.2 100.4,104.7 103.6,106.0 106.9,106.8 110.1,107.1 113.4,107.2 116.7,107.2 119.9,107.6 123.2,108.7 126.4,110.4 129.7,112.2 132.9,113.0 136.2,113.0 139.5,113.4 142.7,115.1 146.0,116.5 149.2,116.5 152.5,117.4 155.8,119.2 159.0,118.9 162.3,121.0 165.5,120.6 168.8,123.2 172.0,121.9 175.3,124.4 178.6,127.0 181.8,123.3 185.1,123.8 188.3,129.7 191.6,129.3 194.9,126.8 198.1,130.5 201.4,133.0 204.6,132.7 207.9,128.5 211.1,138.9 214.4,132.9 217.7,133.2 220.9,133.8 224.2,140.7 227.4,139.6 230.7,135.2 234.0,142.9 237.2,140.5 240.5,141.9 243.7,142.5 247.0,150.4 250.2,145.9 253.5,145.1 256.8,141.7 260.0,147.2 263.3,150.9 266.5,149.7 269.8,158.6 273.1,153.5 276.3,150.4 279.6,147.6 282.8,153.1 286.1,156.1 289.3,149.0 292.6,162.6 295.9,148.7 299.1,145.6 302.4,161.3 305.6,157.3 308.9,158.9 312.2,153.9 315.4,168.7 318.7,167.4 321.9,160.8 325.2,159.8 328.4,172.6 331.7,164.9 335.0,157.8 338.2,169.9 341.5,168.9 344.7,165.7 348.0,168.2"/>
+      <text class="tz-mono" x="58" y="197" text-anchor="middle" font-size="8.5">1</text>
+      <text class="tz-mono" x="130.5" y="197" text-anchor="middle" font-size="8.5">10</text>
+      <text class="tz-mono" x="203" y="197" text-anchor="middle" font-size="8.5">100</text>
+      <text class="tz-mono" x="275.5" y="197" text-anchor="middle" font-size="8.5">1K</text>
+      <text class="tz-mono" x="348" y="197" text-anchor="middle" font-size="8.5">10K</text>
+      <rect class="tz-warn" x="184" y="84" width="192" height="30" rx="6"/>
+      <text class="tz-warn-text" x="280" y="103" text-anchor="middle" font-size="8.5">&lt;BOS&gt; crowds slow dims</text>
+      <text class="tz-sub" x="207" y="214" text-anchor="middle" font-size="9">Relative distance Δ = m − n (log scale)</text>
 
       <rect class="tz-inner" x="404" y="48" width="372" height="176" rx="12"/>
       <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.5" font-weight="600">2. MLA Decoupled RoPE (Keeps W_UK Absorption Valid)</text>
@@ -638,6 +677,7 @@
   <li>Bowen Peng et al. (2023). <em>YaRN: Efficient Context Window Extension of Large Language Models</em>. <a href="https://arxiv.org/abs/2309.00071" target="_blank" rel="noopener">arXiv:2309.00071</a></li>
   <li>Guangxuan Xiao et al. (2023). <em>Efficient Streaming Language Models with Attention Sinks</em>. <a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">arXiv:2309.17453</a></li>
   <li>DeepSeek-AI (2024). <em>DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model</em> (MLA &amp; Decoupled RoPE). <a href="https://arxiv.org/abs/2405.04434" target="_blank" rel="noopener">arXiv:2405.04434</a></li>
+  <li>Federico Barbero et al. (2024). <em>Round and Round We Go! What Makes Rotary Positional Encodings Useful?</em> <a href="https://arxiv.org/abs/2410.06205" target="_blank" rel="noopener">arXiv:2410.06205</a></li>
 </ol>
   </article>
 
@@ -648,7 +688,7 @@
 <script>
   (function () {
     var titles = { zh: 'RoPE 旋转位置编码的推导与长上下文边界', en: 'Rotary Position Embeddings: Derivation and Long-Context Limits' };
-    var pills = { zh: 'LLM 架构（2）', en: 'LLM Architecture (2)' };
+    var pills = { zh: 'LLM 架构', en: 'LLM Architecture' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

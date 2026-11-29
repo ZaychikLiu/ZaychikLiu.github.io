@@ -217,7 +217,7 @@
   }
 
   var trackNames = {
-    'llm-arch': { zh: 'LLM 架构笔记（全部 12 篇）', en: 'LLM Architecture Notes (All 12)' }
+    'llm-arch': { zh: 'LLM 架构', en: 'LLM Architecture' }
   };
 
   function renderPostNav() {
@@ -237,7 +237,7 @@
     } else if (curPost && trackNames[curPost.series]) {
       html +=
         '<a class="post-nav-card is-prev" href="../../?cat=' + encodeURIComponent(curPost.series) + '">' +
-        '<span class="post-nav-dir">' + (lang === 'zh' ? '← 系列目录' : '← Series Index') + '</span>' +
+        '<span class="post-nav-dir">' + (lang === 'zh' ? '← 分类目录' : '← Category Index') + '</span>' +
         '<span class="post-nav-title">' + trackNames[curPost.series][lang] + '</span>' +
         '</a>';
     } else {

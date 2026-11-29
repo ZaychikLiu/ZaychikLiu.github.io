@@ -21,14 +21,14 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130a">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (11)</a>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
     <h1 id="post-title">KV Cache Compression for Long-Context and Looped Inference</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
@@ -78,7 +78,7 @@
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>综合<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">第 8 篇显存算术</a>与<a href="../prefill-activations-and-chunked-io/?lang=zh">第 9 篇 Prefill 显存分析</a>得到的结论十分一致：第一，当并发或上下文突破几万词元后，真正占满系统 HBM 的不是模型权重，而是随层数与序列长度线性扩张的持久 KV Cache；第二，朴素权重循环虽然缩小了物理参数文件，却依然为 $R$ 轮迭代各自写满全长 KV Cache，同时在单请求解码期被迫将核心权重从 HBM 重复流式加载 $R$ 遍。</p>
+<p>从<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">大模型显存算术</a>与<a href="../prefill-activations-and-chunked-io/?lang=zh">长上下文 Prefill 激活峰值</a>的核算可以看出两点一致的结论：第一，当并发或上下文突破几万词元后，真正占满系统 HBM 的不是模型权重，而是随层数与序列长度线性扩张的持久 KV Cache；第二，朴素权重循环虽然缩小了物理参数文件，却依然为 $R$ 轮迭代各自写满全长 KV Cache，同时在单请求解码期被迫将核心权重从 HBM 重复流式加载 $R$ 遍。</p>
 
 <p>为了同时应对这两个限制，架构研究者分别沿着“削减序列内部的状态规模”、“削减跨物理层缓存副本数”以及“复用轮间状态与错位批处理”三条路径设计了一系列压缩机制。本文先将三类基础序列混合器置于同一张度量坐标系中比较，再深入拆解 YOCO 的 $30.3\times$ 预填充加速机理，最后聚焦于直接服务于 Loop 架构的四套专用方案：精确两行 LSE 合并、G-SWA、Parallel Loop Transformer（PLT）以及 FlashLoop。</p>
 
@@ -90,11 +90,11 @@
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>维度</th><th>全连接 Softmax 注意力</th><th>滑动窗口注意力（SWA）</th><th>线性注意力与状态空间（RetNet / GDN / KDA）</th></tr></thead>
+    <thead><tr><th>对比维度</th><th>全连接 Softmax</th><th>滑窗 SWA</th><th>线性注意力 (RetNet / GDN / KDA)</th></tr></thead>
     <tbody>
-      <tr><td><strong>状态驻留复杂度</strong></td><td>随上下文长度线性增长 $O(N)$</td><td>固定尺寸环形缓冲区，$O(W)$ 即 $O(1)$</td><td>固定维度关联状态矩阵 $d_k \times d_v$，$O(1)$</td></tr>
-      <tr><td><strong>Prefill / Decode 算力</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(NW)$ / $O(W)$</td><td>Prefill $O(NC^2 + NCd + Nd^2)$（Chunked WY）/ Decode $O(d^2)$</td></tr>
-      <tr><td><strong>任意距离检索保真度</strong></td><td>支持任意位置精确键值回查</td><td>仅能直接检索最近 $W$ 个词元</td><td>写入容量受限于正交特征槽位数 $d_k$</td></tr>
+      <tr><td><strong>状态显存增长</strong></td><td>线性增长 $O(N)$</td><td>环形缓冲区 $O(W)$ ($O(1)$)</td><td>固定 $d_k \times d_v$ 矩阵 ($O(1)$)</td></tr>
+      <tr><td><strong>Prefill / Decode</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(NW)$ / $O(W)$</td><td>Chunked WY $O(NC^2 + Nd^2)$ / $O(d^2)$</td></tr>
+      <tr><td><strong>远距精确检索</strong></td><td>任意距离精确键值回查</td><td>仅限最近 $W$ 个词元</td><td>写入容量受限于正交特征槽位 $d_k$</td></tr>
     </tbody>
   </table>
 </div>
@@ -205,13 +205,17 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
   <p><strong>手算核对</strong>：假定全局支路输出与缩放对数为 $O_1 = 2.0,\; m_1 = 10.0$，局部滑窗支路为 $O_2 = 6.0,\; m_2 = 8.0$。差值 $m_1 - m_2 = 2.0$，代入 Sigmoid 得 $w_1 = \sigma(2.0) = \frac{1}{1 + e^{-2}} \approx \mathbf{0.8808}$，$w_2 = 1 - w_1 \approx \mathbf{0.1192}$，精确融合输出即为 $O_{\text{exact}} = 0.8808 \times 2.0 + 0.1192 \times 6.0 = \mathbf{2.4768}$，无需任何多余全局张量拷贝。</p>
 </div>
 
+<pre><code class="language-python"># Exact FlashAttention branch merge (zero KV concat)
+w1 = torch.sigmoid(lse_global - lse_local).unsqueeze(-1)
+out_exact = w1 * out_global + (1.0 - w1) * out_local</code></pre>
+
 <h4 id="zh-s3-2">3.2 G-SWA：以特征依赖门控修正长序列 LSE 漂移</h4>
 
 <p>虽然 LSE 合并在有限长度下数值精确，但 <strong>Parallel Loop Transformer（Wu et al., 2025）</strong> 论文同时指出其在超长序列上的动态偏差隐患：随着上下文总长 $N$ 扩大，全局支路的对数和分母 $m_1 = \log\sum_{j=1}^N \exp(q^\top k_j / \sqrt{d})$ 会自然呈现出近似 $\mathcal{O}(\log N)$ 的基准抬升。根据上面的权重式 $w_2 = \sigma(m_2 - m_1)$，这一抬升会随着对话变长把局部精细滑窗的权重占比越压越小。为此作者提出 <strong>G-SWA（Gated Sliding Window Attention）</strong>，改用基于当前隐藏态计算出的可学习门控标量 $g_t = \sigma(w_g^\top h_t)$ 替代固有对数差值，写出 $O_{\text{G-SWA}} = g_t O_1 + (1 - g_t) O_2$，使局部修正权重不再被动随 $N$ 衰减。当然，这种改动将门控与表示分布深层耦合进预训练参数里，不像 LSE 那样能直接免训练用于既有检查点。</p>
 
 <h4 id="zh-s3-3">3.3 PLT：时空错位批处理突破单请求 HBM 权重读取瓶颈</h4>
 
-<p><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">第 8 篇</a>遗留的关键瓶颈是：单请求 $B = 1$ 下循环核心仍然装不进 $50\text{ MB}$ L2，把核心循环 $R$ 遍总计读出的 HBM 权重字节依然等于 $R \times (M_W / R) = M_W$。<strong>PLT（Parallel Loop Transformer, Wu et al., 2025）</strong> 用一种简洁的<strong>流水线式错位批处理</strong>改写了循环执行图，从调度层化解这一访存困局：</p>
+<p>单请求 $B = 1$ 循环解码的核心带宽瓶颈在于（详见<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">大模型显存算术与循环解码的带宽瓶颈</a>）：循环核心仍然装不进 $50\text{ MB}$ L2，把核心循环 $R$ 遍总计读出的 HBM 权重字节依然等于 $R \times (M_W / R) = M_W$。<strong>PLT（Parallel Loop Transformer, Wu et al., 2025）</strong> 用一种简洁的<strong>流水线式错位批处理</strong>改写了循环执行图，从调度层化解这一访存困局：</p>
 
 <p>在生成第 $t+1$ 个词元的同一次 GPU 前向传播中，调度器把 3 个连续相邻位置处于不同迭代步的状态拼成同一批尺寸为 $R$ 的输入张量并发推进：当前最新位置 $x_t$ 进入第 1 轮循环计算 $h_t^{(1)}$，前一位置的状态 $h_{t-1}^{(1)}$ 并行运行第 2 轮得到 $h_{t-1}^{(2)}$，再前一个位置的状态 $h_{t-2}^{(2)}$ 同步执行第 3 轮算出 $h_{t-2}^{(3)}$；随后把三组在序列因果方向均合法的潜向量聚合投影去预测 $x_{t+1}$。于是 GPU 在单个吐词步内<strong>只需要跨越 HBM 总线完整流式读取 1 遍缩小的物理核心权重 $M_W / R$</strong>（配合仅首轮维护的全局 KV），就能把 $R$ 个不同循环轮次打包喂满矩阵乘单元，将单请求权重访存量实打实压缩至非循环等价深度的 $1/R$。需要付出的架构妥协则是最新传入的词元 $x_t$ 尚未经过深层迭代——仅经历了 1 轮特征抽取就参与当前步联合预测，等效依赖结构略微变浅。</p>
 
@@ -342,7 +346,7 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>The memory accounting in <a href="../llm-memory-arithmetic-and-loop-bandwidth/">Part 8</a> and <a href="../prefill-activations-and-chunked-io/">Part 9</a> points to two persistent bottlenecks in modern LLM serving. First, once sequence length or batch concurrency grows, resident KV Cache eclipses static weights as the primary consumer of HBM. Second, weight-tied looped Transformers cut parameter storage $R\times$, yet naive execution still allocates $R$ distinct layers of full-length KV Cache per physical block and re-streams the core weights $R$ times over HBM during batch-1 decoding.</p>
+<p>Memory accounting for <a href="../llm-memory-arithmetic-and-loop-bandwidth/">LLM serving memory and looped bandwidth</a> and <a href="../prefill-activations-and-chunked-io/">long-context Prefill activations</a> points to two persistent bottlenecks in modern LLM serving. First, once sequence length or batch concurrency grows, resident KV Cache eclipses static weights as the primary consumer of HBM. Second, weight-tied looped Transformers cut parameter storage $R\times$, yet naive execution still allocates $R$ distinct layers of full-length KV Cache per physical block and re-streams the core weights $R$ times over HBM during batch-1 decoding.</p>
 
 <p>Research addressing these limits spans three orthogonal directions: bounded-state sequence mixers, cross-layer cache reuse (exemplified by YOCO), and specialized loop-aware cache/scheduling schemes—exact Log-Sum-Exp (LSE) fusion, G-SWA, Parallel Loop Transformer (PLT), and FlashLoop.</p>
 
@@ -354,11 +358,11 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Dimension</th><th>Full Softmax Attention</th><th>Sliding Window Attention (SWA)</th><th>Linear Attention / State Space (RetNet / GDN / KDA)</th></tr></thead>
+    <thead><tr><th>Dimension</th><th>Full Softmax</th><th>Sliding Window (SWA)</th><th>Linear / State-Space (GDN / KDA)</th></tr></thead>
     <tbody>
-      <tr><td><strong>State Memory Scaling</strong></td><td>Linear in context length, $O(N)$</td><td>Fixed ring buffer of width $W$, $O(1)$</td><td>Fixed matrix state $d_k \times d_v$, $O(1)$</td></tr>
-      <tr><td><strong>Prefill / Decode Compute</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(NW)$ / $O(W)$</td><td>Prefill $O(NC^2 + NCd + Nd^2)$ (Chunked WY) / Decode $O(d^2)$</td></tr>
-      <tr><td><strong>Exact Retrieval Fidelity</strong></td><td>Unbounded exact key-value recall</td><td>Limited to trailing $W$ tokens</td><td>Bounded by finite orthogonal capacity $d_k$</td></tr>
+      <tr><td><strong>State Scaling</strong></td><td>Linear in length, $O(N)$</td><td>Fixed ring buffer $O(W)$, $O(1)$</td><td>Fixed $d_k \times d_v$ matrix, $O(1)$</td></tr>
+      <tr><td><strong>Prefill / Decode</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(NW)$ / $O(W)$</td><td>$O(NC^2 + Nd^2)$ / $O(d^2)$</td></tr>
+      <tr><td><strong>Recall Fidelity</strong></td><td>Arbitrary exact recall</td><td>Trailing $W$ tokens only</td><td>Bounded by orthogonal slots $d_k$</td></tr>
     </tbody>
   </table>
 </div>
@@ -467,13 +471,17 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
   <p><strong>Numerical verification</strong>: With global branch $(O_1 = 2.0,\; m_1 = 10.0)$ and local window $(O_2 = 6.0,\; m_2 = 8.0)$, $m_1 - m_2 = 2.0$ gives $w_1 = \sigma(2.0) = \frac{1}{1 + e^{-2}} \approx \mathbf{0.8808}$ and $w_2 \approx \mathbf{0.1192}$. Exact merged output evaluates to $O_{\text{exact}} = 0.8808 \times 2.0 + 0.1192 \times 6.0 = \mathbf{2.4768}$ with zero buffer concatenation.</p>
 </div>
 
+<pre><code class="language-python"># Exact FlashAttention branch merge (zero KV concat)
+w1 = torch.sigmoid(lse_global - lse_local).unsqueeze(-1)
+out_exact = w1 * out_global + (1.0 - w1) * out_local</code></pre>
+
 <h4 id="en-s3-2">3.2 G-SWA: Learned Gating Against Long-Context LSE Drift</h4>
 
 <p>Although exact LSE merging is mathematically lossless, <strong>Parallel Loop Transformer</strong> (Wu et al., 2025) highlights an asymptotic quirk on ultra-long contexts: as context length $N$ expands, the global denominator $m_1 = \log\sum_{j=1}^N \exp(q^\top k_j / \sqrt{d})$ drifts upward at roughly $\mathcal{O}(\log N)$, progressively shrinking the local window weight $w_2 = \sigma(m_2 - m_1)$ regardless of local token relevance. <strong>G-SWA (Gated Sliding Window Attention)</strong> replaces $\sigma(m_1 - m_2)$ with a learned hidden-state gate $g_t = \sigma(w_g^\top h_t)$, emitting $O_{\text{G-SWA}} = g_t O_1 + (1 - g_t) O_2$. G-SWA preserves local sensitivity across arbitrarily long sequences, though unlike LSE merging it requires training the gating parameters end-to-end rather than applying post-hoc.</p>
 
 <h4 id="en-s3-3">3.3 PLT: Cross-Pass Pipelined Batching Against the HBM Bandwidth Wall</h4>
 
-<p>Recall from <a href="../llm-memory-arithmetic-and-loop-bandwidth/">Part 8</a> that looping a multi-gigabyte core $R$ times for $B=1$ Decode misses the $50\text{ MB}$ H100 L2 cache on every pass and still transfers $R \times (M_W/R) = M_W$ weight bytes from HBM. <strong>PLT (Parallel Loop Transformer)</strong> (Wu et al., 2025) restructures the computation graph across consecutive sequence positions so all $R$ loop depths execute concurrently inside a single forward pass: while the current token $x_t$ computes loop pass 1 ($h_t^{(1)}$), position $t-1$'s cached state simultaneously runs pass 2 ($h_{t-1}^{(2)}$), and position $t-2$ runs pass 3 ($h_{t-2}^{(3)}$), combining those $R$ causally aligned streams to predict $x_{t+1}$.</p>
+<p>As analyzed in <a href="../llm-memory-arithmetic-and-loop-bandwidth/">LLM Memory Arithmetic and the Looped Decode Bandwidth Bound</a>, looping a multi-gigabyte core $R$ times for $B=1$ Decode misses the $50\text{ MB}$ H100 L2 cache on every pass and still transfers $R \times (M_W/R) = M_W$ weight bytes from HBM. <strong>PLT (Parallel Loop Transformer)</strong> (Wu et al., 2025) restructures the computation graph across consecutive sequence positions so all $R$ loop depths execute concurrently inside a single forward pass: while the current token $x_t$ computes loop pass 1 ($h_t^{(1)}$), position $t-1$'s cached state simultaneously runs pass 2 ($h_{t-1}^{(2)}$), and position $t-2$ runs pass 3 ($h_{t-2}^{(3)}$), combining those $R$ causally aligned streams to predict $x_{t+1}$.</p>
 
 <p>Because all $R$ passes sit inside the same batched GEMM, the GPU <strong>streams the compressed core weights $M_W / R$ from HBM only once per generated token</strong> (paired with first-pass global KV caching), achieving an actual $1/R$ reduction in single-request weight I/O. The tradeoff is slightly shallower processing for the newest token $x_t$, which participates in the combined readout after only a single physical pass.</p>
 
@@ -608,7 +616,7 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 <script>
   (function () {
     var titles = { zh: '长上下文与循环推理中的 KV Cache 压缩', en: 'KV Cache Compression for Long-Context and Looped Inference' };
-    var pills = { zh: 'LLM 架构（11）', en: 'LLM Architecture (11)' };
+    var pills = { zh: 'LLM 架构', en: 'LLM Architecture' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

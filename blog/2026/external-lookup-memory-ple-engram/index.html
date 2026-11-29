@@ -21,14 +21,14 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130a">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (12)</a>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
     <h1 id="post-title">Offloading Memorization to Static Lookup Tables</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
@@ -76,7 +76,12 @@
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>无论是将参数裁剪至 $3\text{B}\text{–}4\text{B}$ 的端侧模型，还是通过权重循环削减物理层数的循环 Transformer，在压缩参数后最早出现性能滑坡的能力往往不是基础句法规则，而是高频多词实体属性、固定成语搭配以及百科型事实关联等<strong>静态记忆能力</strong>。回溯前文的分析不难解释这一现象：在标准 Transformer 中，FFN 层占据了非嵌入参数总量的约 $80\%$（以 LLaMA-3 8B 计，FFN 占比约 $80.8\%$），实际上同时兼任着“通用非线性运算”与“大规模静态键值记忆存储”两重职能。削去独立层权重，等同于把庞大的参数字典一并缩水。</p>
 
-<p>既然算术组合与静态检索在计算性质上高度可分，近年来一条逐渐清晰的新稀疏轴（<strong>条件记忆，Conditional Memory</strong>）提出把静态词汇-短语知识剥离出昂贵的 GPU 矩阵乘法，移入低算力代价的外部大规模嵌入查表。本文沿 <strong>PLE → SCONE → STEM → Engram</strong> 的机制演进梳理公式推导，并按系统工程视角核算主存卸载下的 PCIe 异步预取重叠边界与训练期优化器驻留约束。</p>
+<p>既然算术组合与静态检索在计算性质上高度可分，近年来一条逐渐清晰的新稀疏轴（<strong>条件记忆，Conditional Memory</strong>）提出把静态词汇-短语知识剥离出昂贵的 GPU 矩阵乘法，移入低算力代价的外部大规模嵌入查表。本文沿 <strong>PLE → SCONE → STEM → Engram</strong> 的机制演进梳理公式推导，并结合实测部署规模（如 <strong>Gemma 3n PLE</strong> 仅靠每层 <code>[262144, 256]</code> 的 int8 查表在 30 层合计外置约 $2.01\text{B}$ 参数、单 token 仅需流式拉取约 $8\text{K}$ 参数，以及 <strong>DeepSeek-V4.1-Flash</strong> 的 <code>552B + 196B Engram</code>、<strong>LongCat 2.0</strong> 的 <code>135B</code> N-gram 表实践）核算主存卸载下的 PCIe 异步预取重叠边界与训练期优化器驻留约束。</p>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">边界注意</span>
+  <p><strong>架构分离收益的实证信号</strong>：将早层静态事实查表移入条件记忆后，主干早期注意力和 FFN 不必反复“重构”固定短语特征，从而释放有效深度用于长程推理与多跳检索——以 <strong>27B</strong> 规模对比为例，引入 Engram 后长上下文多检索基准 MQ-NIAH 得分由 <strong>$84.2 \to 97.0$</strong>。</p>
+</div>
 
 <hr>
 
@@ -87,7 +92,14 @@
 <ol>
   <li><strong>逐层单词元查表：PLE（Per-Layer Embeddings, Gemma 3n）</strong>：最直观的方案是为每一物理层 $\ell$ 各自配备一张独立词表嵌入矩阵 $E^{(\ell)} \in \mathbb{R}^{V \times d_e}$，直接根据当前位置的离散索引 <code>token_id</code> 查出对应向量 $e_t = E^{(\ell)}[\text{token\_id}]$ 并通过门控加回主干残差流。PLE 几乎不消耗矩阵乘算力却大幅扩增了每层的词法独立容量；但其缺陷也很快显现——BPE 分词器的单个 <code>token_id</code> 无法覆盖跨越多子词的整体短语（例如 <code>&quot;New York Times&quot;</code> 被拆为三个孤立子词后，单靠逐词索引无法在查表阶段识别该三词实体整体含义）。</li>
   <li><strong>辅助模型预缓存短语：SCONE（Yu et al., 2025）</strong>：为了把多词短语语境纳入查表，SCONE 提前利用辅助语言模型为高频连续 N-gram 计算好带局部语境的特征表示，写入驻留于主机内存的庞大静态索引表。在推理主干计算期间按输入子段批量检出拼入主干，论文结果显示仅保留 <strong>1B 常驻 GPU 参数</strong>的模型在相等推理浮点预算下即可在多类任务上超过 <strong>1.9B 稠密基线</strong>。代价是需要额外的双模型协同准备流程，且表项表征冻结于预计算时刻。</li>
-  <li><strong>直插 SwiGLU 内部替换升维：STEM（Sadhukhan et al., 2026）</strong>：上述方案多以旁路或门控加法接入残差流，而 <strong>STEM</strong> 直接在算子内部改写 SwiGLU 公式：完全删除密集且宽大的升维线性投影矩阵 $W_\ell^{(u)}$，替换为以词元下标查出的逐层可训嵌入向量 $U_\ell[t] \in \mathbb{R}^{d_{\text{ff}}}$： $$\mathbf{y}_\ell = W_\ell^{(d)} \left( \mathrm{SiLU}\big(W_\ell^{(g)} \mathbf{x}_\ell\big) \odot U_\ell[t] \right)$$ 这一结构改写直接省去了每个 FFN 中约三分之一的参数量与乘法计算，同时把静态记忆显式定位在独立词表行 $U_\ell[t]$ 内，方便后续对特定词条做可解释诊断与逐行事实编辑，但仍受限于单个 <code>token_id</code> 粒度。</li>
+  <li><strong>直插 SwiGLU 内部替换升维：STEM（Sadhukhan et al., 2026）</strong>：上述方案多以旁路或门控加法接入残差流，而 <strong>STEM</strong> 直接在算子内部改写 SwiGLU 公式：完全删除密集且宽大的升维线性投影矩阵 $W_\ell^{(u)}$，替换为以词元下标查出的逐层可训嵌入向量 $U_\ell[t] \in \mathbb{R}^{d_{\text{ff}}}$：</li>
+</ol>
+
+<p>$$\mathbf{y}_\ell = W_\ell^{(d)} \left( \mathrm{SiLU}\big(W_\ell^{(g)} \mathbf{x}_\ell\big) \odot U_\ell[t] \right)$$</p>
+
+<p>这一结构改写直接省去了每个 FFN 中约三分之一的参数量与乘法计算，同时把静态记忆显式定位在独立词表行 $U_\ell[t]$ 内，方便后续对特定词条做可解释诊断与逐行事实编辑，但仍受限于单个 <code>token_id</code> 粒度。</p>
+
+<ol>
   <li><strong>N-gram 多头哈希 + 上下文相关性门控：Engram（DeepSeek-AI &amp; Peking University, 2026）</strong>：若要无需辅助大模型预处理、直接由输入端生索引出海量 2-gram 与 3-gram 短语组合，面对高达 $|\mathcal{V}|^3$ 量级的词组空间根本无法建立无冲突全表。<strong>Engram</strong> 用三步组合解决了“N-gram 组合爆炸”与“哈希碰撞污染”矛盾：</li>
 </ol>
 
@@ -191,21 +203,34 @@ h_t^{(l+1)} &= h_t^{(l)} + \Delta h_t^{\text{mem}}
   <li><strong>训练期静态优化器显存仍按全表驻留</strong>：这是外挂查表路线在预训练算力经济性上常被忽略的反作用项。尽管前反向每批只激活和更新 $\mathcal{O}(T \cdot K_{\text{hash}})$ 个稀疏嵌入行，但只要使用标准分布式训练框架与 <strong>AdamW 优化器</strong>，大表每一个槽位都必须维护 FP32 主权重以及一阶、二阶动量 $(m, v)$。这迫使集群依然要为静态表保有与参数全表成正比的 <strong>$\mathcal{O}(M d_e)$ 优化器状态内存</strong>（除非专门为稀疏嵌入表定制 CPU 异步优化器卸载与异步更新机制，进一步增加集群软件复杂度）。</li>
 </ul>
 
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>Prefill 带宽算术拐点（$T_{\text{uniq}} = 8{,}192,\; K_{\text{hash}} d_e = 1024$，BF16）</strong>：此时单步须经 PCIe 跨总线聚集搬运 $2 \times 8{,}192 \times 1{,}024 = \mathbf{16\text{ MiB}}$；即便按整块连续峰值 $50\text{ GB/s}$ 计算，纯总线传输也跃升至约 <strong>$328\,\mu\text{s}$</strong>，叠加上千次非连续主机 DDR 随机读取与队列延迟，时间成本会直接撞上并反超前面两层的 GPU 计算遮盖窗口。</p>
+</div>
+
+<pre><code class="language-python">prefetch_stream = torch.cuda.Stream()
+with torch.cuda.stream(prefetch_stream):  # Launch at t=0
+    pinned_buf = host_table[uniq_slots].pin_memory()
+    gpu_slots.copy_(pinned_buf, non_blocking=True)
+h = layer1(layer0(x))                     # Overlaps DMA
+torch.cuda.current_stream().wait_stream(prefetch_stream)
+h = engram_fuse(h, gpu_slots)</code></pre>
+
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>系统与显存开销项</th><th>8B 全稠密基线模型</th><th>4B 推理计算主干 + 4B 外部查表（PLE / Engram）</th></tr></thead>
+    <thead><tr><th>系统资源维度</th><th>8B 全稠密基线</th><th>4B 主干 + 4B 外部查表</th></tr></thead>
     <tbody>
-      <tr><td><strong>持久化总参数量</strong></td><td>$8\text{B}$</td><td>仍为 $8\text{B}$（静态知识只是迁移载体，总规模不变）</td></tr>
-      <tr><td><strong>每 token 活跃 FLOPs</strong></td><td>全量 $8\text{B}$ 矩阵乘算力</td><td>计算量降至 $4\text{B}$ 主干，门控与短卷积算力极小</td></tr>
-      <tr><td><strong>推理 GPU HBM 热显存</strong></td><td>$8\text{B}$ 须全部常驻 GPU HBM</td><td>主干 $4\text{B}$ 驻留 HBM；查表 $4\text{B}$ 卸载至大容量 Host RAM 或闪存</td></tr>
-      <tr><td><strong>预训练期优化器内存</strong></td><td>$8\text{B} \times 16\text{ B/param}$</td><td>虽然只更新稀疏命中的行，<strong>全表 AdamW 状态仍须按 $\mathcal{O}(M d_e)$ 驻留或分级卸载</strong></td></tr>
+      <tr><td><strong>总参数规模</strong></td><td>$8\text{B}$</td><td>仍为 $8\text{B}$（知识迁移，总量不变）</td></tr>
+      <tr><td><strong>每词活跃 FLOPs</strong></td><td>全量 $8\text{B}$ 矩阵乘</td><td>降至 $4\text{B}$ 主干；门控与短卷积开销极小</td></tr>
+      <tr><td><strong>推理 HBM 常驻</strong></td><td>$8\text{B}$ 全驻留 HBM</td><td>$4\text{B}$ 在 HBM；$4\text{B}$ 卸至 Host RAM / 闪存</td></tr>
+      <tr><td><strong>训练优化器状态</strong></td><td>$8\text{B} \times 16\text{ B/param}$</td><td>稀疏命中更新，但 <strong>AdamW 仍须按全表驻留或卸载</strong></td></tr>
     </tbody>
   </table>
 </div>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="PCIe 异步预取时间轴：MoE 等路由后串行阻塞 vs. Engram 第 0 毫秒预取隐藏在 L1–L2 计算中">
+    <svg class="tikz-svg" viewBox="0 0 800 284" role="img" aria-label="双流泳道对比：MoE 动态路由串行阻塞 vs. Engram 0 ms 确定性 PCIe 异步重叠">
       <defs>
       <marker id="d2f2-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -223,28 +248,46 @@ h_t^{(l+1)} &= h_t^{(l)} + \Delta h_t^{\text{mem}}
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
       </marker>
     </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">PCIe 异步预取时间轴：MoE 等路由后串行阻塞 vs. Engram 第 0 毫秒预取隐藏在 L1–L2 计算中</text>
+      <rect class="tz-outer" x="12" y="12" width="776" height="260" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">双流泳道对比：MoE 动态路由串行阻塞 vs. Engram 0 ms 确定性 PCIe 异步重叠</text>
 
-      <text class="tz-label" x="28" y="84" font-size="10" font-weight="600">MoE (动态路由)</text>
-      <rect class="tz-node" x="218" y="64" width="240" height="30" rx="6"/>
-      <text class="tz-mono" x="338" y="83" text-anchor="middle" font-size="9.5">L1–Lℓ 算完 Router</text>
-      <rect class="tz-warn" x="466" y="64" width="210" height="30" rx="6"/>
-      <text class="tz-warn-text" x="571" y="83" text-anchor="middle" font-size="9.5">阻塞拉取专家</text>
+      <!-- Row 1: MoE -->
+      <rect class="tz-inner" x="22" y="48" width="756" height="44" rx="10"/>
+      <text class="tz-label" x="34" y="74" font-size="10" font-weight="600">① MoE (动态路由)</text>
+      <rect class="tz-node" x="218" y="56" width="246" height="28" rx="6"/>
+      <text class="tz-mono" x="341" y="74" text-anchor="middle" font-size="9.5">GPU 计算 L1–Lℓ + Router</text>
+      <rect class="tz-warn" x="472" y="56" width="288" height="28" rx="6"/>
+      <text class="tz-warn-text" x="616" y="74" text-anchor="middle" font-size="9.5">暴露阻塞等待 PCIe 拉取</text>
 
-      <text class="tz-label" x="28" y="132" font-size="10" font-weight="600">Engram Decode (T_uniq=64)</text>
-      <rect class="tz-op" x="218" y="110" width="166" height="32" rx="6"/>
-      <text class="tz-op-text" x="301" y="130" text-anchor="middle" font-size="9">0 ms 算出槽位 → PCIe 2.6 μs</text>
-      <rect class="tz-node" x="392" y="110" width="256" height="32" rx="6"/>
-      <text class="tz-mono" x="520" y="130" text-anchor="middle" font-size="9">L1–L2 GPU 计算重叠隐藏 (&lt;3%)</text>
-      <rect class="tz-op" x="656" y="110" width="104" height="32" rx="6"/>
-      <text class="tz-op-text" x="708" y="130" text-anchor="middle" font-size="9.5">Lℓ 汇合</text>
+      <!-- Row 2: Engram Decode (Dual parallel swimlanes aligned at x=218 = t=0) -->
+      <rect class="tz-inner" x="22" y="102" width="756" height="74" rx="10"/>
+      <text class="tz-label" x="34" y="132" font-size="10" font-weight="600">② Engram Decode (T=64)</text>
+      <text class="tz-sub" x="208" y="125" text-anchor="end" font-size="8.2">Compute</text>
+      <text class="tz-sub" x="208" y="159" text-anchor="end" font-size="8.2">PCIe DMA</text>
+      <rect class="tz-node" x="218" y="110" width="172" height="24" rx="5"/>
+      <text class="tz-mono" x="304" y="126" text-anchor="middle" font-size="9">GPU L1</text>
+      <rect class="tz-node" x="394" y="110" width="194" height="24" rx="5"/>
+      <text class="tz-mono" x="491" y="126" text-anchor="middle" font-size="9">GPU L2 计算</text>
+      <rect class="tz-op" x="592" y="110" width="168" height="24" rx="5"/>
+      <text class="tz-op-text" x="676" y="126" text-anchor="middle" font-size="9">Lℓ 无等待汇合</text>
+      <rect class="tz-op" x="218" y="144" width="210" height="24" rx="5"/>
+      <text class="tz-op-text" x="323" y="160" text-anchor="middle" font-size="8.8">PCIe DMA: t=0 发出 → 2.6 μs 完成</text>
+      <line x1="428" y1="134" x2="428" y2="168" stroke="var(--tz-op-stroke)" stroke-width="1.3" stroke-dasharray="3 2"/>
+      <text class="tz-op-text" x="438" y="160" font-size="8.8">✓ L2 前就绪 (&lt;3%)</text>
 
-      <text class="tz-label" x="28" y="180" font-size="10" font-weight="600">Engram 大长文 Prefill</text>
-      <rect class="tz-warn" x="218" y="158" width="260" height="32" rx="6"/>
-      <text class="tz-warn-text" x="348" y="178" text-anchor="middle" font-size="9">T_uniq ≥ 8,192 随机读</text>
-      <rect class="tz-warn" x="486" y="158" width="274" height="32" rx="6"/>
-      <text class="tz-warn-text" x="623" y="178" text-anchor="middle" font-size="9">PCIe 队列超出重叠窗口</text>
+      <!-- Row 3: Engram Long Prefill (Dual parallel swimlanes showing DMA overflow -> GPU stall) -->
+      <rect class="tz-inner" x="22" y="186" width="756" height="74" rx="10"/>
+      <text class="tz-label" x="34" y="216" font-size="10" font-weight="600">③ Engram 大 Prefill</text>
+      <text class="tz-sub" x="208" y="209" text-anchor="end" font-size="8.2">Compute</text>
+      <text class="tz-sub" x="208" y="243" text-anchor="end" font-size="8.2">PCIe DMA</text>
+      <rect class="tz-node" x="218" y="194" width="220" height="24" rx="5"/>
+      <text class="tz-mono" x="328" y="210" text-anchor="middle" font-size="9">GPU L1–L2</text>
+      <rect class="tz-warn" x="442" y="194" width="212" height="24" rx="5"/>
+      <text class="tz-warn-text" x="548" y="210" text-anchor="middle" font-size="9">暴露阻塞等待</text>
+      <rect class="tz-node" x="658" y="194" width="102" height="24" rx="5"/>
+      <text class="tz-mono" x="709" y="210" text-anchor="middle" font-size="9">Lℓ 汇合</text>
+      <rect class="tz-warn" x="218" y="228" width="436" height="24" rx="5"/>
+      <text class="tz-warn-text" x="436" y="244" text-anchor="middle" font-size="8.8">PCIe DMA: T_uniq ≥ 8,192 随机聚集读超出 L1–L2 窗口</text>
     </svg>
   </div>
   <figcaption>图 2：MoE 动态路由器等待与 Engram 在 Decode / 大长文 Prefill 下的 PCIe 预取时间轴对比。</figcaption>
@@ -277,7 +320,12 @@ h_t^{(l+1)} &= h_t^{(l)} + \Delta h_t^{\text{mem}}
   <article class="post-body" lang="en" data-lang-content="en">
 <p>When an LLM is compressed down to an edge-sized $3\text{B}\text{–}4\text{B}$ checkpoint or shrunk via weight-tied looping, core syntactic fluency tends to degrade far more gracefully than factual recall—multi-word entity attributes, fixed idioms, and encyclopedic associations degrade first. As seen in our layer parameter audit, FFN matrices account for roughly $80\%$ of non-embedding weights (~$80.8\%$ in LLaMA-3 8B) because standard Transformers use dense MLP projections simultaneously for general nonlinear reasoning and static key-value memorization. Cutting independent layer weights shrinks that factual storage along with compute capacity.</p>
 
-<p>Because general algebraic reasoning and static pattern lookup exhibit fundamentally different computational structure, a distinct sparsity axis—<strong>Conditional Memory</strong>—aims to strip static factual lookup out of expensive tensor-core matrix multiplies and offload it into large, cheap embedding lookup tables. Tracing the progression from <strong>PLE</strong> to <strong>SCONE</strong>, <strong>STEM</strong>, and <strong>Engram</strong>, this post examines both the architectural formulas and the systems reality of asynchronous PCIe host-RAM prefetching and training optimizer residency.</p>
+<p>Because general algebraic reasoning and static pattern lookup exhibit fundamentally different computational structure, a distinct sparsity axis—<strong>Conditional Memory</strong>—aims to strip static factual lookup out of expensive tensor-core matrix multiplies and offload it into large, cheap embedding lookup tables. Tracing the progression from <strong>PLE</strong> to <strong>SCONE</strong>, <strong>STEM</strong>, and <strong>Engram</strong>, this post examines both the architectural formulas and recent production footprints—including <strong>Gemma 3n PLE</strong> (<code>[262144, 256]</code> int8 tables × 30 layers $\approx 2.01\text{B}$ offloaded params streaming $\sim 8\text{K}$ params/token), <strong>DeepSeek-V4.1-Flash</strong> (<code>552B + 196B Engram</code>), and <strong>LongCat 2.0</strong> (<code>135B</code> N-gram table)—alongside asynchronous PCIe host-RAM prefetch bounds and optimizer residency costs.</p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>Why decoupling lookup helps reasoning</strong>: Offloading early lexical and phrase reconstruction out of FFN/Attention frees early backbone capacity for compositional routing and multi-hop retrieval—for example, Engram at <strong>27B</strong> scale reports multi-query needle-in-a-haystack (<strong>MQ-NIAH</strong>) accuracy rising from <strong>$84.2 \to 97.0$</strong>.</p>
+</div>
 
 <hr>
 
@@ -288,7 +336,14 @@ h_t^{(l+1)} &= h_t^{(l)} + \Delta h_t^{\text{mem}}
 <ol>
   <li><strong>Per-layer token-ID lookup: PLE (Gemma 3n)</strong>: The simplest strategy maintains an independent embedding table $E^{(\ell)} \in \mathbb{R}^{V \times d_e}$ per layer, looking up $e_t = E^{(\ell)}[\text{token\_id}]$ directly from the token index and gating it back into the residual stream. PLE expands lexical capacity across depth with virtually zero FLOPs, yet single <code>token_id</code> indexing struggles with multi-subword entities such as <code>&quot;New York Times&quot;</code>, whose phrase identity spans multiple subwords rather than individual fragments.</li>
   <li><strong>Precomputed phrase embeddings: SCONE (Yu et al., 2025)</strong>: To inject multi-token contextual meaning into static tables, SCONE precomputes contextualized representations for frequent N-grams using an auxiliary model and stores them inside an expansive host-memory lookup index. Fetching and fusing those embeddings during inference lets a model with <strong>1B GPU-resident parameters match or beat a 1.9B dense baseline</strong> at comparable compute, at the cost of maintaining an auxiliary precomputation pipeline and static frozen table semantics.</li>
-  <li><strong>Replacing FFN up-projections in place: STEM (Sadhukhan et al., 2026)</strong>: Rather than injecting a parallel residual branch, <strong>STEM</strong> alters the SwiGLU operator itself—eliminating the dense up-projection matrix $W_\ell^{(u)}$ entirely in favor of a token-indexed layer embedding $U_\ell[t] \in \mathbb{R}^{d_{\text{ff}}}$: $$\mathbf{y}_\ell = W_\ell^{(d)} \left( \mathrm{SiLU}\big(W_\ell^{(g)} \mathbf{x}_\ell\big) \odot U_\ell[t] \right)$$ This drops roughly one-third of FFN parameters and arithmetic multiplies while localizing factual memory into explicit editable rows $U_\ell[t]$, though it remains restricted to single-token keys.</li>
+  <li><strong>Replacing FFN up-projections in place: STEM (Sadhukhan et al., 2026)</strong>: Rather than injecting a parallel residual branch, <strong>STEM</strong> alters the SwiGLU operator itself—eliminating the dense up-projection matrix $W_\ell^{(u)}$ entirely in favor of a token-indexed layer embedding $U_\ell[t] \in \mathbb{R}^{d_{\text{ff}}}$:</li>
+</ol>
+
+<p>$$\mathbf{y}_\ell = W_\ell^{(d)} \left( \mathrm{SiLU}\big(W_\ell^{(g)} \mathbf{x}_\ell\big) \odot U_\ell[t] \right)$$</p>
+
+<p>This drops roughly one-third of FFN parameters and arithmetic multiplies while localizing factual memory into explicit editable rows $U_\ell[t]$, though it remains restricted to single-token keys.</p>
+
+<ol>
   <li><strong>Multi-head N-gram hashing + context gating: Engram (DeepSeek-AI &amp; Peking University, 2026)</strong>: Indexing arbitrary 2-gram and 3-gram phrases without auxiliary precomputation runs straight into combinatorial $|\mathcal{V}|^3$ table explosion; replacing exact tables with modular hashing fixes memory size yet introduces hash collisions that inject unrelated noise into the residual stream. Engram addresses both issues in three coordinated steps:</li>
 </ol>
 
@@ -392,21 +447,34 @@ h_t^{(l+1)} &= h_t^{(l)} + \Delta h_t^{\text{mem}}
   <li><strong>Full-table optimizer memory during training</strong>: Although each training iteration updates only $\mathcal{O}(T \cdot K_{\text{hash}})$ sparse rows, distributed optimizers running <strong>AdamW</strong> still maintain FP32 master weights plus first- and second-moment states $(m, v)$ for every slot in the table. Without specialized CPU-offloaded sparse optimizer tooling, training memory remains bound to full-table $\mathcal{O}(M d_e)$ residency:</li>
 </ul>
 
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>Prefill arithmetic crossover ($T_{\text{uniq}} = 8{,}192,\; K_{\text{hash}} d_e = 1024$, BF16)</strong>: Transfer volume jumps to $2 \times 8{,}192 \times 1{,}024 = \mathbf{16\text{ MiB}}$ per step. Even at a sustained contiguous $50\text{ GB/s}$ ceiling, wire transfer exceeds <strong>$328\,\mu\text{s}$</strong> before counting thousands of non-contiguous Host DDR random gathers—exceeding the early-layer GPU compute shadow and stalling the pipeline.</p>
+</div>
+
+<pre><code class="language-python">prefetch_stream = torch.cuda.Stream()
+with torch.cuda.stream(prefetch_stream):  # Launch at t=0
+    pinned_buf = host_table[uniq_slots].pin_memory()
+    gpu_slots.copy_(pinned_buf, non_blocking=True)
+h = layer1(layer0(x))                     # Overlaps DMA
+torch.cuda.current_stream().wait_stream(prefetch_stream)
+h = engram_fuse(h, gpu_slots)</code></pre>
+
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Resource Dimension</th><th>8B Fully Dense Baseline</th><th>4B Compute Core + 4B External Lookup (PLE / Engram)</th></tr></thead>
+    <thead><tr><th>Resource Dimension</th><th>8B Dense Baseline</th><th>4B Core + 4B External Lookup</th></tr></thead>
     <tbody>
-      <tr><td><strong>Total Persistent Parameters</strong></td><td>$8\text{B}$</td><td>Still $8\text{B}$ (storage relocated rather than eliminated)</td></tr>
-      <tr><td><strong>Active FLOPs per Token</strong></td><td>Full $8\text{B}$ dense matmuls</td><td>Compute drops to $4\text{B}$ core; gate &amp; short conv cost is minimal</td></tr>
-      <tr><td><strong>Hot GPU HBM at Inference</strong></td><td>All $8\text{B}$ pinned in HBM</td><td>$4\text{B}$ core in HBM; $4\text{B}$ lookup table offloaded to Host RAM / Flash</td></tr>
-      <tr><td><strong>Training Optimizer Memory</strong></td><td>$8\text{B} \times 16\text{ B/param}$</td><td>Sparse row updates, yet <strong>static AdamW state still scales as $\mathcal{O}(M d_e)$</strong></td></tr>
+      <tr><td><strong>Total Parameters</strong></td><td>$8\text{B}$</td><td>Still $8\text{B}$ (relocated, not removed)</td></tr>
+      <tr><td><strong>Active FLOPs / Token</strong></td><td>Full $8\text{B}$ dense GEMMs</td><td>Drops to $4\text{B}$ core; gate &amp; conv negligible</td></tr>
+      <tr><td><strong>Inference GPU HBM</strong></td><td>All $8\text{B}$ pinned in HBM</td><td>$4\text{B}$ core in HBM; $4\text{B}$ in Host RAM / Flash</td></tr>
+      <tr><td><strong>Optimizer State</strong></td><td>$8\text{B} \times 16\text{ B/param}$</td><td>Sparse updates, yet <strong>full $\mathcal{O}(M d_e)$ AdamW state</strong></td></tr>
     </tbody>
   </table>
 </div>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="PCIe Fetch Timeline: MoE Dynamic Stall vs. Engram Millisecond-0 Overlap in Decode">
+    <svg class="tikz-svg" viewBox="0 0 800 284" role="img" aria-label="Dual-Stream Overlap: MoE Blocking Stall vs. Engram Millisecond-0 Async Prefetch">
       <defs>
       <marker id="d2f2-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -424,28 +492,46 @@ h_t^{(l+1)} &= h_t^{(l)} + \Delta h_t^{\text{mem}}
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
       </marker>
     </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">PCIe Fetch Timeline: MoE Dynamic Stall vs. Engram Millisecond-0 Overlap in Decode</text>
+      <rect class="tz-outer" x="12" y="12" width="776" height="260" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Dual-Stream Overlap: MoE Blocking Stall vs. Engram Millisecond-0 Async Prefetch</text>
 
-      <text class="tz-label" x="28" y="84" font-size="10" font-weight="600">MoE (Dynamic Route)</text>
-      <rect class="tz-node" x="218" y="64" width="240" height="30" rx="6"/>
-      <text class="tz-mono" x="338" y="83" text-anchor="middle" font-size="9.5">L1–Lℓ compute + Router</text>
-      <rect class="tz-warn" x="466" y="64" width="210" height="30" rx="6"/>
-      <text class="tz-warn-text" x="571" y="83" text-anchor="middle" font-size="9.5">Stall waiting on PCIe</text>
+      <!-- Row 1: MoE -->
+      <rect class="tz-inner" x="22" y="48" width="756" height="44" rx="10"/>
+      <text class="tz-label" x="34" y="74" font-size="10" font-weight="600">1. MoE (Dynamic Route)</text>
+      <rect class="tz-node" x="218" y="56" width="246" height="28" rx="6"/>
+      <text class="tz-mono" x="341" y="74" text-anchor="middle" font-size="9.5">GPU L1–Lℓ + Router</text>
+      <rect class="tz-warn" x="472" y="56" width="288" height="28" rx="6"/>
+      <text class="tz-warn-text" x="616" y="74" text-anchor="middle" font-size="9.5">Stall waiting for PCIe fetch</text>
 
-      <text class="tz-label" x="28" y="132" font-size="10" font-weight="600">Engram Decode (T=64)</text>
-      <rect class="tz-op" x="218" y="110" width="166" height="32" rx="6"/>
-      <text class="tz-op-text" x="301" y="130" text-anchor="middle" font-size="9">t=0 hash → 2.6 μs fetch</text>
-      <rect class="tz-node" x="392" y="110" width="256" height="32" rx="6"/>
-      <text class="tz-mono" x="520" y="130" text-anchor="middle" font-size="9">Hidden behind L1–L2 compute (&lt;3%)</text>
-      <rect class="tz-op" x="656" y="110" width="104" height="32" rx="6"/>
-      <text class="tz-op-text" x="708" y="130" text-anchor="middle" font-size="9.5">Merge Lℓ</text>
+      <!-- Row 2: Engram Decode (Dual parallel swimlanes aligned at x=218 = t=0) -->
+      <rect class="tz-inner" x="22" y="102" width="756" height="74" rx="10"/>
+      <text class="tz-label" x="34" y="132" font-size="10" font-weight="600">2. Engram Decode (T=64)</text>
+      <text class="tz-sub" x="208" y="125" text-anchor="end" font-size="8.2">Compute</text>
+      <text class="tz-sub" x="208" y="159" text-anchor="end" font-size="8.2">PCIe DMA</text>
+      <rect class="tz-node" x="218" y="110" width="172" height="24" rx="5"/>
+      <text class="tz-mono" x="304" y="126" text-anchor="middle" font-size="9">GPU L1</text>
+      <rect class="tz-node" x="394" y="110" width="194" height="24" rx="5"/>
+      <text class="tz-mono" x="491" y="126" text-anchor="middle" font-size="9">GPU L2 Compute</text>
+      <rect class="tz-op" x="592" y="110" width="168" height="24" rx="5"/>
+      <text class="tz-op-text" x="676" y="126" text-anchor="middle" font-size="9">Merge Lℓ (0 stall)</text>
+      <rect class="tz-op" x="218" y="144" width="210" height="24" rx="5"/>
+      <text class="tz-op-text" x="323" y="160" text-anchor="middle" font-size="8.8">PCIe DMA: t=0 issue → 2.6 μs</text>
+      <line x1="428" y1="134" x2="428" y2="168" stroke="var(--tz-op-stroke)" stroke-width="1.3" stroke-dasharray="3 2"/>
+      <text class="tz-op-text" x="438" y="160" font-size="8.8">✓ Ready before L2 (&lt;3%)</text>
 
-      <text class="tz-label" x="28" y="180" font-size="10" font-weight="600">Engram Long Prefill</text>
-      <rect class="tz-warn" x="218" y="158" width="260" height="32" rx="6"/>
-      <text class="tz-warn-text" x="348" y="178" text-anchor="middle" font-size="9">T_uniq ≥ 8,192 scattered Host reads</text>
-      <rect class="tz-warn" x="486" y="158" width="274" height="32" rx="6"/>
-      <text class="tz-warn-text" x="623" y="178" text-anchor="middle" font-size="9">PCIe queue exceeds compute window</text>
+      <!-- Row 3: Engram Long Prefill (Dual parallel swimlanes showing DMA overflow -> GPU stall) -->
+      <rect class="tz-inner" x="22" y="186" width="756" height="74" rx="10"/>
+      <text class="tz-label" x="34" y="216" font-size="10" font-weight="600">3. Engram Prefill</text>
+      <text class="tz-sub" x="208" y="209" text-anchor="end" font-size="8.2">Compute</text>
+      <text class="tz-sub" x="208" y="243" text-anchor="end" font-size="8.2">PCIe DMA</text>
+      <rect class="tz-node" x="218" y="194" width="220" height="24" rx="5"/>
+      <text class="tz-mono" x="328" y="210" text-anchor="middle" font-size="9">GPU L1–L2</text>
+      <rect class="tz-warn" x="442" y="194" width="212" height="24" rx="5"/>
+      <text class="tz-warn-text" x="548" y="210" text-anchor="middle" font-size="9">GPU Stall</text>
+      <rect class="tz-node" x="658" y="194" width="102" height="24" rx="5"/>
+      <text class="tz-mono" x="709" y="210" text-anchor="middle" font-size="9">Merge Lℓ</text>
+      <rect class="tz-warn" x="218" y="228" width="436" height="24" rx="5"/>
+      <text class="tz-warn-text" x="436" y="244" text-anchor="middle" font-size="8.8">PCIe DMA: T_uniq ≥ 8,192 scattered Host reads exceed window</text>
     </svg>
   </div>
   <figcaption>Figure 2: Asynchronous PCIe prefetch timelines across MoE routing, Engram Decode, and large Prefill.</figcaption>
@@ -482,7 +568,7 @@ h_t^{(l+1)} &= h_t^{(l)} + \Delta h_t^{\text{mem}}
 <script>
   (function () {
     var titles = { zh: '将静态记忆卸载至外部查表：PLE、STEM 与 Engram', en: 'Offloading Memorization to Static Lookup Tables' };
-    var pills = { zh: 'LLM 架构（12）', en: 'LLM Architecture (12)' };
+    var pills = { zh: 'LLM 架构', en: 'LLM Architecture' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

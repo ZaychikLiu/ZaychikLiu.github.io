@@ -21,14 +21,14 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130a">
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (3)</a>
+    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
     <h1 id="post-title">Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA</h1>
     <p class="post-meta"><time datetime="2026-11-27">27 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
@@ -94,7 +94,7 @@
 
 <p>$$o_i = \sum_{j=0}^i \alpha_{i,j} v_j = \frac{1}{i+1} \implies [o_0, o_1, o_2, o_3] = \Big[1,\; \frac{1}{2},\; \frac{1}{3},\; \frac{1}{4}\Big]$$</p>
 
-<p>后续的 LayerNorm 与 FFN 只需对单调序列 $[1, 1/2, 1/3, 1/4]$ 做非线性读取，就能在不用任何正余弦旋转的前提下精准还原绝对下标 $i$。在长度外推与纯长程检索上，NoPE 因此摆脱了高频旋转缠绕的困扰；不过，全靠隐式计步在训练早期捕捉紧邻词组关系依然收敛偏慢，这正是当前混合架构常把局部滑窗 RoPE 或短卷积与全局 NoPE 交替排布的原因。</p>
+<p>后续的 LayerNorm 与 FFN 只需对单调序列 $[1, 1/2, 1/3, 1/4]$ 做非线性读取，就能在不用任何正余弦旋转的前提下精准还原绝对下标 $i$。在长度外推上，这一结构因此摆脱了高频旋转缠绕的困扰。围绕“如何在保住收敛速度的同时去掉或弱化 RoPE”，2025–2026 年的实践收敛出了三条具体做法：第一是混合比例排布，例如 Cohere <code>RNoPE-SWA</code> 与 <strong>SmolLM3-3B</strong> 验证的 <strong>3:1 局部 RoPE 滑窗 + 全局 NoPE</strong> 配比（结合文档内掩码消除跨文档混淆）；第二是在全局 NoPE 层推理期引入对数温度缩放 $\mathrm{scale}(t) = 1 + s \log(1 + \lfloor t/\beta\rfloor)$（见于 Llama 4 iRoPE 与 <strong>Marin 535B</strong>，$s=0.1,\; \beta=8192$），防止千万级上下文下全局 Softmax 注意力方差被稀释；第三是 <strong>DroPE（Sakana AI, 2025）</strong> 的拆脚手架路线——在预训练阶段将 RoPE 视作加速早期收敛的临时辅助支架，训练完成后撤除 RoPE 并仅以不到 $1\%$ 的预算做轻量再校准，直接释放零样本长度外推能力。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -133,7 +133,7 @@
 
 <h3 id="zh-s2">2. 因果深度可分离短卷积：低成本补足近邻语法</h3>
 
-<p>在 Mamba、Qwen3-Next（GDN）、Kimi Linear（KDA）以及 DeepSeek Engram 的模块前端，几乎都能看到同一张极轻量的局部组件——核宽通常只有 $k = 4$ 的<strong>因果深度可分离一维短卷积（Causal Depthwise Conv1D）</strong>，紧贴在 $Q, K, V$ 投影之前执行局部特征混合。</p>
+<p>在 Mamba、Qwen3-Next（GDN）、Kimi Linear（KDA）、Marin 535B 以及 DeepSeek Engram 的序列混合器周围，几乎都能看到同一类极轻量的局部算子——核宽通常为 $k = 4$ 的<strong>因果深度可分离一维短卷积（Causal Depthwise Conv1D）</strong>。需要注意其在计算图中的精确摆放位置：与早期“直接包在残差输入 $x$ 外侧”的直觉不同，Mamba 与 <strong>Qwen3-Next GDN</strong> 将一维短卷积放在<strong>线性投影之后</strong>的 $Q, K, V$ 分支内部（<code>Linear → Conv → SiLU</code>）；而 <strong>Marin 535B</strong> 则选择只对键矩阵输出 $W_K$、注意力输出与 MoE 输出施加 <code>SConv (k=4)</code>，显式跳过 $W_V$ 以免模糊值向量细节。Zeyuan Allen-Zhu 等人通过 <strong>Canon Layers</strong>（把因果短卷积视为相邻词元间的水平残差连接）的大规模受控实验还发现，仅靠短卷积就能把纯 NoPE 模型的短距语法推进至接近 RoPE 水平，并缩窄简化版 GLA 与 GDN 之间的差距——不过在大规模单跳精确键值回查上，有限状态线性模型依然存在检索瓶颈。</p>
 
 <p>对比参数预算就能理解它为什么几乎不带来代价：如果写一层跨通道耦合的常规全连接 1D 卷积，核宽 $k$ 需消耗 $k d^2$ 个权重参数；而<strong>深度可分离（Depthwise）</strong>设计令每个特征通道各自维护一条长度 $k$ 的滑动滤波器、通道间暂不交互，参数总量瞬间降至 <strong>$k \cdot d$</strong>（例如在 $d=4096, k=4$ 下全层仅增 $16{,}384$ 个标量）。为严守自回归生成不能窥视右侧未来词的因果约束，序列左端先补齐 $k-1$ 个零向量再做滑窗：</p>
 
@@ -275,17 +275,17 @@
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>序列混合器</th><th>位置建模机制</th><th>记忆容量 / 单步 Decode IO</th><th>跨位置串行覆盖与硬件算子特点</th></tr></thead>
+    <thead><tr><th>序列混合器</th><th>位置机制</th><th>状态容量 / Decode IO</th><th>覆写精度与算子特点</th></tr></thead>
     <tbody>
-      <tr><td><strong>Softmax Full Attn (MHA / GQA)</strong></td><td>RoPE / NoPE</td><td>$O(N)$ 精确增长（随上下文增大）</td><td>无固定容量挤压，标准 FlashAttention 极快，长文受 KV 带宽限制</td></tr>
-      <tr><td><strong>纯累加线性注意力</strong></td><td>无 / 位置嵌入</td><td>$O(d_k d_v)$ 恒定大小</td><td>长文严重受限于正交键串扰，精确长程检索退化</td></tr>
-      <tr><td><strong>GLA / Mamba-2 (标量/对角衰减)</strong></td><td>隐式衰减权重</td><td>$O(d_k d_v)$ 恒定大小</td><td>按步衰减但缺少定向擦除因子，难以精细覆写同键旧值</td></tr>
-      <tr><td><strong>GDN / KDA (Delta 规则更新)</strong></td><td>隐式通道衰减</td><td>$O(d_k d_v)$ 恒定（&gt;512 后省于 GQA-8）</td><td>借助秩一投影擦除实现键值精确覆写；需依靠 WY 分块与 <code>fp32</code> 累加内核</td></tr>
+      <tr><td><strong>Softmax Full Attn</strong></td><td>RoPE / NoPE</td><td>$O(N)$ 随上下文线性增长</td><td>精确无损回查，FlashAttention 极快，长文受 KV 带宽限制</td></tr>
+      <tr><td><strong>纯累加线性注意力</strong></td><td>无 / 位置嵌入</td><td>$O(d_k d_v)$ 恒定大小</td><td>一旦 $N &gt; d_k$ 迅速出现正交键串扰，精确检索退化</td></tr>
+      <tr><td><strong>GLA / Mamba-2</strong></td><td>标量/对角衰减</td><td>$O(d_k d_v)$ 恒定大小</td><td>按步衰减遗忘但缺少定向擦除因子，难以覆写同键旧值</td></tr>
+      <tr><td><strong>GDN / KDA</strong></td><td>通道衰减 + 秩一</td><td>$O(d_k d_v)$（$&gt;512$ 后省于 GQA-8）</td><td>精准键-值覆写；需 WY 分块并行与 <code>fp32</code> 状态累加</td></tr>
     </tbody>
   </table>
 </div>
 
-<p>即便在超长文本下跨过了 $N &gt; 512$ 的显存拐点，实际把 KDA 或 GDN 接入大模型底座仍需权衡四道约束：第一，单层 $d_k \times d_v$ 矩阵容量上限依然存在，处理精确字符串回溯或大规模键值查表时不得不借助周期插层的全注意力层兜底（如 Kimi Linear 采用 3 层 KDA 搭配 1 层 NoPE MLA）；第二，对角衰减叠加秩一外积的 chunkwise 并行化依赖复杂的 <strong>WY 表示</strong> 与下三角方程组求解，写进 Tensor Core 分块内核的调度门槛高于标准矩阵乘；第三，块内连乘累积衰减矩阵与三角求逆在 <code>bf16</code> 下更容易产生数值漂移，核心归约常须保留 <code>fp32</code> 状态累加；第四，基于连续状态 $S_t$ 复用 Prefix Cache 时，不再像 PagedAttention 那样支持任意 token 步长的细粒度分页切片，而必须对齐于定期落盘的检查点快照边界。</p>
+<p>即便在超长文本下跨过了 $N &gt; 512$ 的显存拐点，实际把 KDA 或 GDN 接入大模型底座仍需权衡四道约束：第一，单层 $d_k \times d_v$ 矩阵容量上限依然存在（例如 1.4B 模型全局 GDN 层递归状态仅约 $300\text{ KB}$，对比 $128\text{K}$ KV 动辄数百 MB），处理多跳或精确键值回溯时仍需借助周期插层的全注意力层（如 Kimi Linear 采用 3 层 KDA 配 1 层 NoPE MLA），或引入 Meta FAIR 探索的 Sparse Delta Memory；第二，传统标量递推可直接用 $O(L \log L)$ 并行前缀扫描，但 DeltaNet 的状态转移矩阵 $(I - \beta_t k_t k_t^\top)$ 是不可对角化的 $d\times d$ 矩阵，朴素 Parallel Scan 的复杂度会退化至 $O(L d^3)$，因而必须改为只落盘分块边界状态的 <strong>Chunkwise WY 并行求解</strong>；第三，块内三角求逆与上下文并行归约不仅在 <code>bf16</code> 下会漂移，生产环境中甚至连 <code>TF32</code> 累加也会随长度累积误差（如 FLA PR #1180 修复的 KDA 上下文并行 TF32 精度漂移缺陷），核心状态仍须维持 <code>fp32</code> 精度；第四，基于连续状态 $S_t$ 复用 Prefix Cache 时，必须对齐于定期落盘的检查点快照边界，无法像 PagedAttention 那样按任意 token 页切片共享。</p>
 
 <hr>
 
@@ -297,6 +297,8 @@
   <li>Songlin Yang et al. (2024). <em>Gated Delta Networks: Improving Mamba2 with Delta Rule</em> (GDN). <a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a></li>
   <li>Bowen Yang et al. (2025). <em>Rope to Nope and Back Again: A New Hybrid Attention Strategy</em>. <a href="https://arxiv.org/abs/2501.18795" target="_blank" rel="noopener">arXiv:2501.18795</a></li>
   <li>Kimi Team (2025). <em>Kimi Linear: An Expressive, Efficient Attention Architecture</em> (KDA). <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a></li>
+  <li>Sakana AI (2025). <em>DroPE: Extending the Context of Pretrained LLMs by Dropping Their Positional Embeddings</em>. <a href="https://arxiv.org/abs/2512.12167" target="_blank" rel="noopener">arXiv:2512.12167</a></li>
+  <li>Meta FAIR (2026). <em>Sparse Delta Memory</em>. <a href="https://arxiv.org/abs/2607.07386" target="_blank" rel="noopener">arXiv:2607.07386</a></li>
 </ol>
   </article>
 
@@ -317,7 +319,7 @@
 
 <p>$$o_i = \sum_{j=0}^i \alpha_{i,j} v_j = \frac{1}{i+1} \implies [o_0, o_1, o_2, o_3] = \Big[1,\; \frac{1}{2},\; \frac{1}{3},\; \frac{1}{4}\Big]$$</p>
 
-<p>Subsequent normalization and FFN layers easily read those monotone values to determine token indices without rotary embeddings. Even so, relying on implicit counting alone to separate neighboring bigrams or local syntax slows early optimization—leading hybrid designs either to alternate windowed RoPE blocks with global NoPE blocks (as in Llama 4) or to introduce short local convolutions at every layer.</p>
+<p>Subsequent normalization and FFN layers easily read those monotone values to determine token indices without rotary embeddings. Recent frontier systems have turned this mechanism into three concrete NoPE recipes: (1) interleaving <strong>3:1 local RoPE sliding windows with global NoPE</strong> plus intra-document masking, validated by Cohere (<code>RNoPE-SWA</code>) and Hugging Face's <strong>SmolLM3-3B</strong>; (2) applying inference-time logarithmic query scaling $\mathrm{scale}(t) = 1 + s \log(1 + \lfloor t/\beta\rfloor)$ ($s=0.1, \beta=8192$) in global NoPE layers—used in <strong>Llama 4 iRoPE</strong> and <strong>Marin 535B</strong> to prevent attention logits from flattening across multi-hundred-thousand-token prefixes; and (3) <strong>DroPE</strong> (Sakana AI, 2025), which treats RoPE strictly as temporary training scaffolding, drops it after pretraining, and recalibrates for under $1\%$ of pretraining compute to recover zero-shot length extrapolation.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -356,7 +358,7 @@
 
 <h3 id="en-s2">2. Causal Depthwise Short Convolutions</h3>
 
-<p>Modern sequence blocks across Mamba, Qwen3-Next (GDN), Kimi Linear (KDA), and DeepSeek Engram retain standard SwiGLU FFNs while placing a compact <strong>Causal Depthwise Conv1D</strong> (usually kernel width $k = 4$) immediately ahead of sequence mixing.</p>
+<p>Across Mamba, Qwen3-Next (GDN), Kimi Linear (KDA), Marin 535B, and DeepSeek Engram, lightweight <strong>Causal Depthwise Conv1D</strong> blocks (typically kernel width $k = 4$) handle short-range lexical coupling. Placement inside the block varies deliberately by architecture: Mamba and <strong>Qwen3-Next GDN</strong> insert <code>Conv1D → SiLU</code> directly <strong>after the linear projections</strong> on the individual $Q, K, V$ streams rather than on the raw residual, whereas <strong>Marin 535B</strong> applies <code>SConv(k=4)</code> selectively to Keys ($W_K$), Attention output, and MoE output while omitting $W_V$ to avoid blurring value representations. Large-scale controlled studies on horizontal Conv1D residual connections (<strong>Canon Layers</strong>, Zeyuan Allen-Zhu) further show that short local convolutions allow pure NoPE models to match RoPE syntax and close much of the performance gap between simpler GLA and GDN—while reiterating that fixed-state linear layers still struggle on exact single-hop retrieval at scale.</p>
 
 <p>The parameter difference between standard and depthwise convolution matters. A dense 1D convolution across $d$ channels requires $k d^2$ weights—the same order of magnitude as a linear projection. A depthwise convolution applies a small $k$-tap filter independently along each channel, costing only <strong>$k \cdot d$</strong> parameters ($16{,}384$ scalars at $d=4096, k=4$). Padding $k - 1$ zeros on the left preserves strict causality:</p>
 
@@ -496,17 +498,17 @@
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Sequence Mixer</th><th>Ordering Mechanism</th><th>Memory / Decode IO</th><th>Overwrite Precision &amp; Kernel Profile</th></tr></thead>
+    <thead><tr><th>Sequence Mixer</th><th>Ordering</th><th>Memory / Decode IO</th><th>Overwrite &amp; Kernel Profile</th></tr></thead>
     <tbody>
-      <tr><td><strong>Softmax Full Attn (MHA / GQA)</strong></td><td>RoPE or NoPE</td><td>$O(N)$ growing cache</td><td>Unbounded exact lookup; fast FlashAttention, Decode HBM-limited</td></tr>
-      <tr><td><strong>Additive Linear Attention</strong></td><td>Decay / position map</td><td>$O(d_k d_v)$ constant</td><td>Rapid cross-talk collapse once $N &gt; d_k$</td></tr>
-      <tr><td><strong>GLA / Mamba-2 (Diagonal Gate)</strong></td><td>Exponential decay</td><td>$O(d_k d_v)$ constant</td><td>Smooth forgetting, lacks selective rank-1 overwrite</td></tr>
-      <tr><td><strong>GDN / KDA (Delta Rule)</strong></td><td>Channel decay + rank-1 erase</td><td>$O(d_k d_v)$ (&lt; GQA-8 for $N &gt; 512$)</td><td>Clean key-value overwrite; requires chunkwise WY kernels &amp; <code>fp32</code> state math</td></tr>
+      <tr><td><strong>Softmax Full Attn</strong></td><td>RoPE or NoPE</td><td>$O(N)$ growing cache</td><td>Exact lookup; fast FlashAttention, HBM-bound Decode</td></tr>
+      <tr><td><strong>Additive Linear Attn</strong></td><td>Decay / pos map</td><td>$O(d_k d_v)$ constant</td><td>Rapid cross-talk collapse once $N &gt; d_k$</td></tr>
+      <tr><td><strong>GLA / Mamba-2</strong></td><td>Diagonal decay</td><td>$O(d_k d_v)$ constant</td><td>Smooth forgetting; lacks selective rank-1 overwrite</td></tr>
+      <tr><td><strong>GDN / KDA</strong></td><td>Channel + rank-1</td><td>$O(d_k d_v)$ (&lt; GQA-8 past 512)</td><td>Clean overwrite; requires chunkwise WY &amp; <code>fp32</code> math</td></tr>
     </tbody>
   </table>
 </div>
 
-<p>Even past the $N &gt; 512$ threshold, mixing delta-rule linear layers into large decoders involves four clear tradeoffs. First, fixed $d_k \times d_v$ capacity still hits a retrieval ceiling on long exact copy tasks, which is why Kimi Linear interleaves 3 KDA blocks with 1 full NoPE MLA layer. Second, parallelizing diagonal-plus-rank-1 updates across prefill chunks relies on <strong>WY representations</strong> and triangular solves, making custom kernels notably trickier than standard GEMMs. Third, intra-chunk triangular inversions and cumulative decay products can suffer numerical drift in raw <code>bf16</code>, commonly demanding <code>fp32</code> accumulation. Fourth, prefix caching changes granularity: instead of reusing arbitrary token-level pages under PagedAttention, prefix state sharing aligns to periodic chunk snapshots of $S_t$.</p>
+<p>Even past the $N &gt; 512$ threshold, mixing delta-rule linear layers into large decoders involves four clear tradeoffs. First, fixed $d_k \times d_v$ capacity still hits a retrieval ceiling (~$300\text{ KB}$ of recurrent state in a 1.4B global GDN layer versus hundreds of MB in 128K KV caches), requiring periodic full NoPE MLA layers as in Kimi Linear or emerging sparse state designs (such as Meta FAIR's Sparse Delta Memory). Second, because DeltaNet transitions $(I - \beta_t k_t k_t^\top)$ are non-diagonal $d\times d$ matrices, standard parallel prefix scans scale poorly at $O(L d^3)$; hardware efficiency relies on <strong>chunkwise WY representations</strong> that materialize only chunk boundary states. Third, numerical drift goes beyond <code>bf16</code>: production context-parallel KDA deployments discovered that even <strong><code>TF32</code> rounding</strong> compounds across chained state merges (resolved upstream in Flash Linear Attention PR #1180), necessitating strict <code>fp32</code> state accumulation. Fourth, prefix caching aligns to periodic saved chunk snapshots of $S_t$ rather than arbitrary token-level pages under PagedAttention.</p>
 
 <hr>
 
@@ -518,6 +520,8 @@
   <li>Songlin Yang et al. (2024). <em>Gated Delta Networks: Improving Mamba2 with Delta Rule</em> (GDN). <a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a></li>
   <li>Bowen Yang et al. (2025). <em>Rope to Nope and Back Again: A New Hybrid Attention Strategy</em>. <a href="https://arxiv.org/abs/2501.18795" target="_blank" rel="noopener">arXiv:2501.18795</a></li>
   <li>Kimi Team (2025). <em>Kimi Linear: An Expressive, Efficient Attention Architecture</em> (KDA). <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a></li>
+  <li>Sakana AI (2025). <em>DroPE: Extending the Context of Pretrained LLMs by Dropping Their Positional Embeddings</em>. <a href="https://arxiv.org/abs/2512.12167" target="_blank" rel="noopener">arXiv:2512.12167</a></li>
+  <li>Meta FAIR (2026). <em>Sparse Delta Memory</em>. <a href="https://arxiv.org/abs/2607.07386" target="_blank" rel="noopener">arXiv:2607.07386</a></li>
 </ol>
   </article>
 
@@ -528,7 +532,7 @@
 <script>
   (function () {
     var titles = { zh: '无显式位置编码的注意力：NoPE、因果短卷积与 KDA', en: 'Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA' };
-    var pills = { zh: 'LLM 架构（3）', en: 'LLM Architecture (3)' };
+    var pills = { zh: 'LLM 架构', en: 'LLM Architecture' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;
