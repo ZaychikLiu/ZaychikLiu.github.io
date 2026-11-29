@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130a">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130b">
 </head>
 <body>
 <main class="page">
@@ -76,7 +76,7 @@
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>通过反复调用同一组共享权重，循环 Transformer 可以在不增加参数量的前提下扩充序列模型在串行深度上的表达能力（参见<a href="../why-transformers-can-loop/?lang=zh">循环 Transformer 的残差流机制与电路深度边界</a>）。一旦将这一想法落入语言模型设计，紧接着就会遇到计算预算分配的问题：常规文本中大量高频功能词与句法连接词只需很浅的特征变换即可完成预测，而涉及多步符号推演、条件约束校验或远距离关系组合的位置往往需要更深的隐状态迭代。如果对序列中的所有词元统一运行固定的最大循环步数 $T_{\max}$，简单位置上的计算冗余将直接吞噬权重共享带来的效率优势；反之，若让模型逐词元动态决定何时终止循环——即<strong>自适应停机（Adaptive Halting）</strong>——则必须先跨越离散分支判定与反向传播之间的根本冲突。</p>
 
-<p>早期的 <strong>Universal Transformer（Dehghani et al., 2018）</strong> 沿用了 Graves（2016）为循环神经网络提出的 <strong>ACT（Adaptive Computation Time）</strong> 框架。尽管其公式在形式上构造出了连续的加权输出与惩罚项，但在实际优化中却长期受困于阈值边界的零梯度、惩罚函数的跳跃间断以及中间隐状态的线性抵消效应。直到 <strong>PonderNet（Banino et al., 2021）</strong> 将停机步数重新表述为遵循几何先验的离散隐变量，并以期望损失替代隐状态混合，自适应停机的优化目标才在数学上得到理顺。然而即便在今天，可微的训练目标依然无法自动解决并行硬件上的执行错位问题，这一系统层面约束将在后文继续展开。</p>
+<p>早期的 <strong>Universal Transformer（Dehghani et al., 2018）</strong> 沿用了 Graves（2016）为循环神经网络提出的 <strong>ACT（Adaptive Computation Time）</strong> 框架。尽管其公式在形式上构造出了连续的加权输出与惩罚项，但在实际优化中却长期受困于阈值边界的零梯度、惩罚函数的跳跃间断以及中间隐状态的线性抵消效应。直到 <strong>PonderNet（Banino et al., 2021）</strong> 将停机步数重新表述为遵循几何先验的离散隐变量，并以期望损失替代隐状态混合，自适应停机的优化目标才在数学上得到理顺。然而即便目标函数本身已经可微，逐词元不对齐的停机步数依然受制于并行硬件的批处理瓶颈（系统层面约束详见<a href="../dynamic-compute-roofline-scheduling/?lang=zh">GPU Roofline 约束下的动态计算调度</a>）。</p>
 
 <hr>
 
@@ -84,24 +84,36 @@
 
 <p>若要在每轮循环后输出 $H^{(t)} \in \mathbb{R}^d$ 并决定是否停止，最直接的离散实现方式是引入门控标量 $h_t = \sigma(w_h^\top H^{(t)} + b_h) \in (0, 1)$，再判定 $h_t &gt; \tau$ 是否退出循环。这种硬阈值分支的问题在于，输出张量与门控参数之间没有数值依赖路径：只要整数停机步数 $N$ 未发生跳变，最终输出对 $w_h$ 和 $b_h$ 的偏导数处处为零，停机头无法通过梯度下降获得任何更新信号。</p>
 
-<p>Graves（2016）提出的 ACT 试图用“前缀概率累加 + 截断余数”绕开硬截断。固定最大步数 $T_{\max}$ 与微小容差 $\epsilon \in (0, 1)$（如 $0.01$），ACT 在每步入口向隐状态注入步数与位置编码（Universal Transformer 采用二维正弦时空编码 $H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$），随后累加停机概率直至首次越过阈值 $1 - \epsilon$：</p>
+<p>Graves（2016）提出的 ACT 试图用“前缀概率累加 + 截断余数”绕开硬截断。固定最大步数 $T_{\max}$ 与微小容差 $\epsilon \in (0, 1)$（如 $0.01$），ACT 在每步入口向隐状态注入步数与位置编码 $H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$。Universal Transformer（Dehghani et al., 2018）采用二维正弦时空编码，对位置 $p$ 与循环步数 $t$ 分别按维度奇偶坐标叠加：</p>
 
-<p>$$N = \min\left\{ n \in \{1,\dots,T_{\max}\} \;\middle|\; \sum_{t=1}^{n} h_t \ge 1 - \epsilon \right\}, \qquad R = 1 - \sum_{t=1}^{N-1} h_t$$</p>
+<p>$$\begin{aligned}
+P^t_{p, 2i} &= \sin\!\left(\frac{p}{10000^{2i/d}}\right) + \sin\!\left(\frac{t}{10000^{2i/d}}\right), \\
+P^t_{p, 2i+1} &= \cos\!\left(\frac{p}{10000^{2i/d}}\right) + \cos\!\left(\frac{t}{10000^{2i/d}}\right)
+\end{aligned}$$</p>
+
+<p>随后累加停机概率直至首次越过阈值 $1 - \epsilon$：</p>
+
+<p>$$N = \min\{ n \le T_{\max} \mid \sum_{t=1}^n h_t \ge 1 - \epsilon \}, \quad R = 1 - \sum_{t=1}^{N-1} h_t$$</p>
+
+<p>为什么 ACT 要设计成“前缀累加”而非每步独立判断 $h_t &gt; \tau$？原因有两点：第一，若某个词元在每轮都输出犹豫不决的 $h_t = 0.40$，独立阈值检查会陷入永远跨不过 $0.5$ 的无限死循环，而前缀累加保证即使每步打分都是 $0.40$，至多三步也会强制越过阈值结束；第二，与后文 PonderNet 在训练期仍展开全部分支不同，ACT 在训练与推理时都会在触发步 $N$ 处<strong>硬截断（hard truncate）</strong>，第 $N+1$ 至 $T_{\max}$ 步根本不执行计算。在多词元序列上，Universal Transformer 采用冻结语义处理未对齐停机：假如简单功能词 <code>&quot;的&quot;</code> 在第 1 步停机，它的隐状态随即冻结在原地不再更新，但仍在第 2、3 步继续循环的难词 <code>&quot;它&quot;</code> 在执行自注意力（Self-Attention）时<strong>依然可以读取 <code>&quot;的&quot;</code> 的冻结隐状态</strong>，从而保持跨词元上下文不断裂。</p>
 
 <p>为了保证加权系数之和严格为 $1$ 并把最后一步停机时溢出的概率质量截断，ACT 定义总 ponder cost（计算惩罚）与混合输出状态为：</p>
 
-<p>$$\rho = N + R = N + 1 - \sum_{t=1}^{N-1} h_t, \qquad H_{\text{out}} = \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}$$</p>
+<p>$$\begin{aligned}
+\rho &= N + R = N + 1 - \sum_{t=1}^{N-1} h_t, \\
+H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
+\end{aligned}$$</p>
 
-<p>用一个三步手算例子来观察这一机制的具体行为。设某词元前三步生成的停机打分为 $h = [0.40, 0.40, 0.50]$，阈值取 $1 - \epsilon = 1.0$：第 1 步累加和为 $0.40$，第 2 步为 $0.80$，到第 3 步达到 $1.30 \ge 1.0$，因此模型在 $N = 3$ 处停机，第 3 步分得的截断余数为 $R = 1 - (0.40 + 0.40) = 0.20$。此时混合隐状态为 $H_{\text{out}} = 0.40 H^{(1)} + 0.40 H^{(2)} + 0.20 H^{(3)}$，计入总损失 $\mathcal{L}_{\text{ACT}} = \mathcal{L}_{\text{task}}(H_{\text{out}}) + \tau \rho$ 的算力惩罚为 $\rho = 3 + 0.20 = 3.20$。</p>
+<p>用一个三步手算例子来观察这一机制的具体行为。设某词元前三步生成的停机打分为 $h = [0.40, 0.40, 0.50]$；为使心算简洁，先取极限边界 $\epsilon \to 0$（对应阈值 $1 - \epsilon = 1.0$；实际训练会保留正容差如 $\epsilon = 0.01$，以便单步高置信 $h_1 = 0.995$ 能立刻在 $N=1$ 退出）：第 1 步累加和为 $0.40$，第 2 步为 $0.80$，到第 3 步达到 $1.30 \ge 1.0$，因此模型在 $N = 3$ 处停机，第 3 步分得的截断余数为 $R = 1 - (0.40 + 0.40) = 0.20$。此时混合隐状态为 $H_{\text{out}} = 0.40 H^{(1)} + 0.40 H^{(2)} + 0.20 H^{(3)}$，计入总损失 $\mathcal{L}_{\text{ACT}} = \mathcal{L}_{\text{task}}(H_{\text{out}}) + \tau \rho$ 的算力惩罚为 $\rho = 3 + 0.20 = 3.20$。如果不加余数 $+R$、只惩罚整数步数 $N$，当 $h_1$ 从 $0.40$ 微扰增至 $0.41$ 时，$N=3$ 完全不动、导数依然为零；而加入 $+R$ 后，余数从 $0.20$ 降到 $0.19$，$\rho = N + R$ 顺滑地从 $3.20$ 降至 $3.19$，使早期步骤获得了非零梯度 $-1$。</p>
 
 <p>表面上看，$R$ 与 $H_{\text{out}}$ 均为各步变量的线性组合，似乎可以顺利反传。但若把 $R = 1 - \sum_{t=1}^{N-1} h_t$ 显式代回 $\rho$ 与 $H_{\text{out}}$ 表达式并求偏导，就会暴露出一个结构性断层：由于停机步数 $N$ 一旦确定，$h_N$ 本身既不出现在 $R$ 的表达式里，也不再作为任何权重系数出现，因此真实导数分别为：</p>
 
 <p>$$\begin{aligned}
-\frac{\partial \rho}{\partial h_t} &= -1 \;\; (t &lt; N), \qquad \frac{\partial H_{\text{out}}}{\partial h_t} = H^{(t)} - H^{(N)} \;\; (t &lt; N), \\
-\frac{\partial \rho}{\partial h_N} &= 0, \qquad\quad\;\; \frac{\partial H_{\text{out}}}{\partial h_N} = 0
+\frac{\partial \rho}{\partial h_t} &= -1 \;\; (t &lt; N), & \frac{\partial H_{\text{out}}}{\partial h_t} &= H^{(t)} - H^{(N)} \;\; (t &lt; N), \\
+\frac{\partial \rho}{\partial h_N} &= 0, & \frac{\partial H_{\text{out}}}{\partial h_N} &= 0
 \end{aligned}$$</p>
 
-<p>这组偏导数揭示了两处深层缺陷。首先，<strong>真正触发停机动作的第 $N$ 步几乎得不到任何直接调整</strong>：$h_N$ 是把累计概率推过阈值的直接门控，但它既不会影响剩余系数 $R$，也不会影响惩罚标量 $\rho$，因此 $\partial \mathcal{L}_{\text{ACT}} / \partial h_N = 0$。其次，<strong>优化动力与阈值边界存在剧烈的跳跃间断</strong>：在正则项 $\tau \rho$ 的推动下，梯度要求最小化 $\rho$，由于 $\partial \rho / \partial h_t = -1$，所有早步 $t &lt; N$ 的停机概率都会被统一推高。设想在前一步更新后，$h_1 + \dots + h_{N-1}$ 从 $0.999$ 微弱越过阈值变为 $1.001$，离散步数 $N$ 会瞬间从 $N$ 跌落至 $N - 1$，此时余数从 $R_{\text{old}} = 1 - S_{N-1} \approx 0$ 突然替换为 $R_{\text{new}} = 1 - S_{N-2} = R_{\text{old}} + h_{N-1}$，惩罚项 $\rho$ 随之产生幅度高达 $1 - h_{N-1}$ 的<strong>阶跃跳变</strong>，输出状态 $H_{\text{out}}$ 也同步丢失全部 $H^{(N)}$ 成分。在工程实践中，这种分段不连续目标极易引发优化震荡，训练曲线对惩罚系数 $\tau$ 的微调（例如 $10^{-3}$ 与 $5\times 10^{-3}$）高度敏感，门控策略常常迅速塌缩至 $N = 1$ 或始终跑满 $T_{\max}$。</p>
+<p>这组偏导数揭示了两处深层缺陷。首先，<strong>真正触发停机动作的第 $N$ 步几乎得不到任何直接调整</strong>：$h_N$ 是把累计概率推过阈值的直接门控，但它既不会影响剩余系数 $R$，也不会影响惩罚标量 $\rho$，因此 $\partial \mathcal{L}_{\text{ACT}} / \partial h_N = 0$。其次，<strong>优化动力与阈值边界存在剧烈的跳跃间断</strong>：在正则项 $\tau \rho$ 的推动下，梯度要求最小化 $\rho$，由于 $\partial \rho / \partial h_t = -1$，所有早步 $t &lt; N$ 的停机概率都会被统一推高。设想在前一步更新后，$S_{N-1} = h_1 + \dots + h_{N-1}$ 从 $1 - \epsilon - \delta$ 微弱越过阈值变为 $1 - \epsilon + \delta$，离散步数 $N$ 会瞬间从 $N$ 跌落至 $N - 1$。此时余数从 $R_{\text{old}} = 1 - S_{N-1} = \epsilon + \delta$ 突然替换为 $R_{\text{new}} = 1 - S_{N-2} = h_{N-1} + \epsilon - \delta$：惩罚项 $\rho$ 随之产生幅度高达 $1 - h_{N-1}$ 的<strong>阶跃跳变</strong>，同时 $H_{\text{out}}$ 彻底丢弃对 $H^{(N)}$ 的权重并产生 $\mathcal{O}(\epsilon)$ 量级的离散跳变。在工程实践中，这种分段不连续目标极易引发优化震荡，训练曲线对惩罚系数 $\tau$ 的微调（例如 $10^{-3}$ 与 $5\times 10^{-3}$）高度敏感，门控策略常常迅速塌缩至 $N = 1$ 或始终跑满 $T_{\max}$。</p>
 
 <p>此外，在基于位置编码累加（$H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$）的传统实现中，若将循环次数外推至超出训练上限的步数，每步叠加的正弦时序向量会产生幅度累积与特征漂移，进一步限制了动态深度的泛化半径。</p>
 
@@ -190,15 +202,15 @@
   <li>若改为<strong>分别计算每步损失再对停机分布求期望</strong>，则期望损失等于 $0.5\times 10^2 + 0.5\times (-10)^2 = \mathbf{100}$。</li>
 </ul>
 
-<p>将这两种目标函数在任意合法概率分布 $\{p_t\}_{t=1}^N$（$\sum p_t = 1$）与线性读出 $\hat{y}_t$ 下的差值展开（记均值 $\bar{y} = \sum_{t=1}^N p_t \hat{y}_t$）：</p>
+<p>将这两种目标函数在任意合法概率分布 $\{p_t\}_{t=1}^N$<span class="math-paren">（$\sum p_t = 1$）</span>与线性读出 $\hat{y}_t$ 下的差值展开（记均值 $\bar{y} = \sum_{t=1}^N p_t \hat{y}_t$）：</p>
 
 <p>$$\begin{aligned}
-\underbrace{\sum_{t=1}^{N} p_t (\hat{y}_t - y)^2}_{\text{期望步损失：}\mathrm{Bias}^2 + \mathrm{Var}} \;-\; \underbrace{\left(\sum_{t=1}^{N} p_t \hat{y}_t - y\right)^2}_{\text{混合输出损失：仅 }\mathrm{Bias}^2}
-&= \sum_{t=1}^{N} p_t \hat{y}_t^2 - 2y\bar{y} + y^2 - (\bar{y}^2 - 2y\bar{y} + y^2) \\
-&= \sum_{t=1}^{N} p_t (\hat{y}_t - \bar{y})^2 = \mathrm{Var}_{p}(\hat{y}_t) \ge 0
+&\underbrace{\sum_{t=1}^{N} p_t (\hat{y}_t - y)^2}_{\mathrm{Bias}^2 + \mathrm{Var}} \;-\; \underbrace{\left(\sum_{t=1}^{N} p_t \hat{y}_t - y\right)^2}_{\mathrm{Bias}^2} \\
+&\quad= \sum_{t=1}^{N} p_t \hat{y}_t^2 - 2y\bar{y} + y^2 - (\bar{y}^2 - 2y\bar{y} + y^2) \\
+&\quad= \sum_{t=1}^{N} p_t (\hat{y}_t - \bar{y})^2 = \mathrm{Var}_{p}(\hat{y}_t) \ge 0
 \end{aligned}$$</p>
 
-<p>这一分解清楚地说明了本质区别：混合输出只惩罚<strong>均值的偏差平方</strong>（$\mathrm{Bias}^2$），而对隐状态在不同循环步之间的<strong>方差</strong>（$\mathrm{Var}_p$）完全盲目。对任意严格凸损失函数（包括语言模型训练使用的交叉熵 $\mathcal{L}_{\text{CE}}$），Jensen 不等式 $\mathbb{E}[\mathcal{L}(\hat{y}_t)] \ge \mathcal{L}(\mathbb{E}[\hat{y}_t])$ 严格成立，且等号仅在各步预测一致时取得。因此，只要把训练目标从“解码混合特征 $H_{\text{out}}$”改为“独立解码每一步并计算期望损失”，就能迫使模型在每一轮循环结束后都维持一个合法且自洽的预测分布，彻底消除多步状态间的正负抵消通道。这一“任意步可早读（anytime inference）”性质也是现代推理期动态早停的前提——只有当 $H^{(t)}$ 本身已可稳定投影到词表概率时，在推理阶段提前终止才不会输出半成品表征。</p>
+<p>这一分解清楚地说明了本质区别：混合输出只惩罚<strong>均值的偏差平方</strong><span class="math-paren">（$\mathrm{Bias}^2$）</span>，而对隐状态在不同循环步之间的<strong>方差</strong><span class="math-paren">（$\mathrm{Var}_p$）</span>完全盲目。对任意凸损失函数（特别是关于预测概率分布严格凸的交叉熵 $\mathcal{L}_{\text{CE}}$），Jensen 不等式 $\mathbb{E}[\mathcal{L}(\hat{y}_t)] \ge \mathcal{L}(\mathbb{E}[\hat{y}_t])$ 严格成立，且等号仅在各步预测分布一致时取得。因此，只要把训练目标从“解码混合特征 $H_{\text{out}}$”改为“独立解码每一步并计算期望损失”，就能迫使模型在每一轮循环结束后都维持一个合法且自洽的预测分布，彻底消除多步状态间的正负抵消通道。这一“任意步可早读（anytime inference）”性质也是现代推理期动态早停的前提——只有当 $H^{(t)}$ 本身已可稳定投影到词表概率时，在推理阶段提前终止才不会输出半成品表征。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -253,51 +265,62 @@
 
 <h3 id="zh-s3">3. PonderNet 的变分重构与先验设计边界</h3>
 
-<p><strong>PonderNet（Banino et al., 2021）</strong> 摒弃了累加阈值和截断余数，改用标准随机过程与变分推理构造可微停机目标。设在每一步 $t$ 的条件停机概率为 $\lambda_t = \sigma(w_h^\top H^{(t)} + b_h) \in (0, 1)$，表示“在已运行至第 $t$ 步且此前尚未停机的条件下，于本步退出的概率”。为确保概率之和在有限步数内严格归一化，强制最后一步边界条件 $\lambda_{N_{\max}} = 1$（或者在固定上限处折叠剩余概率质量）。于是，“前 $n-1$ 步均选择继续、恰好在第 $n$ 步停机”的离散马尔可夫链边际停机概率分布自然为：</p>
+<p><strong>PonderNet（Banino et al., 2021）</strong> 摒弃了累加阈值和截断余数，改用标准随机过程与变分推理构造可微停机目标。设在每一步 $t$ 的条件停机概率为 $\lambda_t = \sigma(w_h^\top H^{(t)} + b_h) \in (0, 1)$，表示“在已运行至第 $t$ 步且此前尚未停机的条件下，于本步退出的概率”。为确保概率之和在有限步数内严格归一化，强制最后一步边界条件 $\lambda_{N_{\max}} = 1$（即将第 $N_{\max}$ 步尚未停机的全部剩余生存质量直接收口于终点）。于是，“前 $n-1$ 步均选择继续、恰好在第 $n$ 步停机”的离散马尔可夫链边际停机概率分布自然为：</p>
 
-<p>$$p_1 = \lambda_1, \qquad p_n = \lambda_n \prod_{j=1}^{n-1} (1 - \lambda_j), \qquad \sum_{n=1}^{N_{\max}} p_n = 1$$</p>
+<p>$$p_1 = \lambda_1, \quad p_n = \lambda_n \prod_{j=1}^{n-1} (1 - \lambda_j), \quad \sum_{n=1}^{N_{\max}} p_n = 1$$</p>
 
-<p>从数学形式上看，$p_n$ 对所有早期步骤和当步参数 $\lambda_n$ 都是光滑可微的，没有任何 <code>min</code> 或硬截断开关，第 $n$ 步自己的门控对总目标拥有直接、非零的偏导数。</p>
+<p>从数学形式上看，$p_n$ 对所有早期步骤和当步参数 $\lambda_n$ 都是光滑可微的，没有任何 <code>min</code> 或硬截断开关，第 $n$ 步自己的门控对总目标拥有直接、非零的偏导数。在语言模型训练里，每一步的交叉熵损失 $\mathcal{L}_{\text{CE}}(\hat{y}_n, y)$ 来自将各步隐状态 $H^{(n)}$ 送入<strong>同一个共享 <code>lm_head</code></strong>。以输入前缀 <code>&quot;牛顿 出生 在&quot;</code> 预测下一个词 <code>&quot;1643&quot;</code> 为例：第 1 轮尚未完成跨记忆检索，共享 <code>lm_head</code> 对 <code>&quot;1643&quot;</code> 只给出 $1\%$ 的概率，对应交叉熵损失 $-\ln 0.01 \approx \mathbf{4.61}$；经过 3 轮迭代提取出人物生平关联后，第 3 轮对 <code>&quot;1643&quot;</code> 给出 $90\%$ 的概率，损失降至 $-\ln 0.90 \approx \mathbf{0.11}$。各步独立解码由此直接为不同深度的停机选择提供明确的梯度对比。</p>
 
-<p>紧接着，PonderNet 将停机步数 $n \in \{1, \dots, N_{\max}\}$ 视为隐变量，引入截断几何分布作为人工设定的计算步数先验 $p_G(n; \lambda_p) \propto \lambda_p (1 - \lambda_p)^{n-1}$，并将网络输出的条件链 $q_\phi(n \mid x) = p_n$ 看作变分后验。对真实数据条件负对数似然做标准两行变分放缩（再次依赖 $-\log(\cdot)$ 的 <strong>Jensen 不等式</strong>）：</p>
+<p>紧接着，PonderNet 将停机步数 $n \in \{1, \dots, N_{\max}\}$ 视为隐变量，引入截断几何分布作为人工设定的计算步数先验 $p_G(n; \lambda_p)$（在有限支撑集 $\{1, \dots, N_{\max}\}$ 上可按 $\propto \lambda_p(1-\lambda_p)^{n-1}$ 归一化，或把 $n \ge N_{\max}$ 的尾部概率 $(1-\lambda_p)^{N_{\max}-1}$ 整体折叠进最后一步 $N_{\max}$），并将网络输出的条件链 $q_\phi(n \mid x) = p_n$ 看作变分后验。对真实数据条件负对数似然做标准变分放缩（再次依赖 $-\log(\cdot)$ 的 <strong>Jensen 不等式</strong>）：</p>
 
 <p>$$\begin{aligned}
--\log p_\theta(y \mid x) &= -\log \sum_{n=1}^{N_{\max}} q_\phi(n \mid x)\, \frac{p_G(n; \lambda_p)\, p_\theta(y \mid x, n)}{q_\phi(n \mid x)} \\
-&\le \sum_{n=1}^{N_{\max}} q_\phi(n \mid x) \left[ -\log p_\theta(y \mid x, n) + \log \frac{q_\phi(n \mid x)}{p_G(n; \lambda_p)} \right] \\
-&= \underbrace{\sum_{n=1}^{N_{\max}} p_n \mathcal{L}_{\text{CE}}(\hat{y}_n, y)}_{\mathcal{L}_{\text{rec}}\text{（期望步重构损失）}} \;+\; D_{\mathrm{KL}}\!\big(q_\phi(\cdot \mid x) \,\|\, p_G(\cdot; \lambda_p)\big)
+&-\log p_\theta(y \mid x) \\
+&\quad= -\log \sum_{n=1}^{N_{\max}} q_\phi(n \mid x)\, \frac{p_G(n; \lambda_p)\, p_\theta(y \mid x, n)}{q_\phi(n \mid x)} \\
+&\quad\le \sum_{n=1}^{N_{\max}} q_\phi(n \mid x) \left[ -\log p_\theta(y \mid x, n) + \log \frac{q_\phi(n \mid x)}{p_G(n; \lambda_p)} \right] \\
+&\quad= \underbrace{\sum_{n=1}^{N_{\max}} p_n \mathcal{L}_{\text{CE}}(\hat{y}_n, y)}_{\mathcal{L}_{\text{rec}}} \;+\; D_{\mathrm{KL}}\!\big(q_\phi(\cdot \mid x) \,\|\, p_G(\cdot; \lambda_p)\big)
 \end{aligned}$$</p>
 
-<p>为右侧 KL 散度项乘以权重超参 $\beta$ 控制算力惩罚强度，便得到完整的 PonderNet 损失函数 $\mathcal{L}_{\text{Ponder}} = \mathcal{L}_{\text{rec}} + \beta \, D_{\mathrm{KL}}(q_\phi \| p_G)$。用 3 步实例核对梯度流向：取 $\lambda = [0.2, 0.5, 1.0]$，边际概率精确给出 $p_1 = 0.20$，$p_2 = 0.8\times 0.5 = 0.40$，$p_3 = 0.8\times 0.5\times 1.0 = 0.40$，三者之和为 $1$；若第 1–3 步对应的任务交叉熵损失分别为 $[10, 5, 0]$，期望重构损失直接算为 $\mathcal{L}_{\text{rec}} = 0.20\times 10 + 0.40\times 5 + 0.40\times 0 = \mathbf{4.0}$。因为这一期望是在有限支撑集 $\{1,\dots,N_{\max}\}$ 上<strong>精确解析求和</strong>而非依赖单次随机采样（REINFORCE 蒙特卡洛估计），模型不再受制于强化学习策略梯度的高方差困扰，每一步的损失值与梯度权重都能稳定匹配。</p>
+<p>为右侧 KL 散度项乘以权重超参 $\beta$ 控制算力惩罚强度，便得到完整的 PonderNet 损失函数 $\mathcal{L}_{\text{Ponder}} = \mathcal{L}_{\text{rec}} + \beta \, D_{\mathrm{KL}}(q_\phi \| p_G)$。用 4 步实例核对梯度流向：取 3 个可学门控 $\lambda_{1:3} = [0.20, 0.50, 0.50]$ 与强制终点 $\lambda_4 = 1.0$，边际概率精确给出 $p_1 = 0.20$，$p_2 = 0.40$，$p_3 = 0.20$，$p_4 = 0.20$，四者之和为 $1$；若第 1–4 步对应的任务交叉熵损失分别为 $[10, 5, 2, 1]$，期望重构损失直接算为 $\mathcal{L}_{\text{rec}} = 0.20\times 10 + 0.40\times 5 + 0.20\times 2 + 0.20\times 1 = \mathbf{4.60}$。因为这一期望是在有限支撑集 $\{1,\dots,N_{\max}\}$ 上<strong>精确解析求和</strong>而非依赖单次随机采样（REINFORCE 蒙特卡洛估计），模型不再受制于强化学习策略梯度的高方差困扰，每一步的损失值与梯度权重都能稳定匹配。</p>
 
-<p>在具体训练与当代大语言模型（如 <strong>Ouro, Zhu et al., 2025</strong> 与 <strong>Huginn, Geiping et al., 2025</strong>）的工程实践中，有两条围绕 KL 散度与停机判据的边界需要厘清：</p>
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>PonderNet 训练与推理的执行差异</strong>：<strong>训练阶段</strong>需要按 $N_{\max}$ 展开全部分支、每步调用一次 <code>lm_head</code> 以精确求取期望损失 $\mathcal{L}_{\text{rec}}$；而到了<strong>推理阶段</strong>，模型只需逐轮推进并检查轻量级的标量停机门 $\lambda_t$（按伯努利采样或阈值判定早退），一旦触发停机即可立刻跳出循环，<strong>整个生成过程仅需在退出步调用 1 次 <code>lm_head</code></strong>，不必每步都投影完整词表。</p>
+</div>
+
+<p>在具体训练与当代大语言模型（如 <strong>Ouro, Zhu et al., 2025</strong> 与 <strong>Huginn, Geiping et al., 2025</strong>）的工程实践中，有三条围绕 KL 散度、先验固定与超参 $\beta$ 调优的边界需要厘清：</p>
 
 <ol>
-  <li><strong>先验参数 $\lambda_p$ 必须作为固定超参</strong>：几何先验中的 $\lambda_p$ 直接锚定了模型被鼓励的平均期望步数 $\approx 1/\lambda_p$。如果将 $\lambda_p$ 也设为可学习参数并参与反向传播，梯度下降会通过调整先验形状去迎合网络当前的停机输出，进而削弱探索深层循环的动力。保持先验固定则能形成稳定约束——以 $N_{\max}=2, \lambda_p=0.5$（剩余尾部概率折叠至第 2 步得 $p_G=[0.5, 0.5]$）为例：当网络输出较温和的停机分布 $[0.70, 0.30]$ 时，$D_{\mathrm{KL}} \approx \mathbf{0.082}$；而一旦门控退化塌缩为绝大多数样本都在第 1 步退出的 $[0.99, 0.01]$，惩罚项会迅速升至 $\mathbf{0.637}$ 予以矫正。实际预训练早期（如 Ouro）还会使用均匀先验或极小的初始系数（$\beta \approx 0.01$）预热，防止停机头在主干权重尚未学会多步变换时过早关闭深层循环。</li>
-  <li><strong>区分训练期的“预算先验 KL”与推理期的“收敛稳定性 KL”</strong>：在训练阶段，PonderNet 用 KL 散度对齐的是停机步数分布与预设算力先验；而在无需预先训练显式停机头的推理架构中（以 Huginn 为代表），测试阶段转而监控相邻两轮循环输出词表分布之间的差异 $D_{\mathrm{KL}}(P_t \,\|\, P_{t-1})$ 来判定隐状态是否收敛。用一个三词表算例直观对照：当特征仍在快速演化，$P_2=[0.60, 0.10, 0.30] \to P_3=[0.95, 0.01, 0.04]$ 时，$D_{\mathrm{KL}}(P_3 \| P_2) \approx \mathbf{0.333}$（变化显著，继续迭代）；当推至第 4 步仅微调为 $P_4=[0.951, 0.010, 0.039]$ 时，$D_{\mathrm{KL}}(P_4 \| P_3) \approx \mathbf{1.31\times 10^{-5}}$，分布已充分稳定，即可在测试期触发退出。</li>
+  <li><strong>为什么简单题不会全跑满，以及先验参数 $\lambda_p$ 必须固定</strong>：对于 <code>&quot;1+1=?&quot;</code> 这类简单输入，第 1 步到第 $N_{\max}$ 步的预测损失都已接近零（$L_1 \approx L_2 \approx \dots \approx L_{N_{\max}}$），仅靠 $\mathcal{L}_{\text{rec}}$ 几乎无法区分早停与跑满；此时 KL 散度项正好充当<strong>平局裁决器（tie-breaker）</strong>，在精度持平时把停机分布拉向偏好更少步数的几何先验 $p_G$（例如设 $\lambda_p = 0.5$ 对应目标期望步数约 $1/\lambda_p = 2$ 步，而设 $\lambda_p = 0.2$ 则锚定约 $5$ 步的预算）。如果将 $\lambda_p$ 设为可学参数，反向梯度 $\nabla_{\lambda_p} D_{\mathrm{KL}}(q_\phi \| p_G)$ 会直接把先验 $p_G$ 拖向网络当前已有的输出分布 $q_\phi$——一旦网络某刻偏向早退，先验就会迎合塌缩，彻底丧失预算锚定作用。保持先验固定则能形成稳定约束：以 $N_{\max}=2, \lambda_p=0.5$（尾部质量折叠至第 2 步得 $p_G=[0.5, 0.5]$）为例，温和分布 $[0.70, 0.30]$ 仅受惩罚 $D_{\mathrm{KL}} \approx \mathbf{0.082}$，而塌缩分布 $[0.99, 0.01]$ 的 KL 惩罚会跃升至 $\mathbf{0.637}$。</li>
+  <li><strong>$\beta$ 的调参诊断与两阶段预热</strong>：若初始化阶段 $\beta$ 过大，门控会在主干权重尚未学会多步推理时就把所有词元锁死在 $1$ 步（平均步数塌缩至 $1.0$）；反之若 $\beta$ 过小，简单样本也会毫无代价地跑满 $N_{\max}$。工程上（如 Ouro）通常采用两阶段或极小初值策略：从 $\beta \approx 0.01$（或均匀步数先验）起步预热主干表征，再按目标计算预算逐步拉高 KL 约束权重。</li>
+  <li><strong>区分训练期的“预算先验 KL”与推理期的“收敛稳定性 KL”</strong>：上述散度的标准定义对离散分布写为 $D_{\mathrm{KL}}(p \,\|\, q) = \sum_i p_i \ln(p_i / q_i)$。训练阶段 PonderNet 对比的是停机步数分布 $q_\phi$ 与静态先验 $p_G$；而在不训练显式停机头的架构（如 Huginn）中，推理期无需真值标签 <code>y</code>，直接计算相邻两轮输出词表概率之间的散度 $D_{\mathrm{KL}}(P_t \,\|\, P_{t-1})$ 来判定隐状态是否收敛。用一个三词表算例核对：当特征仍在快速演化，$P_2=[0.60, 0.10, 0.30] \to P_3=[0.95, 0.01, 0.04]$ 时，$D_{\mathrm{KL}}(P_3 \| P_2) \approx \mathbf{0.333}$（继续迭代）；当推至第 4 步仅微调为 $P_4=[0.951, 0.010, 0.039]$ 时，$D_{\mathrm{KL}}(P_4 \| P_3) \approx \mathbf{1.31\times 10^{-5}}$，分布已充分稳定，即可在测试期触发退出。</li>
 </ol>
 
-<p>下面这几行极简 PyTorch 验证代码可以直观核对 ACT 在触发步 $N$ 上的零梯度与 PonderNet 的非零梯度：</p>
+<p>下面这几行极简 PyTorch 验证代码可以直观核对 ACT 在触发步 $N$ 上的零梯度与 PonderNet 全部可学门控的非零梯度：</p>
 
 <pre><code class="language-python">import torch
 
 h = torch.tensor([0.40, 0.40, 0.50], requires_grad=True)
 rho_act = 3.0 + (1.0 - (h[0] + h[1]))  # N=3, R = 1 - sum(h[:2])
 rho_act.backward()
-print(&quot;ACT grad on step N:&quot;, h.grad.tolist())  # [-1.0, -1.0, 0.0]
+print(&quot;ACT grad:&quot;, h.grad.tolist())    # [-1.0, -1.0, 0.0]
 
-lam = torch.tensor([0.20, 0.50, 1.00], requires_grad=True)
-p = torch.stack([lam[0], (1 - lam[0]) * lam[1], (1 - lam[0]) * (1 - lam[1])])
-loss_rec = (p * torch.tensor([10.0, 5.0, 0.0])).sum()
+lam = torch.tensor([0.20, 0.50, 0.50], requires_grad=True)
+s1 = 1.0 - lam[0]
+s2 = s1 * (1.0 - lam[1])
+s3 = s2 * (1.0 - lam[2])
+p = torch.stack([lam[0], s1 * lam[1], s2 * lam[2], s3])
+loss_rec = (p * torch.tensor([10.0, 5.0, 2.0, 1.0])).sum()
 loss_rec.backward()
-print(&quot;Ponder grad on all steps:&quot;, lam.grad.tolist())  # all relevant steps non-zero</code></pre>
+print(&quot;Ponder grad:&quot;, [round(g, 3) for g in lam.grad.tolist()])
+# Ponder grad: [6.75, 2.8, 0.4]  (all 3 learned gates non-zero)</code></pre>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>停机机制</th><th>概率与可微路径</th><th>损失聚合与误差项</th><th>训练开销与调度瓶颈</th></tr></thead>
+    <thead><tr><th>停机机制</th><th>概率与可微路径</th><th>损失聚合与误差项</th><th>训练与推理开销边界</th></tr></thead>
     <tbody>
-      <tr><td><strong>ACT (2016)</strong></td><td>前缀和 + 余数 $R$；第 $N$ 步零导且存在跳变</td><td>先加权混合后解码，存在步间方差抵消</td><td>阈值敏感，加性时空编码限制外推</td></tr>
-      <tr><td><strong>PonderNet (2021)</strong></td><td>马尔可夫链 $p_n = \lambda_n \prod_{j&lt;n}(1-\lambda_j)$</td><td>逐轮解码求期望损失，消除抵消、支持 anytime</td><td>训推均需跑每步输出头，训练按 $N_{\max}$ 展开</td></tr>
-      <tr><td><strong>收敛停机 (Huginn)</strong></td><td>随机步数 + TBPTT；推理测 $D_{\mathrm{KL}}(P_t \Vert P_{t-1})$</td><td>无训练期停机头，依赖输出分布收敛</td><td>推理每步跑 <code>lm_head</code>，词元步数不齐难批处理</td></tr>
+      <tr><td><strong>ACT · 2016</strong></td><td>前缀和 + 余数 $R$；第 $N$ 步零导且有跳变</td><td>先加权混合后解码，存在步间方差抵消</td><td>阈值敏感，加性时空编码限制外推</td></tr>
+      <tr><td><strong>PonderNet · 2021</strong></td><td>马尔可夫链 $p_n = \lambda_n \prod_{j&lt;n}(1-\lambda_j)$</td><td>逐轮解码求期望损失，消除抵消、支持 anytime</td><td>训练按 $N_{\max}$ 展开；推理靠 $\lambda_t$ 停机，只跑 1 次 <code>lm_head</code></td></tr>
+      <tr><td><strong>收敛停机 · Huginn</strong></td><td>随机步数 + TBPTT；推理测 $D_{\mathrm{KL}}(P_t \Vert P_{t-1})$</td><td>无训练期停机头，依赖输出分布收敛</td><td>推理每步跑 <code>lm_head</code> 算 KL，词元步数不齐难批处理</td></tr>
     </tbody>
   </table>
 </div>
@@ -365,28 +388,40 @@ print(&quot;Ponder grad on all steps:&quot;, lam.grad.tolist())  # all relevant 
 
 <p>Suppose after each recurrent step $t$ we produce a hidden vector $H^{(t)} \in \mathbb{R}^d$ and evaluate a scalar halting logit $h_t = \sigma(w_h^\top H^{(t)} + b_h) \in (0, 1)$. Implementing <code>if h_t &gt; tau: stop</code> directly severs the dependency between the returned hidden state and the halting weights: as long as the discrete halting index $N$ stays fixed under an infinitesimal perturbation, gradients with respect to $(w_h, b_h)$ vanish identically almost everywhere.</p>
 
-<p>ACT attempts to make halting differentiable through cumulative prefix sums and a remainder term. Given a hard step cap $T_{\max}$ and small tolerance $\epsilon \in (0, 1)$ (such as $0.01$), ACT injects time and position embeddings into the recurrent input (Universal Transformers use additive 2D sinusoidal embeddings $H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$) and accumulates halting scores until crossing $1 - \epsilon$:</p>
+<p>ACT attempts to make halting differentiable through cumulative prefix sums and a remainder term. Given a hard step cap $T_{\max}$ and small tolerance $\epsilon \in (0, 1)$ (such as $0.01$), ACT injects time and position embeddings into the recurrent input, $H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$. The Universal Transformer (Dehghani et al., 2018) uses additive 2D sinusoidal embeddings over token position $p$ and recurrent step $t$:</p>
 
-<p>$$N = \min\left\{ n \in \{1,\dots,T_{\max}\} \;\middle|\; \sum_{t=1}^{n} h_t \ge 1 - \epsilon \right\}, \qquad R = 1 - \sum_{t=1}^{N-1} h_t$$</p>
+<p>$$\begin{aligned}
+P^t_{p, 2i} &= \sin\!\left(\frac{p}{10000^{2i/d}}\right) + \sin\!\left(\frac{t}{10000^{2i/d}}\right), \\
+P^t_{p, 2i+1} &= \cos\!\left(\frac{p}{10000^{2i/d}}\right) + \cos\!\left(\frac{t}{10000^{2i/d}}\right)
+\end{aligned}$$</p>
+
+<p>Halting scores are then accumulated until crossing $1 - \epsilon$:</p>
+
+<p>$$N = \min\{ n \le T_{\max} \mid \sum_{t=1}^n h_t \ge 1 - \epsilon \}, \quad R = 1 - \sum_{t=1}^{N-1} h_t$$</p>
+
+<p>Why does ACT accumulate scores additively instead of comparing each step $h_t &gt; \tau$ independently? First, if a token repeatedly emits an indecisive $h_t = 0.40$, a standalone threshold <code>h_t &gt; 0.5</code> stalls in an infinite hesitation loop, whereas cumulative summation guarantees halting within at most three steps. Second, unlike PonderNet (which unrolls all $N_{\max}$ steps during training), ACT <strong>hard-truncates</strong> execution after step $N$—steps $N+1 \dots T_{\max}$ are never run during training or inference. Across tokens in a sequence, the Universal Transformer handles ragged halting via frozen states: if an easy function word such as <code>&quot;the&quot;</code> halts at step 1, its hidden vector freezes in place, yet a harder token such as <code>&quot;bank&quot;</code> continuing to steps 2 and 3 <strong>still attends to <code>&quot;the&quot;</code>'s frozen representation in Self-Attention</strong>, keeping cross-token context intact.</p>
 
 <p>To make the coefficients sum exactly to one while discarding excess halting probability mass from the final step, ACT defines the scalar ponder penalty $\rho$ and mixed hidden representation $H_{\text{out}}$ as:</p>
 
-<p>$$\rho = N + R = N + 1 - \sum_{t=1}^{N-1} h_t, \qquad H_{\text{out}} = \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}$$</p>
+<p>$$\begin{aligned}
+\rho &= N + R = N + 1 - \sum_{t=1}^{N-1} h_t, \\
+H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
+\end{aligned}$$</p>
 
-<p>Testing this rule on a concrete three-step trace illustrates the mechanics. Suppose $h = [0.40, 0.40, 0.50]$ with threshold $1 - \epsilon = 1.0$. Running prefix sums give $0.40$ at step 1, $0.80$ at step 2, and $1.30 \ge 1.0$ at step 3. Halting therefore triggers at $N = 3$ with remainder $R = 1 - (0.40 + 0.40) = 0.20$. The blended output is $H_{\text{out}} = 0.40 H^{(1)} + 0.40 H^{(2)} + 0.20 H^{(3)}$, and the compute penalty added to $\mathcal{L}_{\text{ACT}} = \mathcal{L}_{\text{task}}(H_{\text{out}}) + \tau \rho$ is $\rho = 3 + 0.20 = 3.20$.</p>
+<p>Testing this rule on a concrete three-step trace illustrates the mechanics. Suppose $h = [0.40, 0.40, 0.50]$; for clean arithmetic we evaluate the boundary $\epsilon \to 0$ (threshold $1 - \epsilon = 1.0$; in practice $\epsilon &gt; 0$, such as $0.01$, ensures a single confident step $h_1 = 0.995$ can halt at $N = 1$). Running prefix sums give $0.40$ at step 1, $0.80$ at step 2, and $1.30 \ge 1.0$ at step 3. Halting therefore triggers at $N = 3$ with remainder $R = 1 - (0.40 + 0.40) = 0.20$. The blended output is $H_{\text{out}} = 0.40 H^{(1)} + 0.40 H^{(2)} + 0.20 H^{(3)}$, and the compute penalty added to $\mathcal{L}_{\text{ACT}} = \mathcal{L}_{\text{task}}(H_{\text{out}}) + \tau \rho$ is $\rho = 3 + 0.20 = 3.20$. Notice why Graves added $+R$ instead of penalizing $N$ alone: if $h_1$ is nudged from $0.40 \to 0.41$, the discrete count $N=3$ stays completely flat, whereas $\rho = N + R$ drops smoothly from $3.20 \to 3.19$, giving early steps $t &lt; N$ a nonzero gradient of $-1$.</p>
 
 <p>At first glance $R$ and $H_{\text{out}}$ appear smoothly differentiable. Substituting $R = 1 - \sum_{t=1}^{N-1} h_t$ back into $\rho$ and $H_{\text{out}}$ and computing partial derivatives immediately exposes a structural discontinuity: once the halting step $N$ is selected, $h_N$ itself vanishes completely from both $R$ and the blended output:</p>
 
 <p>$$\begin{aligned}
-\frac{\partial \rho}{\partial h_t} &= -1 \;\; (t &lt; N), \qquad \frac{\partial H_{\text{out}}}{\partial h_t} = H^{(t)} - H^{(N)} \;\; (t &lt; N), \\
-\frac{\partial \rho}{\partial h_N} &= 0, \qquad\quad\;\; \frac{\partial H_{\text{out}}}{\partial h_N} = 0
+\frac{\partial \rho}{\partial h_t} &= -1 \;\; (t &lt; N), & \frac{\partial H_{\text{out}}}{\partial h_t} &= H^{(t)} - H^{(N)} \;\; (t &lt; N), \\
+\frac{\partial \rho}{\partial h_N} &= 0, & \frac{\partial H_{\text{out}}}{\partial h_N} &= 0
 \end{aligned}$$</p>
 
 <p>Two optimization failures follow directly from these derivatives:</p>
 
 <ol>
   <li><strong>Zero gradient on the decisive halting step $N$</strong>: Even though $h_N$ is the exact probability mass that pushed the prefix sum across $1 - \epsilon$, neither the compute penalty $\tau \rho$ nor the task loss through $H_{\text{out}}$ sends any gradient back to $h_N$. Meanwhile, the regularization term pushes $\partial \rho / \partial h_t = -1$ on every preceding step $t &lt; N$, uniformly inflating early halting probabilities.</li>
-  <li><strong>Macroscopic jump discontinuities at threshold crossings</strong>: Whenever an optimization update nudges $S_{N-1} = \sum_{t=1}^{N-1} h_t$ from $0.999$ to $1.001$, the integer step count drops discontinuously from $N$ to $N - 1$. The remainder jumps from $R_{\text{old}} = 1 - S_{N-1} \approx 0$ to $R_{\text{new}} = 1 - S_{N-2} = R_{\text{old}} + h_{N-1}$, causing $\rho$ to undergo an abrupt step discontinuity of size $1 - h_{N-1}$ while $H_{\text{out}}$ drops all contribution from $H^{(N)}$. This makes ACT notoriously sensitive to the ponder weight $\tau$, frequently collapsing to minimal steps or saturating at $T_{\max}$.</li>
+  <li><strong>Macroscopic jump discontinuities at threshold crossings</strong>: Whenever an optimization update nudges $S_{N-1} = \sum_{t=1}^{N-1} h_t$ from $1 - \epsilon - \delta$ to $1 - \epsilon + \delta$, the integer step count drops discontinuously from $N$ to $N - 1$. The remainder jumps from $R_{\text{old}} = 1 - S_{N-1} = \epsilon + \delta$ to $R_{\text{new}} = 1 - S_{N-2} = h_{N-1} + \epsilon - \delta$, causing $\rho$ to undergo an abrupt step discontinuity of size $1 - h_{N-1}$ while $H_{\text{out}}$ drops all weight on $H^{(N)}$ and suffers a discrete $\mathcal{O}(\epsilon)$-scale jump. This makes ACT notoriously sensitive to the ponder weight $\tau$, frequently collapsing to minimal steps or saturating at $T_{\max}$.</li>
 </ol>
 
 <p>A secondary limitation arises from additive step encodings ($H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$): when unrolling beyond the training horizon $T_{\max}$ at inference time, repeated additions of unseen sinusoidal step vectors accumulate amplitude drift inside the residual stream.</p>
@@ -472,19 +507,19 @@ print(&quot;Ponder grad on all steps:&quot;, lam.grad.tolist())  # all relevant 
 <p><strong>Jensen's inequality</strong> makes this cancellation exact. Consider a scalar target $y = 0$ under squared error $\mathcal{L}(\hat{y}, y) = (\hat{y} - y)^2$ with uniform step weights $p_1 = p_2 = 0.5$. Suppose step 1 outputs an extreme prediction $\hat{y}_1 = +10$ and step 2 outputs $\hat{y}_2 = -10$.</p>
 
 <ul>
-  <li>Evaluating loss <strong>after averaging predictions</strong> (as in ACT) sees $\bar{y} = 0.5(+10) + 0.5(-10) = 0$, giving zero task loss ($\mathcal{L}_{\text{ACT}} = 0$) and zero corrective gradient despite both steps being severely off.</li>
+  <li>Evaluating loss <strong>after averaging predictions</strong> (as in ACT) sees $\bar{y} = 0.5(+10) + 0.5(-10) = 0$, giving zero task loss <span class="math-paren">($\mathcal{L}_{\text{ACT}} = 0$)</span> and zero corrective gradient despite both steps being severely off.</li>
   <li>Evaluating loss <strong>per step before taking the expectation</strong> yields $0.5 \times 10^2 + 0.5 \times (-10)^2 = \mathbf{100}$.</li>
 </ul>
 
 <p>Expanding the gap between expected step loss and blended-output loss for any normalized distribution $\{p_t\}_{t=1}^N$ with mean prediction $\bar{y} = \sum_{t=1}^N p_t \hat{y}_t$ yields an exact bias–variance identity:</p>
 
 <p>$$\begin{aligned}
-\underbrace{\sum_{t=1}^{N} p_t (\hat{y}_t - y)^2}_{\text{Expected loss: }\mathrm{Bias}^2 + \mathrm{Var}} \;-\; \underbrace{\left(\sum_{t=1}^{N} p_t \hat{y}_t - y\right)^2}_{\text{Mixed output loss: }\mathrm{Bias}^2\text{ only}}
-&= \sum_{t=1}^{N} p_t \hat{y}_t^2 - 2y\bar{y} + y^2 - (\bar{y}^2 - 2y\bar{y} + y^2) \\
-&= \sum_{t=1}^{N} p_t (\hat{y}_t - \bar{y})^2 = \mathrm{Var}_{p}(\hat{y}_t) \ge 0
+&\underbrace{\sum_{t=1}^{N} p_t (\hat{y}_t - y)^2}_{\mathrm{Bias}^2 + \mathrm{Var}} \;-\; \underbrace{\left(\sum_{t=1}^{N} p_t \hat{y}_t - y\right)^2}_{\mathrm{Bias}^2} \\
+&\quad= \sum_{t=1}^{N} p_t \hat{y}_t^2 - 2y\bar{y} + y^2 - (\bar{y}^2 - 2y\bar{y} + y^2) \\
+&\quad= \sum_{t=1}^{N} p_t (\hat{y}_t - \bar{y})^2 = \mathrm{Var}_{p}(\hat{y}_t) \ge 0
 \end{aligned}$$</p>
 
-<p>Blended-state losses constrain only the squared bias of the mixture while remaining blind to variance across steps. For any strictly convex loss—including next-token cross-entropy $\mathcal{L}_{\text{CE}}$—Jensen's inequality guarantees $\mathbb{E}_{p}[\mathcal{L}(\hat{y}_t)] \ge \mathcal{L}(\mathbb{E}_{p}[\hat{y}_t])$, with equality only when intermediate predictions agree. Scoring every recurrent step independently and weighting by halting probability eliminates cross-step cancellation and enforces an <strong>anytime representation</strong>: every step $H^{(t)}$ can be cleanly read out by the language model head if decoding terminates early.</p>
+<p>Blended-state losses constrain only the squared bias of the mixture while remaining blind to variance across steps. For any convex loss (strictly convex over probability distributions, including next-token cross-entropy $\mathcal{L}_{\text{CE}}$)—Jensen's inequality guarantees $\mathbb{E}_{p}[\mathcal{L}(\hat{y}_t)] \ge \mathcal{L}(\mathbb{E}_{p}[\hat{y}_t])$, with equality only when intermediate predictive distributions agree. Scoring every recurrent step independently and weighting by halting probability eliminates cross-step cancellation and enforces an <strong>anytime representation</strong>: every step $H^{(t)}$ can be cleanly read out by the language model head if decoding terminates early.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -539,56 +574,67 @@ print(&quot;Ponder grad on all steps:&quot;, lam.grad.tolist())  # all relevant 
 
 <h3 id="en-s3">3. PonderNet's Variational Objective and Prior Design</h3>
 
-<p><strong>PonderNet</strong> (Banino et al., 2021) replaces threshold remainders with a well-defined Markov halting process. At each iteration $t$, the halting head emits a conditional probability $\lambda_t = \sigma(w_h^\top H^{(t)} + b_h) \in (0, 1)$, interpreted as the probability of stopping at step $t$ given that computation reached step $t$ without halting earlier. Enforcing $\lambda_{N_{\max}} = 1$ at the hard boundary (or folding remaining survival mass into $N_{\max}$) guarantees a normalized marginal halting distribution $p_n$ across $\{1, \dots, N_{\max}\}$:</p>
+<p><strong>PonderNet</strong> (Banino et al., 2021) replaces threshold remainders with a well-defined Markov halting process. At each iteration $t$, the halting head emits a conditional probability $\lambda_t = \sigma(w_h^\top H^{(t)} + b_h) \in (0, 1)$, interpreted as the probability of stopping at step $t$ given that computation reached step $t$ without halting earlier. Enforcing $\lambda_{N_{\max}} = 1$ at the hard boundary (folding any remaining survival mass into step $N_{\max}$) guarantees a normalized marginal halting distribution $p_n$ across $\{1, \dots, N_{\max}\}$:</p>
 
-<p>$$p_1 = \lambda_1, \qquad p_n = \lambda_n \prod_{j=1}^{n-1} (1 - \lambda_j), \qquad \sum_{n=1}^{N_{\max}} p_n = 1$$</p>
+<p>$$p_1 = \lambda_1, \quad p_n = \lambda_n \prod_{j=1}^{n-1} (1 - \lambda_j), \quad \sum_{n=1}^{N_{\max}} p_n = 1$$</p>
 
-<p>Unlike ACT's truncated prefix sums, every step $p_n$ is an explicit smooth product of $\lambda_1, \dots, \lambda_n$, leaving no step with an identically zero derivative and no discontinuous jump across step boundaries.</p>
+<p>Unlike ACT's truncated prefix sums, every step $p_n$ is an explicit smooth product of $\lambda_1, \dots, \lambda_n$, leaving no step with an identically zero derivative and no discontinuous jump across step boundaries. In language modeling, each step's cross-entropy loss $\mathcal{L}_{\text{CE}}(\hat{y}_n, y)$ is produced by feeding $H^{(n)}$ into the <strong>same shared <code>lm_head</code></strong>. Consider predicting <code>&quot;1643&quot;</code> from <code>&quot;Newton born in&quot;</code>: at step 1, before multi-hop factual recall finishes, the shared <code>lm_head</code> might assign only <code>1%</code> probability (<code>-\ln 0.01 = 4.61</code>); after deeper loop iterations align the entity attributes at step 3, probability rises to <code>90%</code> (<code>-\ln 0.90 = 0.11</code>). Scoring every pass thus supplies direct step-by-step supervision for halting decisions.</p>
 
-<p>Treating the halting index $n$ as a discrete latent variable with a truncated geometric prior $p_G(n; \lambda_p) \propto \lambda_p (1 - \lambda_p)^{n-1}$ and variational posterior $q_\phi(n \mid x) = p_n$, applying <strong>Jensen's inequality</strong> to $-\log(\cdot)$ produces the negative evidence lower bound (ELBO) in two lines:</p>
+<p>Treating the halting index $n \in \{1, \dots, N_{\max}\}$ as a discrete latent variable with a bounded geometric prior $p_G(n; \lambda_p)$ (either renormalizing $\propto \lambda_p (1 - \lambda_p)^{n-1}$ over $1 \dots N_{\max}$ or folding remaining tail mass $(1-\lambda_p)^{N_{\max}-1}$ into $N_{\max}$) and variational posterior $q_\phi(n \mid x) = p_n$, applying <strong>Jensen's inequality</strong> to $-\log(\cdot)$ produces the negative evidence lower bound (ELBO):</p>
 
 <p>$$\begin{aligned}
--\log p_\theta(y \mid x) &= -\log \sum_{n=1}^{N_{\max}} q_\phi(n \mid x)\, \frac{p_G(n; \lambda_p)\, p_\theta(y \mid x, n)}{q_\phi(n \mid x)} \\
-&\le \sum_{n=1}^{N_{\max}} q_\phi(n \mid x) \left[ -\log p_\theta(y \mid x, n) + \log \frac{q_\phi(n \mid x)}{p_G(n; \lambda_p)} \right] \\
-&= \underbrace{\sum_{n=1}^{N_{\max}} p_n \mathcal{L}_{\text{CE}}(\hat{y}_n, y)}_{\mathcal{L}_{\text{rec}}\text{ (expected step loss)}} \;+\; D_{\mathrm{KL}}\!\big(q_\phi(\cdot \mid x) \,\|\, p_G(\cdot; \lambda_p)\big)
+&-\log p_\theta(y \mid x) \\
+&\quad= -\log \sum_{n=1}^{N_{\max}} q_\phi(n \mid x)\, \frac{p_G(n; \lambda_p)\, p_\theta(y \mid x, n)}{q_\phi(n \mid x)} \\
+&\quad\le \sum_{n=1}^{N_{\max}} q_\phi(n \mid x) \left[ -\log p_\theta(y \mid x, n) + \log \frac{q_\phi(n \mid x)}{p_G(n; \lambda_p)} \right] \\
+&\quad= \underbrace{\sum_{n=1}^{N_{\max}} p_n \mathcal{L}_{\text{CE}}(\hat{y}_n, y)}_{\mathcal{L}_{\text{rec}}} \;+\; D_{\mathrm{KL}}\!\big(q_\phi(\cdot \mid x) \,\|\, p_G(\cdot; \lambda_p)\big)
 \end{aligned}$$</p>
 
-<p>Scaling the KL regularizer by $\beta &gt; 0$ gives the complete training loss $\mathcal{L}_{\text{Ponder}} = \mathcal{L}_{\text{rec}} + \beta \, D_{\mathrm{KL}}(q_\phi \| p_G)$. Checking a 3-step numerical example with $\lambda = [0.2, 0.5, 1.0]$ and step cross-entropy losses $[10, 5, 0]$: the marginal halting weights are $p = [0.20,\; 0.8\times 0.5 = 0.40,\; 0.8\times 0.5\times 1.0 = 0.40]$, yielding exact reconstruction loss $0.20\times 10 + 0.40\times 5 + 0.40\times 0 = \mathbf{4.0}$. Because PonderNet evaluates this expectation analytically over $\{1,\dots,N_{\max}\}$ rather than sampling a single discrete trajectory per forward pass as in REINFORCE, gradient variance remains low and stable.</p>
+<p>Scaling the KL regularizer by $\beta &gt; 0$ gives the complete training loss $\mathcal{L}_{\text{Ponder}} = \mathcal{L}_{\text{rec}} + \beta \, D_{\mathrm{KL}}(q_\phi \| p_G)$. Checking a 4-step numerical example with 3 learned gates $\lambda_{1:3} = [0.20, 0.50, 0.50]$, forced boundary $\lambda_4 = 1.0$, and step cross-entropy losses $[10, 5, 2, 1]$: the marginal halting weights are $p = [0.20,\; 0.40,\; 0.20,\; 0.20]$, yielding exact reconstruction loss $0.20\times 10 + 0.40\times 5 + 0.20\times 2 + 0.20\times 1 = \mathbf{4.60}$. Because PonderNet evaluates this expectation analytically over $\{1,\dots,N_{\max}\}$ rather than sampling a single discrete trajectory per forward pass as in REINFORCE, gradient variance remains low and stable.</p>
 
-<p>Two subtle distinctions often cause confusion when reading modern looped language model papers such as <strong>Ouro</strong> (Zhu et al., 2025) and <strong>Huginn</strong> (Geiping et al., 2025):</p>
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>PonderNet Training vs. Inference Execution</strong>: During <strong>training</strong>, the loop unrolls all $N_{\max}$ steps and evaluates <code>lm_head</code> at every step to compute the exact analytical expectation $\mathcal{L}_{\text{rec}}$. During <strong>inference</strong>, however, the model checks only the lightweight scalar halting head $\lambda_t$ online after each step (sampling $z_t \sim \mathrm{Bernoulli}(\lambda_t)$ or thresholding), stops immediately upon halting, and calls <strong><code>lm_head</code> only ONCE</strong> at the exit step.</p>
+</div>
+
+<p>Three subtleties govern how KL regularization and halting priors behave in practice across modern looped language models such as <strong>Ouro</strong> (Zhu et al., 2025) and <strong>Huginn</strong> (Geiping et al., 2025):</p>
 
 <ol>
-  <li><strong>Keep the geometric prior parameter $\lambda_p$ fixed</strong>: The prior parameter $\lambda_p$ anchors the target expected step budget around $1/\lambda_p$. Making $\lambda_p$ trainable allows the prior to shift toward a collapsed posterior and drain away the KL penalty. With fixed $N_{\max}=2, \lambda_p=0.5$ (tail mass folded into step 2 so $p_G = [0.5, 0.5]$), a balanced posterior $[0.70, 0.30]$ incurs $D_{\mathrm{KL}} \approx \mathbf{0.082}$, whereas single-step collapse $[0.99, 0.01]$ drives the KL divergence up to $\mathbf{0.637}$. Early pretraining runs (including Ouro) often initialize with a uniform prior or a tiny warmup weight $\beta \approx 0.01$ so the halting gate does not kill deep passes before the core block learns useful multi-step refinements.</li>
-  <li><strong>Distinguish training budget-prior KL from inference convergence KL</strong>: PonderNet's KL divergence regularizes halting probabilities against a static compute prior during training. By contrast, architectures trained with randomized depth instead of a learned halting gate—such as Huginn—halt at test time by monitoring how much the predicted vocabulary distribution shifts between consecutive passes, $D_{\mathrm{KL}}(P_t \,\|\, P_{t-1})$. On a 3-token vocabulary, shifting from $P_2=[0.60, 0.10, 0.30]$ to $P_3=[0.95, 0.01, 0.04]$ gives $D_{\mathrm{KL}}(P_3 \| P_2) \approx \mathbf{0.333}$ (meaning the state is still improving), whereas moving from $P_3$ to $P_4=[0.951, 0.010, 0.039]$ gives $D_{\mathrm{KL}}(P_4 \| P_3) \approx \mathbf{1.31\times 10^{-5}}$ (indicating numerical convergence and safe exit).</li>
+  <li><strong>Easy-token tie-breaking and keeping $\lambda_p$ fixed</strong>: On a trivial prompt like <code>&quot;1+1=?&quot;</code>, step losses saturate near zero from pass 1 onward ($L_1 \approx L_2 \approx \dots \approx L_{N_{\max}}$), leaving $\mathcal{L}_{\text{rec}}$ indifferent between halting early or running to $N_{\max}$. The KL term $D_{\mathrm{KL}}(q_\phi \| p_G)$ breaks this tie in favor of shorter compute anchored around $1/\lambda_p$ (for example, $\lambda_p = 0.5$ targets $\approx 2$ steps, whereas $\lambda_p = 0.2$ targets $\approx 5$ steps). Making $\lambda_p$ trainable would cause $\nabla_{\lambda_p} D_{\mathrm{KL}}(q_\phi \| p_G)$ to drag the prior toward whatever collapsed distribution $q_\phi$ emits, erasing the compute anchor. With fixed $N_{\max}=2, \lambda_p=0.5$ (tail mass folded into step 2 so $p_G = [0.5, 0.5]$), a balanced posterior $[0.70, 0.30]$ incurs $D_{\mathrm{KL}} \approx \mathbf{0.082}$, whereas single-step collapse $[0.99, 0.01]$ drives the KL penalty up to $\mathbf{0.637}$.</li>
+  <li><strong>Diagnostic tuning of $\beta$ and two-stage warmup</strong>: If $\beta$ starts too high, the halting head collapses to $N = 1$ before the shared core learns multi-step refinements; if $\beta$ is too small, easy tokens wastefully saturate at $N_{\max}$. Pretraining runs (such as Ouro) typically start with a small $\beta \approx 0.01$ (or a uniform prior) in Stage 1 so the backbone learns multi-step representations first, then tighten the budget penalty in Stage 2.</li>
+  <li><strong>Training budget-prior KL vs. inference convergence KL</strong>: Formally, $D_{\mathrm{KL}}(p \,\|\, q) = \sum_i p_i \ln(p_i / q_i)$. PonderNet compares halting steps against a fixed compute prior during training, whereas gate-free architectures such as Huginn require no ground-truth label <code>y</code> at test time and halt by checking consecutive vocabulary distributions $D_{\mathrm{KL}}(P_t \,\|\, P_{t-1})$. On a 3-token vocabulary, shifting from $P_2=[0.60, 0.10, 0.30]$ to $P_3=[0.95, 0.01, 0.04]$ gives $D_{\mathrm{KL}}(P_3 \| P_2) \approx \mathbf{0.333}$ (continue iterating), whereas moving from $P_3$ to $P_4=[0.951, 0.010, 0.039]$ gives $D_{\mathrm{KL}}(P_4 \| P_3) \approx \mathbf{1.31\times 10^{-5}}$ (converged, safe exit).</li>
 </ol>
 
-<p>A 10-line PyTorch check confirms ACT's zero gradient at triggering step $N$ versus PonderNet's clean signal:</p>
+<p>A short PyTorch check confirms ACT's zero gradient at triggering step $N$ versus non-zero gradients across all three learned gates in PonderNet:</p>
 
 <pre><code class="language-python">import torch
 
 h = torch.tensor([0.40, 0.40, 0.50], requires_grad=True)
 rho_act = 3.0 + (1.0 - (h[0] + h[1]))  # N=3, R = 1 - sum(h[:2])
 rho_act.backward()
-print(&quot;ACT grad on step N:&quot;, h.grad.tolist())  # [-1.0, -1.0, 0.0]
+print(&quot;ACT grad:&quot;, h.grad.tolist())    # [-1.0, -1.0, 0.0]
 
-lam = torch.tensor([0.20, 0.50, 1.00], requires_grad=True)
-p = torch.stack([lam[0], (1 - lam[0]) * lam[1], (1 - lam[0]) * (1 - lam[1])])
-loss_rec = (p * torch.tensor([10.0, 5.0, 0.0])).sum()
+lam = torch.tensor([0.20, 0.50, 0.50], requires_grad=True)
+s1 = 1.0 - lam[0]
+s2 = s1 * (1.0 - lam[1])
+s3 = s2 * (1.0 - lam[2])
+p = torch.stack([lam[0], s1 * lam[1], s2 * lam[2], s3])
+loss_rec = (p * torch.tensor([10.0, 5.0, 2.0, 1.0])).sum()
 loss_rec.backward()
-print(&quot;Ponder grad:&quot;, lam.grad.tolist())  # non-zero wrt gate probabilities</code></pre>
+print(&quot;Ponder grad:&quot;, [round(g, 3) for g in lam.grad.tolist()])
+# Ponder grad: [6.75, 2.8, 0.4]  (all 3 learned gates non-zero)</code></pre>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Mechanism</th><th>Gradient Path</th><th>Loss Aggregation</th><th>Overhead &amp; Serving Limit</th></tr></thead>
+    <thead><tr><th>Mechanism</th><th>Gradient Path</th><th>Loss Aggregation</th><th>Train &amp; Inference Overhead</th></tr></thead>
     <tbody>
-      <tr><td><strong>ACT (2016)</strong></td><td>Prefix sum + $R$; $\partial/\partial h_N = 0$ &amp; jumps</td><td>Blend before decode; permits $\mathrm{Var}_p$ cancel</td><td>Fragile $\tau$ tuning; additive pos drift</td></tr>
-      <tr><td><strong>PonderNet (2021)</strong></td><td>Smooth chain $p_n = \lambda_n \prod_{j&lt;n}(1-\lambda_j)$</td><td>Expected step loss; anytime outputs</td><td>Unrolls $N_{\max}$ &amp; runs head every step</td></tr>
-      <tr><td><strong>Convergence (Huginn)</strong></td><td>TBPTT; inference tracks $D_{\mathrm{KL}}(P_t \Vert P_{t-1})$</td><td>No trained gate; logit stability</td><td>Runs <code>lm_head</code> per step; ragged batches</td></tr>
+      <tr><td><strong>ACT · 2016</strong></td><td>Prefix sum + $R$; $\partial/\partial h_N = 0$ &amp; jumps</td><td>Blend before decode; permits $\mathrm{Var}_p$ cancel</td><td>Fragile $\tau$ tuning; additive pos drift</td></tr>
+      <tr><td><strong>PonderNet · 2021</strong></td><td>Smooth chain $p_n = \lambda_n \prod_{j&lt;n}(1-\lambda_j)$</td><td>Expected step loss; anytime outputs</td><td>Unrolls $N_{\max}$ at train; scalar $\lambda_t$ stops online &amp; calls <code>lm_head</code> once</td></tr>
+      <tr><td><strong>Convergence · Huginn</strong></td><td>TBPTT; inference tracks $D_{\mathrm{KL}}(P_t \Vert P_{t-1})$</td><td>No trained gate; logit stability</td><td>Inference runs <code>lm_head</code> per step; ragged batches</td></tr>
     </tbody>
   </table>
 </div>
 
-<p>PonderNet resolves the gradient pathology of adaptive halting for individual sequences cleanly. Translating variable per-token loop counts into actual wall-clock speedups on synchronous GPU tensor cores, however, remains constrained by HBM weight traffic and batch occupancy—hardware tradeoffs we formalize through Roofline analysis later in the series.</p>
+<p>PonderNet resolves the gradient pathology of adaptive halting for individual sequences cleanly. Translating variable per-token loop counts into actual wall-clock speedups on synchronous GPU tensor cores, however, remains constrained by HBM weight traffic and batch occupancy—hardware tradeoffs formalized in <a href="../dynamic-compute-roofline-scheduling/">Dynamic Compute Under GPU Roofline Bounds</a>.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">

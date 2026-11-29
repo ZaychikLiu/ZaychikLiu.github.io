@@ -122,8 +122,8 @@
       {
           "slug": "modern-decoder-block",
           "series": "llm-arch",
-          "zh": "现代 Transformer 解码层结构拆解",
-          "en": "Anatomy of a Modern Transformer Layer"
+          "zh": "现代 Decoder Block 拆解：Pre-Norm、RMSNorm、SwiGLU 与 GQA",
+          "en": "Pre-Norm, RMSNorm, SwiGLU, and GQA: Inside a Modern Decoder Block"
       },
       {
           "slug": "rope-math-and-long-context",
@@ -152,20 +152,20 @@
       {
           "slug": "training-stable-loop-models",
           "series": "llm-arch",
-          "zh": "深层循环 Transformer 的训练稳定性",
-          "en": "Stabilizing Deep Looped Transformers"
+          "zh": "深层循环 Transformer 的范数膨胀、Sandwich Norm 与 TBPTT",
+          "en": "Pre-Norm Growth, Sandwich Norm, and TBPTT in Deep Looped Transformers"
       },
       {
           "slug": "are-loop-models-worth-it",
           "series": "llm-arch",
-          "zh": "等算力与等参数视角下的循环 Transformer 评测",
-          "en": "Compute-Matched Evaluation of Looped Transformers"
+          "zh": "循环 Transformer 的等算力评测：Huginn、Ouro 与 SMELT",
+          "en": "Evaluating Looped Transformers at Equal Compute: Huginn, Ouro, and SMELT"
       },
       {
           "slug": "llm-memory-arithmetic-and-loop-bandwidth",
           "series": "llm-arch",
-          "zh": "大模型显存算术与循环解码的带宽瓶颈",
-          "en": "LLM Memory Arithmetic and the Looped Decode Bandwidth Bound"
+          "zh": "大模型推理显存算术：TP/EP 分片、KV 交叉点与循环解码带宽",
+          "en": "Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode"
       },
       {
           "slug": "prefill-activations-and-chunked-io",
@@ -176,20 +176,20 @@
       {
           "slug": "dynamic-compute-roofline-scheduling",
           "series": "llm-arch",
-          "zh": "GPU Roofline 约束下的动态计算调度",
-          "en": "Dynamic Compute Under GPU Roofline Bounds"
+          "zh": "为什么跳过计算在 GPU 上难提速：Roofline 拐点、MoD、CDB 与空专家",
+          "en": "Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts"
       },
       {
           "slug": "kv-efficient-architectures-and-loop-cache",
           "series": "llm-arch",
-          "zh": "长上下文与循环推理中的 KV Cache 压缩",
-          "en": "KV Cache Compression for Long-Context and Looped Inference"
+          "zh": "从 SWA、YOCO 到 PLT 与 FlashLoop：跨层与跨轮的 KV 共享机制",
+          "en": "From SWA and YOCO to PLT and FlashLoop: Sharing KV Across Depth and Loops"
       },
       {
           "slug": "external-lookup-memory-ple-engram",
           "series": "llm-arch",
-          "zh": "将静态记忆卸载至外部查表：PLE、STEM 与 Engram",
-          "en": "Offloading Memorization to Static Lookup Tables"
+          "zh": "PLE、STEM 与 Engram：将静态记忆卸载至外部查表",
+          "en": "PLE, STEM, and Engram: Offloading Memorization to Static Lookup Tables"
       }
   ];
 
@@ -250,6 +250,12 @@
         '<span class="post-nav-dir">' + (lang === 'zh' ? '下一篇 →' : 'Next →') + '</span>' +
         '<span class="post-nav-title">' + next[lang] + '</span>' +
         '</a>';
+    } else if (curPost && trackNames[curPost.series]) {
+      html +=
+        '<a class="post-nav-card is-next" href="../../?cat=' + encodeURIComponent(curPost.series) + '">' +
+        '<span class="post-nav-dir">' + (lang === 'zh' ? '分类目录 →' : 'Category Index →') + '</span>' +
+        '<span class="post-nav-title">' + trackNames[curPost.series][lang] + '</span>' +
+        '</a>';
     } else {
       html += '<span class="post-nav-spacer" aria-hidden="true"></span>';
     }
@@ -257,11 +263,14 @@
     navEl.innerHTML = html;
   }
 
-  /* 5. 代码块自动添加一键复制按钮 */
+  /* 5. 代码块外包 .code-wrap 并固定复制按钮（横向滚动不跑出视野） */
   document.querySelectorAll('.post-body pre').forEach(function (pre) {
     var code = pre.querySelector('code');
-    if (!code) return;
-    pre.classList.add('has-copy');
+    if (!code || !pre.parentNode) return;
+    var wrap = document.createElement('div');
+    wrap.className = 'code-wrap';
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'code-copy-btn';
@@ -280,7 +289,7 @@
         }).catch(function () {});
       }
     });
-    pre.appendChild(btn);
+    wrap.appendChild(btn);
   });
 
   function syncAll() {

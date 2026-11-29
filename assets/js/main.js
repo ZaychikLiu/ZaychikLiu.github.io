@@ -1300,9 +1300,9 @@
       },
       {
         group: 'Writing',
-        title: 'Anatomy of a Modern Transformer Layer',
+        title: 'Pre-Norm, RMSNorm, SwiGLU, and GQA: Inside a Modern Decoder Block',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture 现代 Transformer 解码层结构拆解',
+        keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture 现代 Decoder Block 拆解：Pre-Norm、RMSNorm、SwiGLU 与 GQA',
         run: function () {
           location.href = 'blog/2026/modern-decoder-block/';
         }
@@ -1345,27 +1345,27 @@
       },
       {
         group: 'Writing',
-        title: 'Stabilizing Deep Looped Transformers',
+        title: 'Pre-Norm Growth, Sandwich Norm, and TBPTT in Deep Looped Transformers',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 深层循环 Transformer 的训练稳定性',
+        keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 深层循环 Transformer 的范数膨胀、Sandwich Norm 与 TBPTT',
         run: function () {
           location.href = 'blog/2026/training-stable-loop-models/';
         }
       },
       {
         group: 'Writing',
-        title: 'Compute-Matched Evaluation of Looped Transformers',
+        title: 'Evaluating Looped Transformers at Equal Compute: Huginn, Ouro, and SMELT',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency 等算力与等参数视角下的循环 Transformer 评测',
+        keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency 循环 Transformer 的等算力评测：Huginn、Ouro 与 SMELT',
         run: function () {
           location.href = 'blog/2026/are-loop-models-worth-it/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM Memory Arithmetic and the Looped Decode Bandwidth Bound',
+        title: 'Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'vram si iec tp ep 2t moe kv crossover 300k loop bandwidth 大模型显存算术与循环解码的带宽瓶颈',
+        keywords: 'vram si iec tp ep 2t moe kv crossover 300k loop bandwidth 大模型推理显存算术：TP/EP 分片、KV 交叉点与循环解码带宽',
         run: function () {
           location.href = 'blog/2026/llm-memory-arithmetic-and-loop-bandwidth/';
         }
@@ -1381,27 +1381,27 @@
       },
       {
         group: 'Writing',
-        title: 'Dynamic Compute Under GPU Roofline Bounds',
+        title: 'Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'roofline b_crit nonzero mod token compaction cdb longcat null experts GPU Roofline 约束下的动态计算调度',
+        keywords: 'roofline b_crit nonzero mod token compaction cdb longcat null experts 为什么跳过计算在 GPU 上难提速：Roofline 拐点、MoD、CDB 与空专家',
         run: function () {
           location.href = 'blog/2026/dynamic-compute-roofline-scheduling/';
         }
       },
       {
         group: 'Writing',
-        title: 'KV Cache Compression for Long-Context and Looped Inference',
+        title: 'From SWA and YOCO to PLT and FlashLoop: Sharing KV Across Depth and Loops',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention 长上下文与循环推理中的 KV Cache 压缩',
+        keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention 从 SWA、YOCO 到 PLT 与 FlashLoop：跨层与跨轮的 KV 共享机制',
         run: function () {
           location.href = 'blog/2026/kv-efficient-architectures-and-loop-cache/';
         }
       },
       {
         group: 'Writing',
-        title: 'Offloading Memorization to Static Lookup Tables',
+        title: 'PLE, STEM, and Engram: Offloading Memorization to Static Lookup Tables',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw 将静态记忆卸载至外部查表：PLE、STEM 与 Engram',
+        keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw PLE、STEM 与 Engram：将静态记忆卸载至外部查表',
         run: function () {
           location.href = 'blog/2026/external-lookup-memory-ple-engram/';
         }

@@ -9,9 +9,9 @@
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
   <title>Prefill Activation Memory and Chunked Prefill I/O / 长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价 · Feiyang Liu</title>
-  <meta name="description" content="Tracing operator lifetimes in a 70B 32K prefill, FlashAttention&#x27;s O(N²) memory elimination, and the exact quadratic history-KV reread cost introduced by Chunked Prefill.">
+  <meta name="description" content="Tracing operator lifetimes in a 70B 32K prefill (4.5–5.75 GiB SwiGLU peak), FlashAttention&#x27;s O(N²) elimination, and the exact inter-chunk HBM lower bound on quadratic history-KV rereads.">
   <meta property="og:title" content="Prefill Activation Memory and Chunked Prefill I/O / 长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价">
-  <meta property="og:description" content="Tracing operator lifetimes in a 70B 32K prefill, FlashAttention&#x27;s O(N²) memory elimination, and the exact quadratic history-KV reread cost introduced by Chunked Prefill.">
+  <meta property="og:description" content="Tracing operator lifetimes in a 70B 32K prefill (4.5–5.75 GiB SwiGLU peak), FlashAttention&#x27;s O(N²) elimination, and the exact inter-chunk HBM lower bound on quadratic history-KV rereads.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130a">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130b">
 </head>
 <body>
 <main class="page">
@@ -74,25 +74,25 @@
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>在前一篇中，我们基于静态权重和持久 KV Cache 核算了集群显存容量。然而在真实服务部署里，即便单卡或 8 卡节点上已经为 70B 模型权重和 32K 上下文 KV 留出了充足空间，一旦突然接收一条 32K 长输入或同时调度多条并发长提示词的 <strong>Prefill</strong>（首字预填充）阶段，推理进程依然时常发生显存溢出（OOM）。</p>
+<p>在前一篇中，我们基于静态权重和持久 KV Cache 核算了集群显存容量。然而在真实服务部署里，即便单卡或 8 卡节点上已经为 70B 模型权重和 32K 上下文 KV 留出了充足空间，一旦突然接收一条 32K 长输入或同时调度多条并发长提示词的 <strong>Prefill</strong>（首字预填充，直接决定<strong>首字延迟 TTFT, Time-to-First-Token</strong>）阶段，推理进程依然时常发生显存溢出（OOM）。</p>
 
-<p>这类 OOM 并非来自 KV Cache 本身，而是源自系统运行时里生命周期完全分离的两类显存占用：一类是在单个变换层前向计算完毕后即可立即释放归还分配器的<strong>瞬时激活张量（transient activations）</strong>，其峰值集中爆发在宽维度线性升维与注意分数中间缓冲区；另一类则是必须随提示词逐层累加并长期驻留至会话结束的<strong>持久 KV Cache</strong>。工业界为压低瞬时峰值广泛启用的 <strong>Chunked Prefill（分块预填充）</strong>，本质上是一笔以额外 HBM 访存带宽换取工作显存峰值的结构交换——把瞬时工作区缩成 $1/M$ 的代价，是让历史 KV 遭受二次方级别的重读。</p>
+<p>这类 OOM 并非来自 KV Cache 本身，而是源自系统运行时里生命周期完全分离的两类显存占用：一类是在单个变换层前向计算完毕后即可立即释放归还分配器的<strong>瞬时激活张量（transient activations）</strong>，其峰值集中爆发在宽维度线性升维与注意分数中间缓冲区；另一类则是必须随提示词逐层累加并长期驻留至会话结束的<strong>持久 KV Cache</strong>。在代码仓库检索、工具调用轨迹等当代 Agent 工作负载中，输入与输出词元比例常达到 <strong><code>100:1</code> 乃至 <code>1000:1</code></strong>（重度 <code>Prefill:Decode</code> 倾斜），使 Prefill 阶段的内存峰值与访存成本成为系统瓶颈核心。工业界为压低瞬时峰值广泛启用的 <strong>Chunked Prefill（分块预填充）</strong>，本质上是一笔以额外 HBM 访存带宽换取工作显存峰值的结构交换——把瞬时工作区缩成 $1/M$ 的代价，是让历史 KV 遭受二次方级别的跨块重读。</p>
 
 <hr>
 
 <h3 id="zh-s1">1. 70B 模型 32K Prefill 的逐算子显存核算</h3>
 
-<p>为了把每一个中间张量核对到精确字节，以标准的 <strong>80 层 70B GQA-8</strong> 模型在 <strong>BF16</strong> 精度下处理一条长度 $N = 32{,}768$ tokens 的单条 Prefill 请求为例（隐藏维 $d = 8192$、查询头 $n_q = 64$、键值头 $n_{\text{kv}} = 8$、头维 $d_{\text{head}} = 128$、SwiGLU 中间维 $d_{\text{ffn}} = 28672$）。全网 70B BF16 静态权重约 $140\text{ GB}$，通常以张量并行度 $T_p$（如 $T_p = 4$ 或 $8$）跨卡切分；下表同时给出全局聚合字节数与单卡分片比例：</p>
+<p>为了把每一个中间张量核对到精确字节，以标准的 <strong>80 层 70B GQA-8</strong> 模型在 <strong>BF16</strong> 精度下处理一条长度 $N = 32{,}768$ tokens 的单条第 $\ell$ 层 Prefill 请求为例（隐藏维 $d = 8192$、查询头 $n_q = 64$、键值头 $n_{\text{kv}} = 8$、头维 $d_{\text{head}} = 128$、SwiGLU 中间维 $d_{\text{ffn}} = 28672$）。全网 70B BF16 静态权重约 $140\text{ GB}$，通常以张量并行度 $T_p$（如 $T_p = 4$ 或 $8$）跨卡切分；下表同时给出全局聚合字节数与单卡分片比例：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>算子阶段（$\ell$ 层，$N=32{,}768$，BF16）</th><th>张量形状</th><th>生命周期</th><th>聚合显存 / 单卡分片</th></tr></thead>
+    <thead><tr><th>算子阶段（单层）</th><th>张量形状</th><th>生命周期</th><th>聚合显存 / 单卡分片</th></tr></thead>
     <tbody>
-      <tr><td><strong>输入 $X$ 与 $Q$ 投影</strong></td><td>$[N, 8192]$</td><td>瞬时激活（层完释放）</td><td>各 $512\text{ MiB}$（$Q$ 按 $1/T_p$ 分片）</td></tr>
-      <tr><td><strong>KV 写入 Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>持久驻留至会话结束</strong></td><td>$128\text{ MiB/层}$（80 层共 <strong>$10\text{ GiB}$</strong>；$\div T_p$）</td></tr>
-      <tr><td><strong>FlashAttention 分块</strong></td><td>SRAM $[B_r, B_c]$</td><td>规避 $[64, N, N]$ 分数阵</td><td>输出 $512\text{ MiB}$，省去 <strong>$128\text{ GiB}$</strong> 分数表</td></tr>
-      <tr><td><strong>SwiGLU Gate + Up</strong></td><td>$2\times [N, 28672]$</td><td><strong>全层瞬时峰值所在</strong></td><td>Gate / Up 各 $1.75\text{ GiB}$；含残差共 <strong>$4.5\text{–}5.25\text{ GiB}$</strong></td></tr>
-      <tr><td><strong>LM Head 末位切片</strong></td><td>$[1, 8192]\times V$</td><td>仅需末尾位置 logits</td><td><strong>$250.5\text{ KiB}$</strong>（按 $128{,}256$ 词表；未切片则 $8\text{ GiB}$）</td></tr>
+      <tr><td><strong>输入 $X$ 与 $Q$ 投影</strong></td><td>$[N, 8192]$</td><td>瞬时激活（层完释放）</td><td>各 $512\text{ MiB}$ · $Q \div T_p$</td></tr>
+      <tr><td><strong>KV 写入 Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>持久驻留至会话结束</strong></td><td>$128\text{ MiB/层}$ · $10\text{ GiB}$ / 80L $\div T_p$</td></tr>
+      <tr><td><strong>FlashAttention 分块</strong></td><td>SRAM $[B_r, B_c]$</td><td>规避 $[64, N, N]$ 分数阵</td><td>输出 $512\text{ MiB}$ · 省 $128\text{ GiB}$ 分数表</td></tr>
+      <tr><td><strong>SwiGLU Gate + Up</strong></td><td>$2\times [N, 28672]$</td><td><strong>全层瞬时峰值所在</strong></td><td>Gate / Up 各 $1.75\text{ GiB}$ · 峰值 $4.5\text{–}5.75\text{ GiB}$</td></tr>
+      <tr><td><strong>LM Head 末位切片</strong></td><td>$[1, V]$</td><td>仅末尾位置 logits</td><td>$250.5\text{ KiB}$ · 128,256 词表 · 未切片 $8\text{ GiB}$</td></tr>
     </tbody>
   </table>
 </div>
@@ -101,7 +101,7 @@
 
 <ul>
   <li><strong>KV Cache 持久累积</strong>：单层同时存储 Key 与 Value，各占 $32{,}768 \times 1024 \times 2\text{ B} = 64\text{ MiB}$，合并为 $128\text{ MiB/层}$；堆叠 $80$ 层共计 $80 \times 128\text{ MiB} = 10{,}240\text{ MiB} = \mathbf{10\text{ GiB}}$（即每 token 全网占 $\kappa = 10\text{ GiB} / 32{,}768 = \mathbf{320\text{ KiB/token}}$）。</li>
-  <li><strong>SwiGLU 升维张量</strong>：单个 <code>gate_proj</code> 或 <code>up_proj</code> 输出形状为 $[32{,}768, 28{,}672]$，在 BF16（2 B）下精准占 $32{,}768 \times 28{,}672 \times 2\text{ B} = \mathbf{1.75\text{ GiB}}$。当算子尚未深度融合为单一内核时，显存里需要同时存活输入残差（$0.5\text{ GiB}$）、<code>Gate</code> 输出（$1.75\text{ GiB}$）、<code>Up</code> 输出（$1.75\text{ GiB}$）以及逐元素门控乘积 $\mathrm{SiLU}(\text{Gate})\odot \text{Up}$ 的暂存缓冲（若按局部缓冲或完整张量分配，合算瞬时峰值落于 <strong>$4.5\text{–}5.25\text{ GiB}$</strong> 区间）。</li>
+  <li><strong>SwiGLU 升维张量</strong>：单个 <code>gate_proj</code> 或 <code>up_proj</code> 输出形状为 $[32{,}768, 28{,}672]$，在 BF16（2 B）下精准占 $32{,}768 \times 28{,}672 \times 2\text{ B} = \mathbf{1.75\text{ GiB}}$。当算子尚未深度融合为单一内核时，显存里需要同时存活输入残差<span class="math-paren">（$0.5\text{ GiB}$）</span>、<code>Gate</code> 输出<span class="math-paren">（$1.75\text{ GiB}$）</span>、<code>Up</code> 输出<span class="math-paren">（$1.75\text{ GiB}$）</span>以及逐元素门控乘积 $\mathrm{SiLU}(\text{Gate})\odot \text{Up}$ 的输出张量<span class="math-paren">（$1.75\text{ GiB}$）</span>，精确相加为 $0.5 + 1.75 + 1.75 + 1.75 = \mathbf{5.75\text{ GiB}}$（若部分融合省略独立乘积缓冲则约 $4.5\text{ GiB}$，合算瞬时峰值落于 <strong>$4.5\text{–}5.75\text{ GiB}$</strong> 区间；若连归一化输入 <code>x_norm</code> 的 $0.5\text{ GiB}$ 也未及时释放而同时在世，峰值可达 <strong>$6.25\text{ GiB}$</strong>）。</li>
   <li><strong>MoE 路由并发放大效应</strong>：如果底座从稠密 70B 换为 <strong>Top-$k$ 稀疏 MoE</strong>，即便最终激活参数量相近，分发（dispatch）阶段的激活副本也会按路由选中次数成倍扩增——例如在 Top-8 路由配置下，进入专家计算前的有效词元行数会从 $N$ 增至 $8N = 262{,}144$ 行，进一步撑大该层临时缓冲区的分配峰值。</li>
 </ul>
 
@@ -109,12 +109,12 @@
 
 <h3 id="zh-s2">2. 瞬时张量复用机制与 FlashAttention 消除 $O(N^2)$ 分配</h3>
 
-<p>阅读前一张算子表时，最容易混淆的一点是把所有瞬时激活按层数 $L = 80$ 相乘（误算出 $5\text{ GiB} \times 80 = 400\text{ GiB}$）。这一乘法只适用于反向传播需要保留中间结果的<strong>训练阶段</strong>（且未开启梯度检查点）。在纯粹前向执行的<strong>推理 Prefill</strong> 中，由于无需为反向求导保存任何层间历史状态，显存分配器会采用就地缓冲区复用机制：</p>
+<p>阅读前一张算子表时，最容易混淆的一点是把所有瞬时激活按层数 $L = 80$ 相乘（误算出约 $5\text{ GiB} \times 80 = 400\text{ GiB}$）。这一乘法只适用于反向传播需要保留中间结果的<strong>训练阶段</strong>（且未开启梯度检查点）。在纯粹前向执行的<strong>推理 Prefill</strong> 中，由于无需为反向求导保存任何层间历史状态，显存分配器会采用就地缓冲区复用机制：</p>
 
 <ol>
-  <li><strong>瞬时激活上限由单层最宽算子决定，与 $L$ 无关</strong>：当第 1 层完成 FFN 下投影并把输出加回残差流后，那块 $4.5\text{–}5.25\text{ GiB}$ 的 SwiGLU 缓冲立刻交还给分配池，紧接着被第 2 层完全复用。整张网络的瞬时工作区上限由单层“高水位线（high-water mark）”——通常是未融合时的 SwiGLU 升维或注意力输出投影——封顶，只有 KV Cache 真正沿着 $L = 80$ 层线性累加至 $10\text{ GiB}$。</li>
+  <li><strong>瞬时激活上限由单层最宽算子决定，与 $L$ 无关</strong>：当第 1 层完成 FFN 下投影并把输出加回残差流后，那块 $4.5\text{–}5.75\text{ GiB}$ 的 SwiGLU 缓冲立刻交还给分配池，紧接着被第 2 层完全复用。整张网络的瞬时工作区上限由单层“高水位线（high-water mark）”——通常是未融合时的 SwiGLU 升维或注意力输出投影——封顶，只有 KV Cache 真正沿着 $L = 80$ 层线性累加至 $10\text{ GiB}$。</li>
   <li><strong>FlashAttention（Dao et al., 2022）的核心显存价值在于消除中间 $S \in \mathbb{R}^{n_q \times N \times N}$ 落地</strong>：在传统朴素实现里，为了计算 $\mathrm{Softmax}(QK^\top / \sqrt{d_k})$，必须把 64 个头的全长注意力打分矩阵完整写入 HBM。在 $N = 32{,}768$ 下，这单独一张张量的大小即高达 $64 \times 32{,}768^2 \times 2\text{ B} = \mathbf{128\text{ GiB}}$（若为提高 Softmax 数值稳定而先转成 FP32，更是惊人的 <strong>$256\text{ GiB}$</strong>），足以在第一层就直接耗尽任何单卡显存。FlashAttention 借助分块加载（tiling）和<strong>在线 Softmax 重归一化（online Softmax rescaling）</strong>，将局部小块分数矩阵完全锁定在 GPU 片上极高速 SRAM 内消费完毕，永远不把 $O(N^2)$ 矩阵写回全局 HBM，从而把注意力层的全局激活足迹压回线性 $O(N \cdot d)$ 的 $512\text{ MiB}$ 输出。</li>
-  <li><strong>LM Head 末位切片防呆设计</strong>：推理 Prefill 的唯一产出是紧接着提示词末尾的第 $N+1$ 个词元的概率分布，第 $1$ 至 $N-1$ 位的输出 logits 在生成阶段毫无用途。因此现代推理框架会在进入 <code>lm_head</code> 前显式切出末尾一行隐状态 $[1, 8192]$ 乘以词表权重：按 LLaMA-3 的 $V = 128{,}256$ 计，开销仅 <strong>$250.5\text{ KiB}$</strong>（$128{,}256 \times 2\text{ B}$；若词表对齐至 $2^{17}=131{,}072$ 则恰好 <strong>$256\text{ KiB}$</strong>）；若误传整个 $[32{,}768, 8192]$ 张量去投影 $128\text{K}$ 词表，末端瞬间会冒出近 $8\text{ GiB}$（BF16）乃至 $16\text{ GiB}$（FP32）的无效 logits 峰值。</li>
+  <li><strong>LM Head 末位切片优化</strong>：推理 Prefill 的唯一产出是紧接着提示词末尾的第 $N+1$ 个词元的概率分布，第 $1$ 至 $N-1$ 位的输出 logits 在生成阶段毫无用途。因此现代推理框架会在进入 <code>lm_head</code> 前显式切出末尾一行隐状态做矩阵乘 $[1, 8192] \mathbin{@} [8192, V]$ 得到形状 $[1, V]$：按 LLaMA-3 的 $V = 128{,}256$ 计，开销仅 <strong>$250.5\text{ KiB}$</strong>（$128{,}256 \times 2\text{ B}$；若词表对齐至 $2^{17}=131{,}072$ 则恰好 <strong>$256\text{ KiB}$</strong>）；若误传整个 $[32{,}768, 8192]$ 张量去投影 $128\text{K}$ 词表，末端瞬间会冒出近 $8\text{ GiB}$（BF16）乃至 $16\text{ GiB}$（FP32）的无效 logits 峰值。</li>
 </ol>
 
 <figure class="tb-figure">
@@ -181,27 +181,28 @@
 
 <h3 id="zh-s3">3. Chunked Prefill 削平峰值后的历史 KV 二次方重读成本</h3>
 
-<p>当服务队列把并发量升至 8 条 32K 请求（总聚合词元 $N_{\text{tot}} = 256\text{K}$），或单用户直接输入 256K–1M 超长文档时，单层 SwiGLU 瞬时激活峰值会同步放大 $8\times$ 至 $40\text{ GiB}$ 以上，同样迅速触碰 OOM 红线；同时，一条耗时数百毫秒甚至数秒的长 Prefill 独占 GPU，也会导致同卡上正在进行的在线 Decode 请求出现严重的字间延迟抖动（ITL stall）。</p>
+<p>当服务队列把并发量升至 8 条 32K 请求（总聚合词元 $N_{\text{tot}} = 256\text{K}$），或单用户直接输入 256K–1M 超长文档时，单层 SwiGLU 瞬时激活峰值会同步放大 $8\times$ 至 $46\text{ GiB}$ 左右，同样迅速触碰 OOM 红线；同时，一条耗时数百毫秒甚至数秒的长 Prefill 独占 GPU，也会导致同卡上正在进行的在线 Decode 请求出现严重的字间延迟抖动（ITL stall）。</p>
 
-<p>工业界针对这一问题普遍采用 <strong>Chunked Prefill</strong>（以 <strong>Sarathi-Serve, Agrawal et al., 2024</strong> 为代表）：调度器不再一次把长度为 $N$ 的整句压进全网，而是切分成 $M = N / C$ 个等长分块（例如把 $N = 32{,}768$ 切为 $M = 16$ 块、每块 $C = 2{,}048$ tokens）依次走完所有 $80$ 层；同时，每个块的前向批处理里都可以安全混入当前正在排队的 Decode 请求 token（Piggyback Batching），从而消除超长首字处理对实时吐词的停顿干扰，并把单层瞬时 SwiGLU 峰值等比削减至原来的 $1/M$（从约 $5\text{ GiB}$ 压平到约 <strong>$300\text{ MiB}$</strong> 级别）。</p>
+<p>工业界针对这一问题普遍采用 <strong>Chunked Prefill</strong>（以 <strong>Sarathi-Serve, Agrawal et al., 2024</strong> 为代表）：调度器不再一次把长度为 $N$ 的整句压进全网，而是切分成 $M = N / C$ 个等长分块（例如把 $N = 32{,}768$ 切为 $M = 16$ 块、每块 $C = 2{,}048$ tokens）依次走完所有 $80$ 层；同时，每个块的前向批处理里都可以安全混入当前正在排队的 Decode 请求 token（Piggyback Batching），从而消除超长首字处理对实时吐词的停顿干扰，并把单层瞬时 SwiGLU 峰值等比削减至原来的 $1/M$（从约 $5.75\text{ GiB}$ 压平到约 <strong>$360\text{ MiB}$</strong> 级别）。</p>
 
 <p>然而把时间线展开仔细核算 HBM 总读写字节数后，就会看到这项工作显存节省背后隐藏着三项不可忽视的带宽代价：</p>
 
 <ol>
   <li><strong>持久 KV 总占内存一比特不少</strong>：全部 $M = 16$ 块先后计算结束时，写入并留存在显存中的 KV Cache 总额依然精准等于 $10\text{ GiB}$。</li>
-  <li><strong>历史 KV 被迫经历二次方级别的重复读取</strong>：由于自回归因果注意力的需要，当执行第 $m$ 个分块的前向计算时，当前块的 $C$ 个查询必须回溯访问前 $m - 1$ 个分块已经生成并落盘进 HBM 的全部历史键值（若一并计入当前块自身的 KV 扫描，则读取前 $m$ 块总量）。将全部 $M$ 块累加下来，整个 Prefill 过程从 HBM 额外重读历史 KV 与全量 KV 总读取量分别呈现清晰的三角形级数增长：</li>
+  <li><strong>历史 KV 被迫经历二次方级别的跨块重复读取</strong>：由于自回归因果注意力的需要，当执行第 $m$ 个分块的前向计算时，当前块的 $C$ 个查询必须回溯访问前 $m - 1$ 个分块已经生成并落盘进 HBM 的全部历史键值（若一并计入当前块自身的 KV 扫描，则读取前 $m$ 块总量）。将全部 $M$ 块累加下来，整个 Prefill 过程从 HBM 额外重读历史 KV 与全量 KV 总读取量的跨分块理论下界分别呈现三角形级数增长：</li>
 </ol>
 
-<p>$$\text{Extra KV Reread Bytes} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$</p>
-
-<p>$$\text{Total KV Read Bytes} = \sum_{m=1}^{M} m\, C\, \kappa = \frac{M(M+1)}{2}\, C\, \kappa$$</p>
+<p>$$\begin{aligned}
+\text{Extra Rereads} &= \sum_{m=1}^{M} (m-1)\, C\kappa = \frac{M(M-1)}{2}\, C\kappa \approx \frac{N^2}{2C}\,\kappa \\
+\text{Total KV Reads} &= \sum_{m=1}^{M} m\, C\kappa = \frac{M(M+1)}{2}\, C\kappa
+\end{aligned}$$</p>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">数值验证</span>
-  <p><strong>手算核对（$N=32\text{K},\; M=16,\; C=2{,}048,\; \kappa=320\text{ KiB/token}$）</strong>：每一块对应的全网 KV 体积为 $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$（16 块完整相加恰好 $10\text{ GiB}$）。不切块的整句 Prefill 无需跨块重读历史（仅写入 $1\times$ 即 $10\text{ GiB}$）；而拆成 $16$ 块顺次执行后，全网额外多发生 $\frac{16 \times 15}{2} = 120$ 份整块大小的<strong>纯冗余历史重读</strong>（$120 \times 0.625 = \mathbf{75\text{ GiB}}$），加上本块自身扫描总共引发 $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$（整整 <strong>$8.5\times$</strong>）的全局 HBM KV 读取量。若把块长压小至 $C = 256$（$M = 128$ 块），重读倍率将呈 $1/C$ 再涨 $8$ 倍（历史重读跃升至约 $635\text{ GiB}$）。</p>
+  <p><strong>手算核对（$N=32\text{K},\; M=16,\; C=2{,}048,\; \kappa=320\text{ KiB/token}$）</strong>：每一块对应的全网 KV 体积为 $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$（16 块完整相加恰好 $10\text{ GiB}$）。按跨分块 HBM 访存下界计：整句不切块在理想片上/L2 命中假设下无需跨分块回读（仅写入 $1\times$ 即 $10\text{ GiB}$）；而拆成 $16$ 块独立核启动顺次执行后，全网额外多发生 $\frac{16 \times 15}{2} = 120$ 份整块大小的<strong>纯冗余跨块重读</strong>（$120 \times 0.625 = \mathbf{75\text{ GiB}}$），加上本块自身扫描总共引发 $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$（整整 <strong>$8.5\times$</strong>）的跨块 KV HBM 读取下界。需要补充工程边界：即便是不切块的 FlashAttention<span class="math-paren">（$M=1$）</span>，当上下文超出 L2 容量时，其外层 $Q$ 分块循环同样会在芯片内部多次重读前缀 $K,V$；Chunked Prefill 的真正惩罚在于把原本在单次融合核内有望命中 L2 缓存的访问，彻底拆成了跨越独立 kernel 启动的强制全局 HBM 往返。若把块长进一步压小至 $C = 256$（$M = 128$ 块），跨块历史重读量将按 $1/C$ 再涨约 $8$ 倍（跃升至约 $635\text{ GiB}$）。</p>
 </div>
 
-<ol>
+<ol start="3">
   <li><strong>块大小 $C$ 必须高于硬件 Roofline 拐点 $B_{\text{crit}}$</strong>：每推进一个 Chunk，全网 80 层权重都必须再次从 HBM 流式加载一遍（累计读取 $M \cdot M_W$ 权重字节，在 70B BF16 下 16 块意味着总权重读取从 $140\text{ GB}$ 膨胀为 $2.24\text{ TB}$）。正如<a href="../dynamic-compute-roofline-scheduling/?lang=zh">GPU Roofline 约束下的动态计算调度</a>中推导的那样，在 H100 BF16 上如果单块 token 数 $C$ 低于临界阈值 $B_{\text{crit}} \approx 295$，算子会瞬间滑入权重带宽受限区，显著拉低算力利用率与首字延迟（TTFT）。这也是主流推理系统（如 vLLM 与 Sarathi-Serve）几乎统一将 <code>max_num_batched_tokens</code> 或 chunk 粒度定在 $512\text{–}2048$ 区间的原因——在消除激活 OOM、平抑 ITL 延迟毛刺与遏制二次方 KV/权重重复读取三者之间，只有落在这个窄带内才能把系统吞吐维持在计算受限区。</li>
 </ol>
 
@@ -264,25 +265,25 @@
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>Even after sizing static weights and resident KV Cache conservatively on an 8× H100 node, serving long prompts or batched <strong>Prefill</strong> requests frequently runs into unexpected out-of-memory errors. In most cases, the culprit is not the stored KV Cache itself, but a sharp lifetime asymmetry inside the forward graph: <strong>transient activations</strong> allocated per layer—especially inside wide SwiGLU projections and intermediate attention score buffers—produce brief high-water memory spikes on top of the <strong>persistent KV Cache</strong> accumulated linearly across layers.</p>
+<p>Even after sizing static weights and resident KV Cache conservatively on an 8× H100 node, serving long prompts or batched <strong>Prefill</strong> requests (the prompt-ingestion pass governing <strong>Time-to-First-Token, TTFT</strong>) frequently runs into unexpected out-of-memory errors. In most cases, the culprit is not the stored KV Cache itself, but a sharp lifetime asymmetry inside the forward graph: <strong>transient activations</strong> allocated per layer—especially inside wide SwiGLU projections and intermediate attention score buffers—produce brief high-water memory spikes on top of the <strong>persistent KV Cache</strong> accumulated linearly across layers.</p>
 
-<p>To shave down those activation peaks and keep prompt prefill from stalling concurrent decode requests, modern inference engines rely on <strong>Chunked Prefill</strong>. Flattening activation peaks from gigabytes down to hundreds of megabytes, however, trades workspace VRAM for HBM bandwidth—introducing a quadratic cumulative cost of re-reading historical KV blocks across chunks.</p>
+<p>In agentic workloads (multi-turn tool execution, repository search, and long context histories), <strong><code>Prefill:Decode</code> token ratios routinely reach <code>100:1</code> to <code>1000:1</code></strong>, shifting cluster bottlenecks sharply toward prefill memory peaks and I/O. To shave down activation spikes and prevent long prompts from stalling concurrent decode requests, modern inference engines rely on <strong>Chunked Prefill</strong>. Flattening activation peaks from gigabytes down to hundreds of megabytes, however, trades workspace VRAM for HBM bandwidth—introducing a quadratic cumulative cost of re-reading historical KV blocks across chunks.</p>
 
 <hr>
 
 <h3 id="en-s1">1. Operator-Level Memory Breakdown for a 70B 32K Prefill</h3>
 
-<p>To trace every byte cleanly, take a standard <strong>80-layer 70B GQA-8</strong> model running in <strong>BF16</strong> on a single sequence of length $N = 32{,}768$ tokens ($d = 8192$, $n_q = 64$ query heads, $n_{\text{kv}} = 8$ KV heads, $d_{\text{head}} = 128$, SwiGLU intermediate width $d_{\text{ffn}} = 28672$). Static weights (~140 GB in BF16) typically shard across Tensor Parallelism degree $T_p \in \{4, 8\}$; the table reports aggregate multi-GPU bytes alongside per-GPU scaling:</p>
+<p>To trace every byte cleanly, take layer $\ell$ of a standard <strong>80-layer 70B GQA-8</strong> model running in <strong>BF16</strong> on a single sequence of length $N = 32{,}768$ tokens ($d = 8192$, $n_q = 64$ query heads, $n_{\text{kv}} = 8$ KV heads, $d_{\text{head}} = 128$, SwiGLU intermediate width $d_{\text{ffn}} = 28672$). Static weights (~140 GB in BF16) typically shard across Tensor Parallelism degree $T_p \in \{4, 8\}$; the table reports aggregate multi-GPU bytes alongside per-GPU scaling:</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Operator Stage ($\ell$, $N=32{,}768$)</th><th>Global Shape</th><th>Lifetime</th><th>Aggregate / Per-GPU (TP=$T_p$)</th></tr></thead>
+    <thead><tr><th>Operator Stage</th><th>Global Shape</th><th>Lifetime</th><th>Aggregate / Per-GPU</th></tr></thead>
     <tbody>
-      <tr><td><strong>Input $X$ &amp; $Q$ Projection</strong></td><td>$[N, 8192]$</td><td>Transient (per sublayer)</td><td>$512\text{ MiB}$ each ($Q$ shards $1/T_p$)</td></tr>
-      <tr><td><strong>KV Write to Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>Persistent for session</strong></td><td>$128\text{ MiB/L}$ (<strong>$10\text{ GiB}$</strong> / 80L; $10/T_p\text{ GiB}$)</td></tr>
-      <tr><td><strong>FlashAttention (Tiled)</strong></td><td>SRAM $[B_r, B_c]$</td><td>Avoids $[64, N, N]$ scores</td><td>$512\text{ MiB}$ out; avoids <strong>$128\text{ GiB}$</strong> scores</td></tr>
-      <tr><td><strong>SwiGLU Gate + Up</strong></td><td>$2\times [N, 28672]$</td><td><strong>Peak transient spike</strong></td><td>$1.75 + 1.75\text{ GiB}$; total ~<strong>$4.5\text{–}5.25\text{ GiB}$</strong></td></tr>
-      <tr><td><strong>LM Head Last Slice</strong></td><td>$[1, 8192]\times V$</td><td>Last position only</td><td><strong>$250.5\text{ KiB}$</strong> (128,256 vocab; $8\text{ GiB}$ full)</td></tr>
+      <tr><td><strong>Input $X$ &amp; $Q$ Projection</strong></td><td>$[N, 8192]$</td><td>Transient (per layer)</td><td>$512\text{ MiB}$ each · $Q \div T_p$</td></tr>
+      <tr><td><strong>KV Write to Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>Persistent for session</strong></td><td>$128\text{ MiB/L}$ · $10\text{ GiB}$ / 80L $\div T_p$</td></tr>
+      <tr><td><strong>FlashAttention (Tiled)</strong></td><td>SRAM $[B_r, B_c]$</td><td>Avoids $[64, N, N]$ scores</td><td>$512\text{ MiB}$ out · avoids $128\text{ GiB}$</td></tr>
+      <tr><td><strong>SwiGLU Gate + Up</strong></td><td>$2\times [N, 28672]$</td><td><strong>Peak transient spike</strong></td><td>$1.75 + 1.75\text{ GiB}$ · total $4.5\text{–}5.75\text{ GiB}$</td></tr>
+      <tr><td><strong>LM Head Last Slice</strong></td><td>$[1, V]$</td><td>Last position logits</td><td>$250.5\text{ KiB}$ · $8\text{ GiB}$ BF16 un-sliced</td></tr>
     </tbody>
   </table>
 </div>
@@ -291,7 +292,7 @@
 
 <ul>
   <li><strong>Persistent KV accumulation</strong>: Each layer stores both $K$ and $V$ of shape $[32{,}768, 1024]$, occupying $2 \times 32{,}768 \times 1024 \times 2\text{ B} = 128\text{ MiB/layer}$. Across $80$ layers, aggregate KV capacity reaches $80 \times 128\text{ MiB} = 10{,}240\text{ MiB} = \mathbf{10\text{ GiB}}$, corresponding to $\kappa = \mathbf{320\text{ KiB/token}}$.</li>
-  <li><strong>SwiGLU wide projections</strong>: A single <code>gate_proj</code> or <code>up_proj</code> activation tensor of shape $[32{,}768, 28{,}672]$ in BF16 occupies $32{,}768 \times 28{,}672 \times 2\text{ B} = \mathbf{1.75\text{ GiB}}$. Unless Gate, Up, and the elementwise $\mathrm{SiLU}(\text{Gate})\odot\text{Up}$ product are fused inside one kernel workspace, the allocator must hold the incoming residual ($0.5\text{ GiB}$), both wide outputs ($3.5\text{ GiB}$), and an intermediate buffer concurrently—producing a single-layer transient spike between <strong>$4.5\text{ and }5.25\text{ GiB}$</strong>.</li>
+  <li><strong>SwiGLU wide projections</strong>: A single <code>gate_proj</code> or <code>up_proj</code> activation tensor of shape $[32{,}768, 28{,}672]$ in BF16 occupies $32{,}768 \times 28{,}672 \times 2\text{ B} = \mathbf{1.75\text{ GiB}}$. Unless Gate, Up, and the elementwise $\mathrm{SiLU}(\text{Gate})\odot\text{Up}$ product are fused inside one kernel workspace, the allocator must hold the incoming residual <span class="math-paren">($0.5\text{ GiB}$)</span>, <code>Gate</code> <span class="math-paren">($1.75\text{ GiB}$)</span>, <code>Up</code> <span class="math-paren">($1.75\text{ GiB}$)</span>, and the unfused elementwise product <span class="math-paren">($1.75\text{ GiB}$)</span> concurrently—summing exactly to $0.5 + 1.75 + 1.75 + 1.75 = \mathbf{5.75\text{ GiB}}$ (or ~$4.5\text{ GiB}$ with partial tiling/fusion, giving a <strong>$4.5\text{–}5.75\text{ GiB}$</strong> range; if <code>x_norm</code> at $0.5\text{ GiB}$ also remains live simultaneously, peak transient memory reaches <strong>$6.25\text{ GiB}$</strong>).</li>
   <li><strong>MoE routing amplification</strong>: Replacing the dense FFN with a <strong>Top-$k$ Mixture-of-Experts</strong> block multiplies dispatch buffer rows by routing fan-out $k$: under Top-8 routing, active token rows entering expert GEMMs expand from $N$ to $8N = 262{,}144$, scaling transient dispatch workspaces accordingly.</li>
 </ul>
 
@@ -299,12 +300,12 @@
 
 <h3 id="en-s2">2. Transient Buffer Reuse and Eliminating $O(N^2)$ Attention Materialization</h3>
 
-<p>A common mistake when auditing the table above is multiplying the $5\text{ GiB}$ activation footprint by $L = 80$ layers. That factor of $L$ applies only during <strong>training</strong> (without activation checkpointing), where forward activations must stay pinned until backpropagation finishes. During inference <strong>Prefill</strong>, no backward pass follows:</p>
+<p>A common mistake when auditing the table above is multiplying the ~5 GiB activation footprint by $L = 80$ layers (~400 GiB). That factor of $L$ applies only during <strong>training</strong> (without activation checkpointing), where forward activations must stay pinned until backpropagation finishes. During inference <strong>Prefill</strong>, no backward pass follows:</p>
 
 <ol>
-  <li><strong>Transient activation memory caps at the widest single layer, independent of $L$</strong>: Once Layer 1 finishes its MLP down-projection and adds the update back into the residual stream, the allocator immediately recycles that $4.5\text{–}5.25\text{ GiB}$ workspace for Layer 2. Total peak activation memory across all 80 layers therefore stays bounded by the widest single-layer temporary footprint, while only the persistent KV Cache grows linearly with $L$ to $10\text{ GiB}$.</li>
+  <li><strong>Transient activation memory caps at the widest single layer, independent of $L$</strong>: Once Layer 1 finishes its MLP down-projection and adds the update back into the residual stream, the allocator immediately recycles that $4.5\text{–}5.75\text{ GiB}$ workspace for Layer 2. Total peak activation memory across all 80 layers therefore stays bounded by the widest single-layer temporary footprint, while only the persistent KV Cache grows linearly with $L$ to $10\text{ GiB}$.</li>
   <li><strong>FlashAttention (Dao et al., 2022) removes $O(N^2)$ global HBM allocation</strong>: Without tiled online Softmax, materializing $[64, 32{,}768, 32{,}768]$ attention scores for 64 query heads consumes <strong>$128\text{ GiB}$ in BF16</strong>—or <strong>$256\text{ GiB}$ in FP32</strong> if upcast for numerical stability—overflowing single-GPU memory inside the very first layer. FlashAttention streams $Q, K, V$ tiles into fast on-chip SRAM, maintains exact running normalization statistics via online Softmax rescaling, and writes only the final $512\text{ MiB}$ attention output back to HBM.</li>
-  <li><strong>Final-token slicing before <code>lm_head</code></strong>: Autoregressive prefill needs next-token probabilities strictly for the last prompt token at index $N$. Slicing $[1, 8192]$ before multiplying by a LLaMA-3 vocabulary ($V = 128{,}256$) emits just <strong>$250.5\text{ KiB}$</strong> ($128{,}256 \times 2\text{ B}$, or <strong>$256\text{ KiB}$</strong> when padded to $2^{17} = 131{,}072$); projecting all $32{,}768$ prompt positions unnecessarily creates an $8\text{–}16\text{ GiB}$ logits spike at the end of the forward pass.</li>
+  <li><strong>Final-token slicing before <code>lm_head</code></strong>: Autoregressive prefill needs next-token probabilities strictly for the last prompt token at index $N$. Slicing $[1, 8192]$ and computing $[1, 8192] \mathbin{@} [8192, V]$ to yield logits of shape $[1, V]$ across a LLaMA-3 vocabulary <span class="math-paren">($V = 128{,}256$)</span> emits just <strong>$250.5\text{ KiB}$</strong> ($128{,}256 \times 2\text{ B}$, or <strong>$256\text{ KiB}$</strong> when padded to $2^{17} = 131{,}072$); projecting all $32{,}768$ prompt positions unnecessarily creates an <strong>$8\text{ GiB}$ BF16 / $16\text{ GiB}$ FP32</strong> logits spike at the end of the forward pass.</li>
 </ol>
 
 <figure class="tb-figure">
@@ -371,26 +372,27 @@
 
 <h3 id="en-s3">3. Chunked Prefill: Peak Flattening vs. Quadratic History-KV Rereads</h3>
 
-<p>Once concurrency climbs to eight 32K prompts (256K batched tokens) or single prompts scale to 256K–1M tokens, even a single layer's SwiGLU workspace inflates past $40\text{ GiB}$. At the same time, running one monolithic multi-hundred-millisecond prefill stalls inter-token latency (ITL) for all decode requests waiting in the scheduler.</p>
+<p>Once concurrency climbs to eight 32K prompts (256K batched tokens) or single prompts scale to 256K–1M tokens, even a single layer's SwiGLU workspace inflates past $46\text{ GiB}$. At the same time, running one monolithic multi-hundred-millisecond prefill stalls inter-token latency (ITL) for all decode requests waiting in the scheduler.</p>
 
-<p><strong>Chunked Prefill</strong>—popularized by <strong>Sarathi-Serve</strong> (Agrawal et al., 2024)—slices an $N$-token prompt into $M = N / C$ sequential chunks of length $C$ (such as splitting 32,768 tokens into $M = 16$ chunks of $C = 2{,}048$), while piggybacking active decode tokens into every chunk's batch. Splitting across 16 chunks immediately reduces per-layer SwiGLU activation peaks by $1/M$ (from $\sim 5\text{ GiB}$ down to <strong>$\sim 300\text{ MiB}$</strong>) and caps ITL jitter. Tracking total HBM I/O across the loop, however, reveals three non-trivial costs:</p>
+<p><strong>Chunked Prefill</strong>—popularized by <strong>Sarathi-Serve</strong> (Agrawal et al., 2024)—slices an $N$-token prompt into $M = N / C$ sequential chunks of length $C$ (such as splitting 32,768 tokens into $M = 16$ chunks of $C = 2{,}048$), while piggybacking active decode tokens into every chunk's batch. Splitting across 16 chunks immediately reduces per-layer SwiGLU activation peaks by $1/M$ (from $\sim 5.75\text{ GiB}$ down to <strong>$\sim 360\text{ MiB}$</strong>) and caps ITL jitter. Tracking total HBM I/O across the loop, however, reveals three non-trivial costs:</p>
 
 <ol>
   <li><strong>Zero reduction in persistent KV capacity</strong>: Once all $M = 16$ chunks finish, the resident KV Cache still occupies the exact same <strong>$10\text{ GiB}$</strong>.</li>
-  <li><strong>Quadratic cumulative KV Cache reads over HBM</strong>: Under causal masking, evaluating chunk $m$ requires Attention to reload all previously materialized KV blocks $1, \dots, m - 1$ from HBM alongside scanning chunk $m$ itself, turning a single sequential read into a triangular series:</li>
+  <li><strong>Quadratic cumulative KV Cache reads over HBM</strong>: Under causal masking, evaluating chunk $m$ requires Attention to reload all previously materialized KV blocks $1, \dots, m - 1$ from HBM alongside scanning chunk $m$ itself, turning chunk boundaries into a triangular series representing the <strong>inter-chunk HBM read lower bound</strong>:</li>
 </ol>
 
-<p>$$\text{Extra History KV Rereads} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$</p>
-
-<p>$$\text{Total KV Read Traffic} = \sum_{m=1}^{M} m\, C\, \kappa = \frac{M(M+1)}{2}\, C\, \kappa$$</p>
+<p>$$\begin{aligned}
+\text{Extra Rereads} &= \sum_{m=1}^{M} (m-1)\, C\kappa = \frac{M(M-1)}{2}\, C\kappa \approx \frac{N^2}{2C}\,\kappa \\
+\text{Total KV Reads} &= \sum_{m=1}^{M} m\, C\kappa = \frac{M(M+1)}{2}\, C\kappa
+\end{aligned}$$</p>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">Calculation</span>
-  <p><strong>Worked Calculation ($N=32\text{K}, M=16, C=2{,}048, \kappa=320\text{ KiB/tok}$)</strong>: Each chunk stores $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$ of KV state ($16 \times 0.625 = 10\text{ GiB}$ total). An unchunked prefill reads those historical bytes zero extra times (writing $10\text{ GiB}$ once). Chunking into $16$ passes triggers $\frac{16 \times 15}{2} = 120$ chunk-equivalents of <strong>redundant history rereads</strong> ($120 \times 0.625 = \mathbf{75\text{ GiB}}$), bringing cumulative attention KV traffic to $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$ (<strong>$8.5\times$</strong> total KV traffic). Over-chunking to $C = 256$ ($M = 128$) expands redundant rereads roughly $8\times$ again ($\sim 635\text{ GiB}$).</p>
+  <p><strong>Worked Verification ($N=32\text{K}, M=16, C=2{,}048, \kappa=320\text{ KiB/tok}$)</strong>: Each chunk stores $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$ of KV state ($16 \times 0.625 = 10\text{ GiB}$ total). Measured as an <strong>inter-chunk HBM lower bound</strong>, chunking into $16$ separate launches triggers $\frac{16 \times 15}{2} = 120$ chunk-equivalents of <strong>redundant history rereads</strong> ($120 \times 0.625 = \mathbf{75\text{ GiB}}$), bringing cumulative inter-chunk attention KV traffic to $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$ (<strong>$8.5\times$</strong> total KV traffic). Note that even an unchunked FlashAttention launch <span class="math-paren">($M=1$)</span> re-reads historical $K, V$ blocks across inner $Q$-row tiles whenever they exceed on-chip SRAM or L2 cache; the penalty of Chunked Prefill is converting accesses that could hit L2 inside one fused kernel into <strong>forced global HBM round-trips across separate chunk launches</strong>. Over-chunking to $C = 256$ <span class="math-paren">($M = 128$)</span> expands inter-chunk redundant rereads roughly $8\times$ again <span class="math-paren">($\sim 635\text{ GiB}$)</span>.</p>
 </div>
 
-<ol>
-  <li><strong>Chunk length must clear the Roofline ridge point $C \ge B_{\text{crit}}$</strong>: Every chunk boundary also forces the entire 80-layer weight stack to stream across HBM again ($M \cdot M_W$ total weight reads—expanding 70B BF16 weight traffic from $140\text{ GB}$ to $2.24\text{ TB}$ over 16 chunks). As derived in <a href="../dynamic-compute-roofline-scheduling/">Dynamic Compute Under GPU Roofline Bounds</a>, falling below the H100 BF16 compute-intensity ridge point ($B_{\text{crit}} \approx 295$) puts chunks back into the weight-bandwidth-bound regime and inflates Time-to-First-Token (TTFT). Consequently, serving stacks such as vLLM and Sarathi-Serve usually set chunk sizes within $C \in [512, 2048]$, balancing activation peak clamping, decode ITL isolation, and quadratic I/O amplification.</li>
+<ol start="3">
+  <li><strong>Chunk length must clear the Roofline ridge point $C \ge B_{\text{crit}}$</strong>: Every chunk boundary also forces the entire 80-layer weight stack to stream across HBM again ($M \cdot M_W$ total weight reads—expanding 70B BF16 weight traffic from $140\text{ GB}$ to $2.24\text{ TB}$ over 16 chunks). As derived in <a href="../dynamic-compute-roofline-scheduling/">Dynamic Compute Under GPU Roofline Bounds</a>, falling below the H100 BF16 compute-intensity ridge point <span class="math-paren">($B_{\text{crit}} \approx 295$)</span> puts chunks back into the weight-bandwidth-bound regime and inflates TTFT. Consequently, serving stacks such as vLLM and Sarathi-Serve usually set chunk sizes within $C \in [512, 2048]$, balancing activation peak clamping, decode ITL isolation, and quadratic I/O amplification.</li>
 </ol>
 
 <figure class="tb-figure">
