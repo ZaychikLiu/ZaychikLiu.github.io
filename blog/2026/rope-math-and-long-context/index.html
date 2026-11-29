@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130b">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130c">
 </head>
 <body>
 <main class="page">
@@ -102,6 +102,13 @@
 <p>$$f(q, m) = q_{\mathbb{C}}\, e^{im\theta} \;\Longleftrightarrow\; \begin{pmatrix} q_1' \\ q_2' \end{pmatrix} = \begin{pmatrix} \cos m\theta & -\sin m\theta \\ \sin m\theta & \cos m\theta \end{pmatrix} \begin{pmatrix} q_1 \\ q_2 \end{pmatrix}$$</p>
 
 <p>在常规的 $d_{\text{head}} = 128$ 注意力头里，坐标按相邻对 <code>(2i, 2i+1)</code>（RoFormer 与 MLA 原生口径）或前/后半区 <code>(i, i+d/2)</code>（HuggingFace <code>rotate_half</code> 常见写法）组成 $d/2 = 64$ 个独立二维平面，各自以硬编码的等比频率 $\theta_i = \mathrm{base}^{-2i/d}$ 旋转。之所以采用固定的几何等比标尺（以 <code>base=10000</code> 计周期从 <code>~6</code> 词跨到 <code>54K</code> 词，而非随输入动态生成的频率），是因为它能在零额外参数的前提下提供覆盖单步邻接到数万词元的确定性多尺度标尺。上述两种坐标配对在投影权重同步置换下数学完全等价，但在核函数集成时绝不能混用——例如 DeepSeek-V3.2 发布时即专门提示索引器（Indexer）RoPE 期待非交错（split-half）布局，而 MLA RoPE 则期待交错（interleaved）输入。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/rope-math-and-long-context/su2021-roformer.png" alt="原论文图（Su et al., 2021, Fig. 1）：RoPE 在二维 Query/Key 子空间上的位置旋转实现示意（arXiv:2104.09864）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Su et al., 2021, Fig. 1）：RoPE 在二维 Query/Key 子空间上的位置旋转实现示意（<a href="https://arxiv.org/abs/2104.09864" target="_blank" rel="noopener">arXiv:2104.09864</a>）。</figcaption>
+</figure>
 
 <p>此外，在低精度训练下还有一个容易忽视的数值陷阱：Wang 等人（2024，arXiv:2411.13476）指出，如果直接在 <code>bfloat16</code>（仅 7 位尾数）下计算旋转角或 $\sin/\cos$，长序列后半段相邻的位置编号 $m$ 与 $m+1$ 会因为舍入精度不足而坍缩为完全相同的坐标（<strong>BF16 位置碰撞</strong>），并与注意力图中由 RoPE 引起的对角<strong>斜线模式（Slash Pattern）</strong>交织放大异常；因此工程实现中必须用 <strong>FP32</strong> 计算频率、旋转角 $m\theta_i$ 与三角函数，再转回低精度。</p>
 
@@ -289,6 +296,13 @@ assert torch.allclose(dot_at(3, 1), dot_at(103, 101))</code></pre>
 
 <p>由于 Softmax 概率和恒等于 $1$ 加上因果掩码限制，当模型处理 <code>&quot;的&quot;</code>、<code>&quot;is&quot;</code> 或标点符号等无需回指前文的功能词时，仍必须把多余的概率质量倾倒到某个位置上——实践中最稳定的倾倒目标就是位于序列第 0 位的 <code>&lt;BOS&gt;</code> 词元（Xiao et al., 2023）。这一现象的根因是 Softmax + 因果结构本身（因此不加 RoPE 的 NoPE 层也会出现 Sink）。</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/rope-math-and-long-context/xiao2023-streamingllm.png" alt="原论文图（Xiao et al., 2023, Fig. 1）：Dense、Window、重计算滑窗与保留初始注意力汇（Attention Sink）的 StreamingLLM 对比（arXiv:2309.17453）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Xiao et al., 2023, Fig. 1）：Dense、Window、重计算滑窗与保留初始注意力汇（Attention Sink）的 StreamingLLM 对比（<a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">arXiv:2309.17453</a>）。</figcaption>
+</figure>
+
 <p>在全维度旋转下，问题被进一步放大：RoPE 直接在原有的 128 维语义坐标上原地旋转，并没有额外附加专门的“位置坐标”，也没有留给绝对锚点或纯语义特征的“非旋转通道”。为了保证隔着一万个词元依然能稳定给 <code>&lt;BOS&gt;</code> 打出高正分，网络无法把大数值塞进高频维——举例来说，若把 <code>[10, 0]</code> 放在 $60^\circ/\text{tok}$ 的高频平面上，短短 3 个词<span class="math-paren">（$180^\circ$）</span>后点积就会从 <code>+100</code> 彻底翻转为 <strong><code>-100</code></strong>；而放在 $0.01^\circ/\text{tok}$ 的最慢低频维上，即使跨过 1,000 个词（旋转 $10^\circ$）点积仍维持在 $100\cos 10^\circ \approx \mathbf{+98.5}$。因此网络被迫在最慢低频维固化巨大的向量幅值作为“磁铁锚点”：</p>
 
 <p>$$k_{\text{BOS}} = q_{\text{of}} = [0, 0,\; \mathbf{10, 0}] \implies q_{\text{of}}^\top k_{\text{BOS}} = \mathbf{+100}$$</p>
@@ -312,6 +326,13 @@ assert torch.allclose(dot_at(3, 1), dot_at(103, 101))</code></pre>
 <p>$$q_m^\top k_n = x_m^\top W_Q^\top R_{n-m} W_{UK} c_n$$</p>
 
 <p>因为夹在中间的旋转矩阵随每对 $(m, n)$ 变化，矩阵吸收随之失效。为了同时保住低秩压缩与相对位置感知，DeepSeek-V2 不得不提出 <strong>Decoupled RoPE</strong>：把查询与键拆分出两条独立路径——主体潜空间分支保持不旋转以维持 $W_{UK}$ 吸收，另外单独开辟一条极窄的 64 维支路专门承担 RoPE 旋转；而且不同于分头计算的 $q_{t,i}^R$，键侧的旋转支路 $k_t^R \in \mathbb{R}^{64}$ 采用<strong>跨头共享（MQA 风格）</strong>，使得每个 token 在潜空间缓存之外仅新增 64 个标量。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/rope-math-and-long-context/deepseekv2-2024-mla.png" alt="原论文图（DeepSeek-AI, 2024, Fig. 3）：MHA、GQA、MQA 与多头潜空间注意力（MLA）的推理缓存结构对比（arXiv:2405.04434）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（DeepSeek-AI, 2024, Fig. 3）：MHA、GQA、MQA 与多头潜空间注意力（MLA）的推理缓存结构对比（<a href="https://arxiv.org/abs/2405.04434" target="_blank" rel="noopener">arXiv:2405.04434</a>）。</figcaption>
+</figure>
 
 <h4 id="zh-s3-4">3.4 缺少全局绝对位置锚点</h4>
 
@@ -423,6 +444,13 @@ assert torch.allclose(dot_at(3, 1), dot_at(103, 101))</code></pre>
 <p>$$f(q, m) = q_{\mathbb{C}}\, e^{im\theta} \;\Longleftrightarrow\; \begin{pmatrix} q_1' \\ q_2' \end{pmatrix} = \begin{pmatrix} \cos m\theta & -\sin m\theta \\ \sin m\theta & \cos m\theta \end{pmatrix} \begin{pmatrix} q_1 \\ q_2 \end{pmatrix}$$</p>
 
 <p>Across a full attention head (such as $d_{\text{head}} = 128$), coordinates group into $d/2 = 64$ independent 2D planes rotating at hardcoded geometric angular velocities $\theta_i = \mathrm{base}^{-2i/d}$—either in interleaved pairs <code>(2i, 2i+1)</code> (used by RoFormer and MLA) or split-half pairs <code>(i, i+d/2)</code> (common in HuggingFace's <code>rotate_half</code>). Hardcoding a geometric ladder (spanning wavelengths from ~6 tokens to ~54,410 tokens at <code>base=10000</code>, rather than predicting dynamic frequencies per token) gives a zero-parameter multi-scale ruler across every offset. Those two pairing layouts are isomorphic only when surrounding weights share the exact same permutation—a real kernel pitfall highlighted when DeepSeek-V3.2 noted its Indexer RoPE expects non-interleaved layout while MLA RoPE expects interleaved inputs.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/rope-math-and-long-context/su2021-roformer.png" alt="Original figure (Su et al., 2021, Fig. 1): Implementation of Rotary Position Embedding (RoPE) rotating 2D Query/Key subspaces by position-proportional angles (arXiv:2104.09864)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Su et al., 2021, Fig. 1): Implementation of Rotary Position Embedding (RoPE) rotating 2D Query/Key subspaces by position-proportional angles (<a href="https://arxiv.org/abs/2104.09864" target="_blank" rel="noopener">arXiv:2104.09864</a>).</figcaption>
+</figure>
 
 <p>There is also a precision hazard in low-bit training: <strong>Wang et al. (2024, arXiv:2411.13476)</strong> showed that computing rotary angles $m\theta_i$ or $\sin/\cos$ directly in <code>bfloat16</code> (only 7 mantissa bits) causes adjacent large positions $m$ and $m+1$ to round to identical coordinates (<strong>BF16 position collision</strong>), interacting with RoPE's diagonal <strong>slash attention pattern</strong>; production kernels therefore evaluate frequencies and trigonometric terms in <strong>FP32</strong> before casting back.</p>
 
@@ -612,6 +640,13 @@ assert torch.allclose(dot_at(3, 1), dot_at(103, 101))</code></pre>
 
 <p>$$k_{\text{BOS}} = q_{\text{of}} = [0, 0,\; \mathbf{10, 0}] \implies q_{\text{of}}^\top k_{\text{BOS}} = \mathbf{+100}$$</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/rope-math-and-long-context/xiao2023-streamingllm.png" alt="Original figure (Xiao et al., 2023, Fig. 1): Comparison of Dense Attention, Window Attention, Sliding Window w/ Re-computation, and StreamingLLM with Attention Sinks (arXiv:2309.17453)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Xiao et al., 2023, Fig. 1): Comparison of Dense Attention, Window Attention, Sliding Window w/ Re-computation, and StreamingLLM with Attention Sinks (<a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">arXiv:2309.17453</a>).</figcaption>
+</figure>
+
 <p>A full <strong>4D "magnet hijack" example</strong> illustrates the collateral damage on semantic recall. Let dims <code>(0, 1)</code> serve as fast syntactic coordinates and dims <code>(2, 3)</code> serve as slow semantic coordinates occupied by $k_{\text{BOS}} = [0, 0, 10, 0]$. Suppose <code>&quot;Zhang San&quot;</code> at position <code>1000</code> stores $k_{\text{ZS}} = [0, 0, 2, 0]$, and at position <code>1002</code> the pronoun <code>&quot;he&quot;</code> emits query $q_{\text{he}} = [0, 0, 2, 0]$. Across $\Delta = 2$, the genuine coreference logit is only $q_{\text{he}}^\top k_{\text{ZS}} = \mathbf{+4}$, whereas <code>&lt;BOS&gt;</code> in the near-zero slow-rotation regime scores $q_{\text{he}}^\top k_{\text{BOS}} \approx \mathbf{+20}$—hijacking Softmax probability away from the real referent.</p>
 
 <p>Recent architectures address this interference along three routes: <strong>GPT-OSS</strong> adds a learnable scalar sink logit $s_{\text{sink}}$ directly in the Softmax denominator,</p>
@@ -631,6 +666,13 @@ assert torch.allclose(dot_at(3, 1), dot_at(103, 101))</code></pre>
 <p>$$q_m^\top k_n = x_m^\top W_Q^\top R_{n-m} W_{UK} c_n$$</p>
 
 <p>Because $R_{n-m}$ varies with $(m, n)$, $W_{UK}$ can no longer be folded statically into $W_Q$. DeepSeek-V2 resolved this via <strong>Decoupled RoPE</strong>: maintaining an unrotated latent branch that preserves absorption alongside a separate 64-dimensional rotated branch dedicated strictly to relative position, where the rotated key $k_t^R \in \mathbb{R}^{64}$ is <strong>head-shared MQA-style</strong> across all attention heads (unlike per-head $q_{t,i}^R$), adding only 64 scalars per token to the shared KV cache.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/rope-math-and-long-context/deepseekv2-2024-mla.png" alt="Original figure (DeepSeek-AI, 2024, Fig. 3): Comparison of inference KV caching across MHA, GQA, MQA, and Multi-Head Latent Attention (MLA) (arXiv:2405.04434)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (DeepSeek-AI, 2024, Fig. 3): Comparison of inference KV caching across MHA, GQA, MQA, and Multi-Head Latent Attention (MLA) (<a href="https://arxiv.org/abs/2405.04434" target="_blank" rel="noopener">arXiv:2405.04434</a>).</figcaption>
+</figure>
 
 <h4 id="en-s3-4">3.4 No Direct Sequence-Start Reference</h4>
 

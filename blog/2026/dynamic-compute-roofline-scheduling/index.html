@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130b">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130c">
 </head>
 <body>
 <main class="page">
@@ -219,6 +219,13 @@ H[active_idx] = shared_block(H_small)  # loads 100% of weights</code></pre>
   <li><strong>MoD（Raposo et al., 2024）的因果序列兼容性错位与算例</strong>： 在整句并行预训练或 Prefill 阶段，调度器同时可见长度为 $S$ 的全部词元，按预设容量比 $c$ 选取 Top-$C$ 可以维持完全静态的张量形状。以一个 6 词元序列、容量比 $c = 0.5$<span class="math-paren">（$C = 3$）</span>为例： 若路由器打分为 <code>[0.12, 0.25, 0.05, 0.91, 0.84, 0.30]</code>，则得分最高的第 4、5、6 个词元（<code>0.91, 0.84, 0.30</code>）进入完整变换块，而 <code>0.12, 0.25, 0.05</code> 直接沿残差直连跳过。可一旦进入逐词生成的自回归 Decode，每条序列每次只生成 1 个新词，既不能越过因果顺序窥视未来词元的得分来做 Top-$C$ 排序，即便像原论文那样在训练期额外监督一个<strong>辅助二分类器（auxiliary binary classifier）</strong>用于因果预测跳过/计算，部署时阈值门控依然会触发变长动态分流并偏离固定配额。更严峻的是<strong>固定配额在高难度推理提示词上的失血</strong>：当整段数学题中有超过 $c S$ 个关键推导词元同时需要计算时，硬性 Top-$C$ 截断会强行丢弃本该计算的词元；同时，跳过完整层还会在 KV Cache 的位置 $t$ 上留下未写入的空洞。正因如此，<strong>Gemma 2 / 3 / 3n</strong> 等主干自回归语言模型普遍没有采用 MoD，反而是全词可见、无自回归 KV 空洞的 <strong>ViT、DiT 与离散扩散语言模型（dLLM）</strong> 能够顺畅落地 MoD。</li>
 </ul>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/dynamic-compute-roofline-scheduling/raposo2024-mod.png" alt="原论文图（Raposo et al., 2024, Fig. 1）：Mixture-of-Depths 的静态 Top-K 容量路由跳过 Attention 与 MLP 模块示意图，以及各层路由决策热力图对比（arXiv:2404.02258）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Raposo et al., 2024, Fig. 1）：Mixture-of-Depths 的静态 Top-K 容量路由跳过 Attention 与 MLP 模块示意图，以及各层路由决策热力图对比（<a href="https://arxiv.org/abs/2404.02258" target="_blank" rel="noopener">arXiv:2404.02258</a>）。</figcaption>
+</figure>
+
 <ul>
   <li><strong>Continuous Depth Batching（CDB）的共享权重代数前提与四拍调度</strong>： 为什么 CDB 是权重共享 Loop 架构的专属技巧，而无法直接套用到常规非共享深层 Transformer？看合并前向的矩阵乘法即可证明：</li>
 </ul>
@@ -250,6 +257,20 @@ H[active_idx] = shared_block(H_small)  # loads 100% of weights</code></pre>
   <li><strong>EP 跨卡 All-to-All 拖尾</strong>：在专家并行（EP）集群中，不同卡接收到的真实计算专家数不再均等，负载最重的一张卡会拖慢整批 All-to-All 同步栅栏，抵消掉部分省算红利；</li>
   <li><strong>零权重与零 KV 显存节省</strong>：所有真实专家参数依然必须完整驻留 HBM，且每层 Full Attention 依然照旧写入 100% 的 KV Cache，无法减轻长上下文显存压力。</li>
 </ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/dynamic-compute-roofline-scheduling/jin2024-moepp.png" alt="原论文图（Jin et al., 2024, Fig. 1）：MoE++ 在常规 Top-2 FFN 专家池之外引入 Zero、Copy 与 Const 零计算专家，使路由器可按词元跳过实际 FFN 矩阵乘（arXiv:2410.07348）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Jin et al., 2024, Fig. 1）：MoE++ 在常规 Top-2 FFN 专家池之外引入 Zero、Copy 与 Const 零计算专家，使路由器可按词元跳过实际 FFN 矩阵乘（<a href="https://arxiv.org/abs/2410.07348" target="_blank" rel="noopener">arXiv:2410.07348</a>）。</figcaption>
+</figure>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/dynamic-compute-roofline-scheduling/longcat2025-scmoe.png" alt="原论文图（LongCat Team, 2025, Fig. 2）：LongCat-Flash 的 ScMoE 架构将旁路 MLA–FFN 计算通信重叠与包含 N 个 FFN 专家及 Z 个零计算专家的 Top-k 路由池结合（arXiv:2509.01322）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（LongCat Team, 2025, Fig. 2）：LongCat-Flash 的 ScMoE 架构将旁路 MLA–FFN 计算通信重叠与包含 N 个 FFN 专家及 Z 个零计算专家的 Top-k 路由池结合（<a href="https://arxiv.org/abs/2509.01322" target="_blank" rel="noopener">arXiv:2509.01322</a>）。</figcaption>
+</figure>
 
 <p>落到生产环境 GPU 集群的系统选型准则上，可以用两项清晰的定量检验来替代主观经验判断：</p>
 
@@ -452,6 +473,13 @@ H[active_idx] = shared_block(H_small)  # loads 100% of weights</code></pre>
   <li><strong>MoD (Raposo et al., 2024) clashes with causal generation and hard prompts</strong>: During pretraining or Prefill, all $S$ tokens exist concurrently so Top-$C$ routing selects a clean static fraction $c S$. Consider a 6-token sequence with capacity ratio $c = 0.5$ <span class="math-paren">($C = 3$)</span> and router scores <code>[0.12, 0.25, 0.05, 0.91, 0.84, 0.30]</code>: the three highest-scoring tokens (<code>0.91, 0.84, 0.30</code>) enter the Transformer block while <code>0.12, 0.25, 0.05</code> skip via the residual connection. During autoregressive Decode, however, only one token arrives per sequence, eliminating cross-sequence Top-$C$ ranking. Even when an <strong>auxiliary binary classifier</strong> is trained alongside Top-$C$ for single-token causal decoding, threshold gating breaks static quotas and still diverges from fixed-capacity training behavior. Worse, fixed quotas prematurely drop tokens on <strong>hard math prompts</strong> where more than $c S$ tokens genuinely require compute, and skipping a full layer punches an unpopulated <strong>hole in the KV Cache</strong> at position $t$. Consequently, autoregressive models like <strong>Gemma 2, 3, and 3n</strong> skip MoD, whereas non-causal architectures (<strong>ViT</strong>, <strong>DiT</strong>, and <strong>discrete diffusion LLMs</strong>) adopt it cleanly without causal KV holes.</li>
 </ul>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/dynamic-compute-roofline-scheduling/raposo2024-mod.png" alt="Original figure (Raposo et al., 2024, Fig. 1): Mixture-of-Depths static Top-K capacity routing around Attention and MLP blocks alongside per-layer routing heatmaps compared with Vanilla Transformer and Early-Exit (arXiv:2404.02258)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Raposo et al., 2024, Fig. 1): Mixture-of-Depths static Top-K capacity routing around Attention and MLP blocks alongside per-layer routing heatmaps compared with Vanilla Transformer and Early-Exit (<a href="https://arxiv.org/abs/2404.02258" target="_blank" rel="noopener">arXiv:2404.02258</a>).</figcaption>
+</figure>
+
 <ul>
   <li><strong>Continuous Depth Batching (CDB) requires weight sharing and 2D page tables</strong>: Why is CDB strictly exclusive to weight-tied looped Transformers? Writing the mixed-step GEMM makes the algebraic requirement explicit:</li>
 </ul>
@@ -483,6 +511,20 @@ H[active_idx] = shared_block(H_small)  # loads 100% of weights</code></pre>
   <li><strong>EP All-to-All stragglers</strong>: under Expert Parallelism across ranks, uneven real-expert assignments leave lightly loaded GPUs stalled at the All-to-All barrier waiting on the busiest rank;</li>
   <li><strong>Zero weight or KV VRAM savings</strong>: all expert parameters remain pinned in HBM, and full Attention still writes 100% of the KV Cache.</li>
 </ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/dynamic-compute-roofline-scheduling/jin2024-moepp.png" alt="Original figure (Jin et al., 2024, Fig. 1): MoE++ augmenting vanilla Top-2 FFN experts with Zero, Copy, and Const zero-computation experts so tokens can skip dense FFN GEMMs (arXiv:2410.07348)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Jin et al., 2024, Fig. 1): MoE++ augmenting vanilla Top-2 FFN experts with Zero, Copy, and Const zero-computation experts so tokens can skip dense FFN GEMMs (<a href="https://arxiv.org/abs/2410.07348" target="_blank" rel="noopener">arXiv:2410.07348</a>).</figcaption>
+</figure>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/dynamic-compute-roofline-scheduling/longcat2025-scmoe.png" alt="Original figure (LongCat Team, 2025, Fig. 2): LongCat-Flash ScMoE architecture combining shortcut FFN–MLA–FFN compute-communication overlap with a Top-k router over N FFN experts and Z zero-computation experts (arXiv:2509.01322)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (LongCat Team, 2025, Fig. 2): LongCat-Flash ScMoE architecture combining shortcut FFN–MLA–FFN compute-communication overlap with a Top-k router over N FFN experts and Z zero-computation experts (<a href="https://arxiv.org/abs/2509.01322" target="_blank" rel="noopener">arXiv:2509.01322</a>).</figcaption>
+</figure>
 
 <p>Across production GPU deployments, two crisp quantitative decision rules govern dynamic depth scheduling:</p>
 

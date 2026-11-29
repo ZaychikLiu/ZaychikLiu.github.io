@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130b">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130c">
 </head>
 <body>
 <main class="page">
@@ -104,6 +104,13 @@ P^t_{p, 2i+1} &= \cos\!\left(\frac{p}{10000^{2i/d}}\right) + \cos\!\left(\frac{t
 H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 \end{aligned}$$</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/adaptive-halting-act-to-pondernet/graves2016-act.png" alt="原论文图（Graves, 2016, Fig. 2）：带有自适应计算时间（ACT）停机门控单元的 RNN 计算图，按各步停机权重凸组合隐状态与输出（arXiv:1603.08983）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Graves, 2016, Fig. 2）：带有自适应计算时间（ACT）停机门控单元的 RNN 计算图，按各步停机权重凸组合隐状态与输出（<a href="https://arxiv.org/abs/1603.08983" target="_blank" rel="noopener">arXiv:1603.08983</a>）。</figcaption>
+</figure>
+
 <p>用一个三步手算例子来观察这一机制的具体行为。设某词元前三步生成的停机打分为 $h = [0.40, 0.40, 0.50]$；为使心算简洁，先取极限边界 $\epsilon \to 0$（对应阈值 $1 - \epsilon = 1.0$；实际训练会保留正容差如 $\epsilon = 0.01$，以便单步高置信 $h_1 = 0.995$ 能立刻在 $N=1$ 退出）：第 1 步累加和为 $0.40$，第 2 步为 $0.80$，到第 3 步达到 $1.30 \ge 1.0$，因此模型在 $N = 3$ 处停机，第 3 步分得的截断余数为 $R = 1 - (0.40 + 0.40) = 0.20$。此时混合隐状态为 $H_{\text{out}} = 0.40 H^{(1)} + 0.40 H^{(2)} + 0.20 H^{(3)}$，计入总损失 $\mathcal{L}_{\text{ACT}} = \mathcal{L}_{\text{task}}(H_{\text{out}}) + \tau \rho$ 的算力惩罚为 $\rho = 3 + 0.20 = 3.20$。如果不加余数 $+R$、只惩罚整数步数 $N$，当 $h_1$ 从 $0.40$ 微扰增至 $0.41$ 时，$N=3$ 完全不动、导数依然为零；而加入 $+R$ 后，余数从 $0.20$ 降到 $0.19$，$\rho = N + R$ 顺滑地从 $3.20$ 降至 $3.19$，使早期步骤获得了非零梯度 $-1$。</p>
 
 <p>表面上看，$R$ 与 $H_{\text{out}}$ 均为各步变量的线性组合，似乎可以顺利反传。但若把 $R = 1 - \sum_{t=1}^{N-1} h_t$ 显式代回 $\rho$ 与 $H_{\text{out}}$ 表达式并求偏导，就会暴露出一个结构性断层：由于停机步数 $N$ 一旦确定，$h_N$ 本身既不出现在 $R$ 的表达式里，也不再作为任何权重系数出现，因此真实导数分别为：</p>
@@ -116,6 +123,13 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 <p>这组偏导数揭示了两处深层缺陷。首先，<strong>真正触发停机动作的第 $N$ 步几乎得不到任何直接调整</strong>：$h_N$ 是把累计概率推过阈值的直接门控，但它既不会影响剩余系数 $R$，也不会影响惩罚标量 $\rho$，因此 $\partial \mathcal{L}_{\text{ACT}} / \partial h_N = 0$。其次，<strong>优化动力与阈值边界存在剧烈的跳跃间断</strong>：在正则项 $\tau \rho$ 的推动下，梯度要求最小化 $\rho$，由于 $\partial \rho / \partial h_t = -1$，所有早步 $t &lt; N$ 的停机概率都会被统一推高。设想在前一步更新后，$S_{N-1} = h_1 + \dots + h_{N-1}$ 从 $1 - \epsilon - \delta$ 微弱越过阈值变为 $1 - \epsilon + \delta$，离散步数 $N$ 会瞬间从 $N$ 跌落至 $N - 1$。此时余数从 $R_{\text{old}} = 1 - S_{N-1} = \epsilon + \delta$ 突然替换为 $R_{\text{new}} = 1 - S_{N-2} = h_{N-1} + \epsilon - \delta$：惩罚项 $\rho$ 随之产生幅度高达 $1 - h_{N-1}$ 的<strong>阶跃跳变</strong>，同时 $H_{\text{out}}$ 彻底丢弃对 $H^{(N)}$ 的权重并产生 $\mathcal{O}(\epsilon)$ 量级的离散跳变。在工程实践中，这种分段不连续目标极易引发优化震荡，训练曲线对惩罚系数 $\tau$ 的微调（例如 $10^{-3}$ 与 $5\times 10^{-3}$）高度敏感，门控策略常常迅速塌缩至 $N = 1$ 或始终跑满 $T_{\max}$。</p>
 
 <p>此外，在基于位置编码累加（$H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$）的传统实现中，若将循环次数外推至超出训练上限的步数，每步叠加的正弦时序向量会产生幅度累积与特征漂移，进一步限制了动态深度的泛化半径。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/adaptive-halting-act-to-pondernet/dehghani2018-ut-ponder.png" alt="原论文图（Dehghani et al., 2018, Fig. 3）：Universal Transformer 在 bAbI 推理任务上对故事各句与末尾问题的动态停机步数（Ponder time）分布，无关陈述多在 1 步退出，而关键支撑事实自动分配更多计算步（arXiv:1807.03819）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Dehghani et al., 2018, Fig. 3）：Universal Transformer 在 bAbI 推理任务上对故事各句与末尾问题的动态停机步数（Ponder time）分布，无关陈述多在 1 步退出，而关键支撑事实自动分配更多计算步（<a href="https://arxiv.org/abs/1807.03819" target="_blank" rel="noopener">arXiv:1807.03819</a>）。</figcaption>
+</figure>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -325,6 +339,13 @@ print(&quot;Ponder grad:&quot;, [round(g, 3) for g in lam.grad.tolist()])
   </table>
 </div>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/adaptive-halting-act-to-pondernet/banino2021-pondernet.png" alt="原论文图（Banino et al., 2021, Fig. 1）：PonderNet 与 ACT 在奇偶校验（Parity）任务上的训练集（a）、长度外推测试集（b）准确率与计算步数对比，以及总计算步数收敛曲线（c）（arXiv:2107.05407）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Banino et al., 2021, Fig. 1）：PonderNet 与 ACT 在奇偶校验（Parity）任务上的训练集（a）、长度外推测试集（b）准确率与计算步数对比，以及总计算步数收敛曲线（c）（<a href="https://arxiv.org/abs/2107.05407" target="_blank" rel="noopener">arXiv:2107.05407</a>）。</figcaption>
+</figure>
+
 <p>归根结底，PonderNet 在数学上干净地解决了单个序列或单个词元的梯度优化问题。但从系统实现的角度来看，即便每个词元都有了光滑可微的停机概率，在一个同时处理数百个词元的 GPU 批处理前向传播里，只要同一个 Batch 内有少数词元决定继续执行第 12 轮而其余词元已提前结束，算力引擎仍面临硬件并行效率下降或同步阻塞的挑战。针对这一动态调度难题的硬件建模，详见<a href="../dynamic-compute-roofline-scheduling/?lang=zh">GPU Roofline 约束下的动态计算调度</a>。</p>
 
 <figure class="tb-figure">
@@ -408,6 +429,13 @@ P^t_{p, 2i+1} &= \cos\!\left(\frac{p}{10000^{2i/d}}\right) + \cos\!\left(\frac{t
 H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 \end{aligned}$$</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/adaptive-halting-act-to-pondernet/graves2016-act.png" alt="Original figure (Graves, 2016, Fig. 2): RNN computation graph with Adaptive Computation Time (ACT) halting units and convex state/output mixing across steps (arXiv:1603.08983)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Graves, 2016, Fig. 2): RNN computation graph with Adaptive Computation Time (ACT) halting units and convex state/output mixing across steps (<a href="https://arxiv.org/abs/1603.08983" target="_blank" rel="noopener">arXiv:1603.08983</a>).</figcaption>
+</figure>
+
 <p>Testing this rule on a concrete three-step trace illustrates the mechanics. Suppose $h = [0.40, 0.40, 0.50]$; for clean arithmetic we evaluate the boundary $\epsilon \to 0$ (threshold $1 - \epsilon = 1.0$; in practice $\epsilon &gt; 0$, such as $0.01$, ensures a single confident step $h_1 = 0.995$ can halt at $N = 1$). Running prefix sums give $0.40$ at step 1, $0.80$ at step 2, and $1.30 \ge 1.0$ at step 3. Halting therefore triggers at $N = 3$ with remainder $R = 1 - (0.40 + 0.40) = 0.20$. The blended output is $H_{\text{out}} = 0.40 H^{(1)} + 0.40 H^{(2)} + 0.20 H^{(3)}$, and the compute penalty added to $\mathcal{L}_{\text{ACT}} = \mathcal{L}_{\text{task}}(H_{\text{out}}) + \tau \rho$ is $\rho = 3 + 0.20 = 3.20$. Notice why Graves added $+R$ instead of penalizing $N$ alone: if $h_1$ is nudged from $0.40 \to 0.41$, the discrete count $N=3$ stays completely flat, whereas $\rho = N + R$ drops smoothly from $3.20 \to 3.19$, giving early steps $t &lt; N$ a nonzero gradient of $-1$.</p>
 
 <p>At first glance $R$ and $H_{\text{out}}$ appear smoothly differentiable. Substituting $R = 1 - \sum_{t=1}^{N-1} h_t$ back into $\rho$ and $H_{\text{out}}$ and computing partial derivatives immediately exposes a structural discontinuity: once the halting step $N$ is selected, $h_N$ itself vanishes completely from both $R$ and the blended output:</p>
@@ -425,6 +453,13 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 </ol>
 
 <p>A secondary limitation arises from additive step encodings ($H_{\text{in}}^{(t)} = H^{(t-1)} + P^t$): when unrolling beyond the training horizon $T_{\max}$ at inference time, repeated additions of unseen sinusoidal step vectors accumulate amplitude drift inside the residual stream.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/adaptive-halting-act-to-pondernet/dehghani2018-ut-ponder.png" alt="Original figure (Dehghani et al., 2018, Fig. 3): Universal Transformer dynamic halting ponder time across story sentences and the final query in bAbI, allocating 1 step to routine statements and 3–5 steps to supporting facts (arXiv:1807.03819)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Dehghani et al., 2018, Fig. 3): Universal Transformer dynamic halting ponder time across story sentences and the final query in bAbI, allocating 1 step to routine statements and 3–5 steps to supporting facts (<a href="https://arxiv.org/abs/1807.03819" target="_blank" rel="noopener">arXiv:1807.03819</a>).</figcaption>
+</figure>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -633,6 +668,13 @@ print(&quot;Ponder grad:&quot;, [round(g, 3) for g in lam.grad.tolist()])
     </tbody>
   </table>
 </div>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/adaptive-halting-act-to-pondernet/banino2021-pondernet.png" alt="Original figure (Banino et al., 2021, Fig. 1): PonderNet vs. ACT accuracy and compute steps on parity interpolation (a), length extrapolation (b), and training convergence over total compute steps (c) (arXiv:2107.05407)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Banino et al., 2021, Fig. 1): PonderNet vs. ACT accuracy and compute steps on parity interpolation (a), length extrapolation (b), and training convergence over total compute steps (c) (<a href="https://arxiv.org/abs/2107.05407" target="_blank" rel="noopener">arXiv:2107.05407</a>).</figcaption>
+</figure>
 
 <p>PonderNet resolves the gradient pathology of adaptive halting for individual sequences cleanly. Translating variable per-token loop counts into actual wall-clock speedups on synchronous GPU tensor cores, however, remains constrained by HBM weight traffic and batch occupancy—hardware tradeoffs formalized in <a href="../dynamic-compute-roofline-scheduling/">Dynamic Compute Under GPU Roofline Bounds</a>.</p>
 

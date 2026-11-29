@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130b">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130c">
 </head>
 <body>
 <main class="page">
@@ -117,6 +117,13 @@
   <li><strong>LM Head 末位切片优化</strong>：推理 Prefill 的唯一产出是紧接着提示词末尾的第 $N+1$ 个词元的概率分布，第 $1$ 至 $N-1$ 位的输出 logits 在生成阶段毫无用途。因此现代推理框架会在进入 <code>lm_head</code> 前显式切出末尾一行隐状态做矩阵乘 $[1, 8192] \mathbin{@} [8192, V]$ 得到形状 $[1, V]$：按 LLaMA-3 的 $V = 128{,}256$ 计，开销仅 <strong>$250.5\text{ KiB}$</strong>（$128{,}256 \times 2\text{ B}$；若词表对齐至 $2^{17}=131{,}072$ 则恰好 <strong>$256\text{ KiB}$</strong>）；若误传整个 $[32{,}768, 8192]$ 张量去投影 $128\text{K}$ 词表，末端瞬间会冒出近 $8\text{ GiB}$（BF16）乃至 $16\text{ GiB}$（FP32）的无效 logits 峰值。</li>
 </ol>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/dao2022-flashattention.png" alt="原论文图（Dao et al., 2022, Fig. 1）：FlashAttention 利用 GPU SRAM–HBM 分块调度在片上完成注意力计算，避免将 N × N 注意力分数矩阵写入 HBM（arXiv:2205.14135）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Dao et al., 2022, Fig. 1）：FlashAttention 利用 GPU SRAM–HBM 分块调度在片上完成注意力计算，避免将 N × N 注意力分数矩阵写入 HBM（<a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">arXiv:2205.14135</a>）。</figcaption>
+</figure>
+
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 282" role="img" aria-label="70B (TP=T_p) 第 ℓ 层 32K Prefill 张量生命周期：瞬时内存池 vs. 持久 KV Cache">
@@ -185,6 +192,13 @@
 
 <p>工业界针对这一问题普遍采用 <strong>Chunked Prefill</strong>（以 <strong>Sarathi-Serve, Agrawal et al., 2024</strong> 为代表）：调度器不再一次把长度为 $N$ 的整句压进全网，而是切分成 $M = N / C$ 个等长分块（例如把 $N = 32{,}768$ 切为 $M = 16$ 块、每块 $C = 2{,}048$ tokens）依次走完所有 $80$ 层；同时，每个块的前向批处理里都可以安全混入当前正在排队的 Decode 请求 token（Piggyback Batching），从而消除超长首字处理对实时吐词的停顿干扰，并把单层瞬时 SwiGLU 峰值等比削减至原来的 $1/M$（从约 $5.75\text{ GiB}$ 压平到约 <strong>$360\text{ MiB}$</strong> 级别）。</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/agrawal2024-sarathi.png" alt="原论文图（Agrawal et al., 2024, Fig. 8）：Sarathi-Serve 将分块预填充与解码词元混批调度，相比 Orca 显著消除流水线气泡与生成停顿（arXiv:2403.02310）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Agrawal et al., 2024, Fig. 8）：Sarathi-Serve 将分块预填充与解码词元混批调度，相比 Orca 显著消除流水线气泡与生成停顿（<a href="https://arxiv.org/abs/2403.02310" target="_blank" rel="noopener">arXiv:2403.02310</a>）。</figcaption>
+</figure>
+
 <p>然而把时间线展开仔细核算 HBM 总读写字节数后，就会看到这项工作显存节省背后隐藏着三项不可忽视的带宽代价：</p>
 
 <ol>
@@ -205,6 +219,13 @@
 <ol start="3">
   <li><strong>块大小 $C$ 必须高于硬件 Roofline 拐点 $B_{\text{crit}}$</strong>：每推进一个 Chunk，全网 80 层权重都必须再次从 HBM 流式加载一遍（累计读取 $M \cdot M_W$ 权重字节，在 70B BF16 下 16 块意味着总权重读取从 $140\text{ GB}$ 膨胀为 $2.24\text{ TB}$）。正如<a href="../dynamic-compute-roofline-scheduling/?lang=zh">GPU Roofline 约束下的动态计算调度</a>中推导的那样，在 H100 BF16 上如果单块 token 数 $C$ 低于临界阈值 $B_{\text{crit}} \approx 295$，算子会瞬间滑入权重带宽受限区，显著拉低算力利用率与首字延迟（TTFT）。这也是主流推理系统（如 vLLM 与 Sarathi-Serve）几乎统一将 <code>max_num_batched_tokens</code> 或 chunk 粒度定在 $512\text{–}2048$ 区间的原因——在消除激活 OOM、平抑 ITL 延迟毛刺与遏制二次方 KV/权重重复读取三者之间，只有落在这个窄带内才能把系统吞吐维持在计算受限区。</li>
 </ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/kwon2023-pagedattention.png" alt="原论文图（Kwon et al., 2023, Fig. 6）：vLLM PagedAttention 通过块表将逻辑 KV 块映射到非连续物理 GPU 显存块，减少长上下文与并发推理的显存碎片（arXiv:2309.06180）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Kwon et al., 2023, Fig. 6）：vLLM PagedAttention 通过块表将逻辑 KV 块映射到非连续物理 GPU 显存块，减少长上下文与并发推理的显存碎片（<a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arXiv:2309.06180</a>）。</figcaption>
+</figure>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -308,6 +329,13 @@
   <li><strong>Final-token slicing before <code>lm_head</code></strong>: Autoregressive prefill needs next-token probabilities strictly for the last prompt token at index $N$. Slicing $[1, 8192]$ and computing $[1, 8192] \mathbin{@} [8192, V]$ to yield logits of shape $[1, V]$ across a LLaMA-3 vocabulary <span class="math-paren">($V = 128{,}256$)</span> emits just <strong>$250.5\text{ KiB}$</strong> ($128{,}256 \times 2\text{ B}$, or <strong>$256\text{ KiB}$</strong> when padded to $2^{17} = 131{,}072$); projecting all $32{,}768$ prompt positions unnecessarily creates an <strong>$8\text{ GiB}$ BF16 / $16\text{ GiB}$ FP32</strong> logits spike at the end of the forward pass.</li>
 </ol>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/dao2022-flashattention.png" alt="Original figure (Dao et al., 2022, Fig. 1): FlashAttention GPU SRAM-HBM tiling workflow computing exact attention on-chip without materializing the N x N score matrix in HBM (arXiv:2205.14135)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Dao et al., 2022, Fig. 1): FlashAttention GPU SRAM-HBM tiling workflow computing exact attention on-chip without materializing the N x N score matrix in HBM (<a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">arXiv:2205.14135</a>).</figcaption>
+</figure>
+
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 282" role="img" aria-label="70B (TP=T_p) Layer-ℓ 32K Prefill Lifecycle: Reusable Arena vs. Persistent KV">
@@ -376,6 +404,13 @@
 
 <p><strong>Chunked Prefill</strong>—popularized by <strong>Sarathi-Serve</strong> (Agrawal et al., 2024)—slices an $N$-token prompt into $M = N / C$ sequential chunks of length $C$ (such as splitting 32,768 tokens into $M = 16$ chunks of $C = 2{,}048$), while piggybacking active decode tokens into every chunk's batch. Splitting across 16 chunks immediately reduces per-layer SwiGLU activation peaks by $1/M$ (from $\sim 5.75\text{ GiB}$ down to <strong>$\sim 360\text{ MiB}$</strong>) and caps ITL jitter. Tracking total HBM I/O across the loop, however, reveals three non-trivial costs:</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/agrawal2024-sarathi.png" alt="Original figure (Agrawal et al., 2024, Fig. 8): Sarathi-Serve chunked prefill and decode coalesced pipeline schedule eliminating generation stalls compared with Orca (arXiv:2403.02310)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Agrawal et al., 2024, Fig. 8): Sarathi-Serve chunked prefill and decode coalesced pipeline schedule eliminating generation stalls compared with Orca (<a href="https://arxiv.org/abs/2403.02310" target="_blank" rel="noopener">arXiv:2403.02310</a>).</figcaption>
+</figure>
+
 <ol>
   <li><strong>Zero reduction in persistent KV capacity</strong>: Once all $M = 16$ chunks finish, the resident KV Cache still occupies the exact same <strong>$10\text{ GiB}$</strong>.</li>
   <li><strong>Quadratic cumulative KV Cache reads over HBM</strong>: Under causal masking, evaluating chunk $m$ requires Attention to reload all previously materialized KV blocks $1, \dots, m - 1$ from HBM alongside scanning chunk $m$ itself, turning chunk boundaries into a triangular series representing the <strong>inter-chunk HBM read lower bound</strong>:</li>
@@ -394,6 +429,13 @@
 <ol start="3">
   <li><strong>Chunk length must clear the Roofline ridge point $C \ge B_{\text{crit}}$</strong>: Every chunk boundary also forces the entire 80-layer weight stack to stream across HBM again ($M \cdot M_W$ total weight reads—expanding 70B BF16 weight traffic from $140\text{ GB}$ to $2.24\text{ TB}$ over 16 chunks). As derived in <a href="../dynamic-compute-roofline-scheduling/">Dynamic Compute Under GPU Roofline Bounds</a>, falling below the H100 BF16 compute-intensity ridge point <span class="math-paren">($B_{\text{crit}} \approx 295$)</span> puts chunks back into the weight-bandwidth-bound regime and inflates TTFT. Consequently, serving stacks such as vLLM and Sarathi-Serve usually set chunk sizes within $C \in [512, 2048]$, balancing activation peak clamping, decode ITL isolation, and quadratic I/O amplification.</li>
 </ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/kwon2023-pagedattention.png" alt="Original figure (Kwon et al., 2023, Fig. 6): vLLM PagedAttention block-table translation from logical KV blocks to non-contiguous physical GPU DRAM blocks (arXiv:2309.06180)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Kwon et al., 2023, Fig. 6): vLLM PagedAttention block-table translation from logical KV blocks to non-contiguous physical GPU DRAM blocks (<a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arXiv:2309.06180</a>).</figcaption>
+</figure>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">

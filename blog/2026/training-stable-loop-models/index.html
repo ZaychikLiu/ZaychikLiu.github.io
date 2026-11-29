@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130b">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130c">
 </head>
 <body>
 <main class="page">
@@ -100,6 +100,13 @@
 \left\|\frac{\partial \Delta_t}{\partial h_{t-1}}\right\|_2 &= \mathcal{O}\!\left(\frac{1}{\|h_{t-1}\|_2}\right)
 \end{aligned}$$</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/training-stable-loop-models/sun2025-curse-of-depth.png" alt="原论文图（Sun et al., 2025, Fig. 1）：标准 Pre-LN（a）与按层深缩放的 LayerNorm Scaling 1/√l（b）结构对比及参数扩展下的验证损失曲线（arXiv:2502.05795）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Sun et al., 2025, Fig. 1）：标准 Pre-LN（a）与按层深缩放的 LayerNorm Scaling 1/√l（b）结构对比及参数扩展下的验证损失曲线（<a href="https://arxiv.org/abs/2502.05795" target="_blank" rel="noopener">arXiv:2502.05795</a>）。</figcaption>
+</figure>
+
 <p>阅读这组关系时有两个常见误解需要澄清：</p>
 
 <ol>
@@ -172,6 +179,13 @@
 
 <p>第一条路线沿袭 Post-LN 框架下的微扰缩放律。在 Post-LN 结构下，每次相加后立即执行归一化 $\mathrm{Norm}(h + \Delta)$，因此前向激活模长本身每步都会被重置。<strong>DeepNet（Wang et al., 2022）</strong> 在残差直连支上乘以放大系数 $\alpha$、在子层权重初始化上乘以缩小系数 $\beta$，其针对 $N$ 层非共享网络推导出的平衡解 $\alpha = (2N)^{1/4},\; \beta = (8N)^{-1/4}$ 目标在于约束每一步参数更新造成的<strong>模型总输出变化量 $\|\Delta F\|$</strong> 在 $\Theta(\sqrt{N})$ 随机游走假设下保持有界。针对权重共享深循环，Li 等人（2026）在 <strong>DeepLoop</strong> 中指出同一次参数更新会在全部 $N = L_{\text{eff}}$ 次重复访问中产生相干累加（$\Theta(N)$ 而非 $\Theta(\sqrt{N})$），因此将平衡缩放指数收紧为 $\alpha = (2N)^{1/2},\; \beta = (8N)^{-1/2}$，才能在保留纯 Post-LN 结构的前提下重新稳住单步输出微扰 $\|\Delta F\|$。在 Pre-Norm 的无限宽极限下，<strong>Loop-$\mu$P（2026）</strong> 得出对应结论：将残差分支乘以 $\Theta(1/N) \cdot m_L^{-1/2}$ 即可抵消同权重复访问的线性累加，使小模型调好的学习率零样本迁移至 $N=1\text{–}8$（最高 384 等效层）。在低精度（<code>BF16</code> / <code>FP8</code>）训练下，工程上还常将残差主干累加器保留在 <strong>FP32</strong>，以免 $\Theta(1/N)$ 缩小后的深层增量被低精度尾数舍入吞没。</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/training-stable-loop-models/li2026-deeploop.png" alt="原论文图（Li et al., 2026, Fig. 1）：DeepLoop 共享物理块（a）、展开执行流（b）以及残差缩放系数 α = (2N)^(1/2) 与初始化增益 β = (8N)^(-1/2) 规则（c–d）（arXiv:2607.13491）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Li et al., 2026, Fig. 1）：DeepLoop 共享物理块（a）、展开执行流（b）以及残差缩放系数 α = (2N)^(1/2) 与初始化增益 β = (8N)^(-1/2) 规则（c–d）（<a href="https://arxiv.org/abs/2607.13491" target="_blank" rel="noopener">arXiv:2607.13491</a>）。</figcaption>
+</figure>
+
 <p>第二条路线选择在不改主干加法形态的前提下用归一化强行钳制模长，代表方案是 <strong>Gemma 2 / 3</strong> 以及深循环模型 <strong>Huginn-0125（Geiping et al., 2025）</strong> 采用的 <strong>Sandwich Norm</strong>。令子层入口特征为 $\tilde{h}_{t-1} = \mathrm{RMSNorm}_{\text{pre}}(h_{t-1})$，在每次残差加法<strong>外部</strong>再嵌套一层 $\mathrm{RMSNorm}_{\text{post}}$ 把输出强行压回单位均方根尺度。同时，为了防止多轮迭代中注意力打分溢出与 Softmax 熵塌缩，<strong>Huginn-0125</strong> 在注意力内配合了<strong>可学习 QK-Bias</strong>（注意并非 QK-Norm）；而另一项在前沿架构中广泛搭配的独立技术是源自 ViT-22B（Dehghani et al., 2023）、并在 <strong>Gemma 2、Qwen3 与 Ouro</strong> 等模型中采用的 <strong>QK-Norm</strong>，通过直接归一化进入点积的 $Q, K$ 向量来封顶注意力 logits：</p>
 
 <p>$$\begin{aligned}
@@ -197,6 +211,13 @@ for _ in range(r):                   # 无 step 编码的自治迭代
     s = adapter(torch.cat([s, e], -1))  # 拼接旁路注入 e
     s = recurrent_core(s)            # Sandwich Norm 共享核
 logits = lm_head(coda(s))</code></pre>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/training-stable-loop-models/geiping2025-huginn-arch.png" alt="原论文图（Geiping et al., 2025, Fig. 2）：Huginn 的 Prelude（P）–循环核（R）–Coda（C）三段式架构，每步将固定前端特征 e 持续注入循环状态（arXiv:2502.05171）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Geiping et al., 2025, Fig. 2）：Huginn 的 Prelude（P）–循环核（R）–Coda（C）三段式架构，每步将固定前端特征 e 持续注入循环状态（<a href="https://arxiv.org/abs/2502.05171" target="_blank" rel="noopener">arXiv:2502.05171</a>）。</figcaption>
+</figure>
 
 <p>横向与纵向在无步号外推上的对称性可以直接对照：</p>
 
@@ -386,6 +407,13 @@ logits = lm_head(coda(s))</code></pre>
 \left\|\frac{\partial \Delta_t}{\partial h_{t-1}}\right\|_2 &= \mathcal{O}\!\left(\frac{1}{\|h_{t-1}\|_2}\right)
 \end{aligned}$$</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/training-stable-loop-models/sun2025-curse-of-depth.png" alt="Original figure (Sun et al., 2025, Fig. 1): Standard Pre-LN (a) vs. depth-scaled LayerNorm Scaling by 1/√l (b) and parameter scaling curves (arXiv:2502.05795)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Sun et al., 2025, Fig. 1): Standard Pre-LN (a) vs. depth-scaled LayerNorm Scaling by 1/√l (b) and parameter scaling curves (<a href="https://arxiv.org/abs/2502.05795" target="_blank" rel="noopener">arXiv:2502.05795</a>).</figcaption>
+</figure>
+
 <p>Two subtle misconceptions frequently arise around this derivative:</p>
 
 <ol>
@@ -458,6 +486,13 @@ logits = lm_head(coda(s))</code></pre>
 
 <p>The first approach modifies residual multipliers inside Post-LN or Pre-Norm scaling laws. Under Post-LN, $\mathrm{Norm}(h + \Delta)$ resets forward activation norms after every addition, so <strong>DeepNet</strong> (Wang et al., 2022) scales the residual branch by $\alpha = (2N)^{1/4}$ and initialization by $\beta = (8N)^{-1/4}$ to keep <strong>total output change $\|\Delta F\|$ per parameter update</strong> bounded under $\Theta(\sqrt{N})$ uncorrelated increments across $N$ layers. Observing that weight-tied parameters receive coherent updates across $N = L_{\text{eff}}$ accesses ($\Theta(N)$ rather than $\Theta(\sqrt{N})$), <strong>DeepLoop</strong> (Li et al., 2026) tightens the exponents to $\alpha = (2N)^{1/2},\; \beta = (8N)^{-1/2}$ to keep $\|\Delta F\|$ bounded over dozens of loop steps. In the Pre-Norm infinite-width limit, <strong>Loop-$\mu$P</strong> (2026) derives the corresponding rule: scaling residual branches by $\Theta(1/N) \cdot m_L^{-1/2}$ cancels coherent linear accumulation and enables zero-shot learning-rate transfer across $N=1\text{–}8$ (up to 384 effective layers). In <code>BF16</code> / <code>FP8</code> training, keeping the residual stream accumulator in <strong>FP32</strong> also prevents mantissa rounding from swamping small $\Theta(1/N)$ increments.</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/training-stable-loop-models/li2026-deeploop.png" alt="Original figure (Li et al., 2026, Fig. 1): DeepLoop shared physical blocks (a), unrolled execution (b), residual sublayer with skip multiplier α, and scaling rule α = (2N)^(1/2), β = (8N)^(-1/2) (c–d) (arXiv:2607.13491)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Li et al., 2026, Fig. 1): DeepLoop shared physical blocks (a), unrolled execution (b), residual sublayer with skip multiplier α, and scaling rule α = (2N)^(1/2), β = (8N)^(-1/2) (c–d) (<a href="https://arxiv.org/abs/2607.13491" target="_blank" rel="noopener">arXiv:2607.13491</a>).</figcaption>
+</figure>
+
 <p>The second approach preserves standard residual additions while clamping output variance directly via <strong>Sandwich Norm</strong>, deployed in untied frontier models such as <strong>Gemma 2 / 3</strong> as well as the deep looped model <strong>Huginn-0125</strong> (Geiping et al., 2025). With pre-normalized sublayer input $\tilde{h}_{t-1} = \mathrm{RMSNorm}_{\text{pre}}(h_{t-1})$, an external post-addition normalization $\mathrm{RMSNorm}_{\text{post}}$ resets the stream RMS after each sublayer. To prevent attention logit growth and Softmax entropy collapse across iterations, <strong>Huginn-0125</strong> pairs Sandwich Norm with <strong>learnable QK-Bias</strong> (not QK-Norm), whereas <strong>QK-Norm</strong> (introduced at scale in ViT-22B, Dehghani et al., 2023, and widely paired in <strong>Gemma 2, Qwen3, and Ouro</strong>) normalizes $Q$ and $K$ directly before the dot product:</p>
 
 <p>$$\begin{aligned}
@@ -483,6 +518,13 @@ for _ in range(r):                   # Stepless loop
     s = adapter(torch.cat([s, e], -1))  # Input injection
     s = recurrent_core(s)            # Sandwich-Norm core
 logits = lm_head(coda(s))</code></pre>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/training-stable-loop-models/geiping2025-huginn-arch.png" alt="Original figure (Geiping et al., 2025, Fig. 2): Huginn Prelude (P) – Recurrent Block (R) – Coda (C) architecture with persistent input injection e at every recurrent step (arXiv:2502.05171)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Geiping et al., 2025, Fig. 2): Huginn Prelude (P) – Recurrent Block (R) – Coda (C) architecture with persistent input injection e at every recurrent step (<a href="https://arxiv.org/abs/2502.05171" target="_blank" rel="noopener">arXiv:2502.05171</a>).</figcaption>
+</figure>
 
 <p>Notice the structural symmetry between dropping positional indices horizontally and dropping step indices vertically:</p>
 

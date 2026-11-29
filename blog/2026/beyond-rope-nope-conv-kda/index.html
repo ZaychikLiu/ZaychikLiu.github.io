@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130b">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130c">
 </head>
 <body>
 <main class="page">
@@ -149,6 +149,13 @@
 
 <p>在 Mamba、Qwen3-Next（GDN）、Kimi Linear（KDA）、Marin 535B 以及 DeepSeek Engram 的序列混合器周围，几乎都能看到同一类极轻量的局部算子——核宽通常为 $k = 4$ 的<strong>因果深度一维短卷积（Causal Depthwise Conv1D）</strong>。需要注意其在计算图中的精确摆放位置：与早期“直接包在残差输入 $x$ 外侧”的直觉不同，Mamba 与 <strong>Qwen3-Next GDN</strong> 将一维短卷积放在<strong>线性投影之后</strong>的 $Q, K, V$ 分支内部（<code>Linear → Conv → SiLU</code>）；而 <strong>Marin 535B</strong> 则选择只对键矩阵输出 $W_K$、注意力输出与 MoE 输出施加 <code>SConv (k=4)</code>，显式跳过 $W_V$ 以免模糊值向量细节。Zeyuan Allen-Zhu（2025）通过 <strong>Canon Layers</strong>（把因果短卷积视为相邻词元间的水平残差连接）的大规模受控实验还发现，仅靠短卷积就能把纯 NoPE 模型的短距语法推进至接近 RoPE 水平，并缩窄简化版 GLA 与 GDN 之间的差距——不过在大规模单跳精确键值回查上，有限状态线性模型依然存在检索瓶颈。</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-rope-nope-conv-kda/allenzhu2025-canon.png" alt="原论文图（Allen-Zhu, 2025, Fig. 6）：Canon Layers 在 Transformer 子层 A/B/C/D 处引入因果一维卷积水平残差连接（arXiv:2512.17351）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Allen-Zhu, 2025, Fig. 6）：Canon Layers 在 Transformer 子层 A/B/C/D 处引入因果一维卷积水平残差连接（<a href="https://arxiv.org/abs/2512.17351" target="_blank" rel="noopener">arXiv:2512.17351</a>）。</figcaption>
+</figure>
+
 <p>术语上需要严格区分<strong>深度卷积（Depthwise Conv1D）</strong>与<strong>深度可分离卷积（DSConv）</strong>：Mamba/GDN/KDA 内部采用的是纯<strong>深度卷积</strong>，每个通道各自维护一条长度 $k$ 的滤波器而暂不跨通道交互，仅需 <strong>$k \cdot d$</strong> 参数；若再拼上一层 $1\times 1$ 逐点线性映射<span class="math-paren">（$d^2$）</span>才构成完整的 <strong>DSConv</strong><span class="math-paren">（$k\cdot d + d^2$）</span>。以 $d=512, k=3$ 对照参数规模一目了然：</p>
 
 <div class="tb-table-wrap">
@@ -231,7 +238,21 @@ S_t &= S_{t-1}\,\mathrm{Diag}(\alpha_t)\big(I - \beta_t k_t k_t^\top\big) + \bet
 o_t &= S_t q_t, \qquad k_t = \frac{W_K x_t}{\|W_K x_t\|_2}
 \end{aligned}$$</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-rope-nope-conv-kda/yang2024-gdn.png" alt="原论文图（Yang et al., 2024, Fig. 1）：Gated DeltaNet 混合层排布与门控 Delta 规则模块结构（arXiv:2412.06464）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Yang et al., 2024, Fig. 1）：Gated DeltaNet 混合层排布与门控 Delta 规则模块结构（<a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a>）。</figcaption>
+</figure>
+
 <p>双时间尺度的协同作用可以用一个 <strong>500 词双通道场景</strong>直观验证：设通道 1 学出快速遗忘率 $\alpha_1 = 0.5$，通道 2 学出缓慢遗忘率 $\alpha_2 = 0.999$。跨越 500 个词元之后，通道 1 里的局部句法噪声已被衰减至 $0.5^{500} \approx 0$（约 10 步内彻底清空）；而通道 2 中的核心实体信息仍保留着 $0.999^{500} \approx \mathbf{0.61}$（61% 原始信号），足以稳定跨越局部滑段，交由按 <strong>3:1 比例插层的第 4 层全局 NoPE MLA</strong> 完成精确跨距回查。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-rope-nope-conv-kda/kimi2025-kda.png" alt="原论文图（Kimi Team, 2025, Fig. 3）：Kimi Linear 的 N:1（3:1）KDA 与 MLA 混合 MoE 层排布及 KDA 内部结构（arXiv:2510.26692）。" loading="lazy" decoding="async">
+  </div>
+  <figcaption>原论文图（Kimi Team, 2025, Fig. 3）：Kimi Linear 的 N:1（3:1）KDA 与 MLA 混合 MoE 层排布及 KDA 内部结构（<a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a>）。</figcaption>
+</figure>
 
 <div class="tb-callout is-intuition">
   <span class="tb-callout-label">直觉</span>
@@ -445,6 +466,13 @@ o_t &= S_t q_t, \qquad k_t = \frac{W_K x_t}{\|W_K x_t\|_2}
 
 <p>Across Mamba, Qwen3-Next (GDN), Kimi Linear (KDA), Marin 535B, and DeepSeek Engram, lightweight <strong>Causal Depthwise Conv1D</strong> blocks (typically kernel width $k = 4$) handle short-range lexical coupling. Placement inside the block varies deliberately by architecture: Mamba and <strong>Qwen3-Next GDN</strong> insert <code>Conv1D → SiLU</code> directly <strong>after the linear projections</strong> on the individual $Q, K, V$ streams rather than on the raw residual, whereas <strong>Marin 535B</strong> applies <code>SConv(k=4)</code> selectively to Keys <span class="math-paren">($W_K$)</span>, Attention output, and MoE output while omitting $W_V$ to avoid blurring value representations. Large-scale controlled studies on horizontal Conv1D residual connections (<strong>Canon Layers</strong>, Zeyuan Allen-Zhu, 2025) further show that short local convolutions allow pure NoPE models to match RoPE syntax and close much of the performance gap between simpler GLA and GDN—while reiterating that fixed-state linear layers still struggle on exact single-hop retrieval at scale.</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-rope-nope-conv-kda/allenzhu2025-canon.png" alt="Original figure (Allen-Zhu, 2025, Fig. 6): Canon Layers inserting causal 1D convolution horizontal residual connections across Transformer sublayers A/B/C/D (arXiv:2512.17351)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Allen-Zhu, 2025, Fig. 6): Canon Layers inserting causal 1D convolution horizontal residual connections across Transformer sublayers A/B/C/D (<a href="https://arxiv.org/abs/2512.17351" target="_blank" rel="noopener">arXiv:2512.17351</a>).</figcaption>
+</figure>
+
 <p>Terminology deserves precision here: <strong>Depthwise Conv1D</strong> applies one independent $k$-tap filter per channel costing only <strong>$k \cdot d$</strong> parameters, whereas a full <strong>Depthwise Separable Conv1D (DSConv)</strong> follows that depthwise step with a $1\times 1$ pointwise linear mix costing $k \cdot d + d^2$. Comparing parameter budgets at $d=512, k=3$ makes the gap clear:</p>
 
 <div class="tb-table-wrap">
@@ -527,7 +555,21 @@ S_t &= S_{t-1}\,\mathrm{Diag}(\alpha_t)\big(I - \beta_t k_t k_t^\top\big) + \bet
 o_t &= S_t q_t, \qquad k_t = \frac{W_K x_t}{\|W_K x_t\|_2}
 \end{aligned}$$</p>
 
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-rope-nope-conv-kda/yang2024-gdn.png" alt="Original figure (Yang et al., 2024, Fig. 1): Gated DeltaNet hybrid layer schedules and gated delta-rule block design with short conv and L2 normalization (arXiv:2412.06464)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Yang et al., 2024, Fig. 1): Gated DeltaNet hybrid layer schedules and gated delta-rule block design with short conv and L2 normalization (<a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a>).</figcaption>
+</figure>
+
 <p>A <strong>500-token dual-channel scenario</strong> makes the multi-timescale benefit concrete: let channel 1 learn fast decay $\alpha_1 = 0.5$ and channel 2 learn slow retention $\alpha_2 = 0.999$. Across 500 tokens, local syntax noise in channel 1 vanishes ($0.5^{500} \approx 0$, cleared within ~10 steps), whereas a core entity written into channel 2 retains $0.999^{500} \approx \mathbf{0.61}$ (61% of its signal)—easily bridging the span until a periodic Layer-4 <strong>NoPE MLA</strong> layer (in a <strong>3:1 KDA + NoPE MLA</strong> stack) performs exact global retrieval.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-rope-nope-conv-kda/kimi2025-kda.png" alt="Original figure (Kimi Team, 2025, Fig. 3): Kimi Linear hybrid MoE architecture interleaving KDA and MLA layers alongside the internal KDA block (arXiv:2510.26692)." loading="lazy" decoding="async">
+  </div>
+  <figcaption>Original figure (Kimi Team, 2025, Fig. 3): Kimi Linear hybrid MoE architecture interleaving KDA and MLA layers alongside the internal KDA block (<a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a>).</figcaption>
+</figure>
 
 <div class="tb-callout is-intuition">
   <span class="tb-callout-label">Intuition</span>
