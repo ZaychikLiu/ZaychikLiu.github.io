@@ -136,20 +136,20 @@
     {
       slug: 'llm-architecture-04',
       series: 'llm-architecture',
-      zh: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT',
-      en: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT'
+      zh: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、范数动力学、无步号迭代与截断 BPTT',
+      en: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、范数动力学、无步号迭代与截断 BPTT'
     },
     {
       slug: 'llm-architecture-05',
       series: 'llm-architecture',
-      zh: 'LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识',
-      en: 'LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识'
+      zh: 'LLM 架构笔记（05）：动态计算调度的 Roofline 分析、外挂查表记忆与 Loop 实证边界',
+      en: 'LLM 架构笔记（05）：动态计算调度的 Roofline 分析、外挂查表记忆与 Loop 实证边界'
     },
     {
       slug: 'llm-architecture-06',
       series: 'llm-architecture',
-      zh: 'LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill',
-      en: 'LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill'
+      zh: 'LLM 架构笔记（06）：大模型显存算术、激活生命周期与 Chunked Prefill 代价',
+      en: 'LLM 架构笔记（06）：大模型显存算术、激活生命周期与 Chunked Prefill 代价'
     },
     {
       slug: 'llm-architecture-07',

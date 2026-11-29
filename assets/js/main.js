@@ -1327,27 +1327,27 @@
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT',
+        title: 'LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、范数动力学、无步号迭代与截断 BPTT',
         hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'huginn ouro prelude core coda sandwich norm qk-norm nope bptt input injection',
+        keywords: 'huginn ouro prelude core coda sandwich norm qk-norm nope bptt deq neumann',
         run: function () {
           location.href = 'blog/2026/llm-architecture-04/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识',
+        title: 'LLM 架构笔记（05）：动态计算调度的 Roofline 分析、外挂查表记忆与 Loop 实证边界',
         hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'mod token compaction continuous depth batching longcat ple engram smelt fla',
+        keywords: 'roofline b_crit mod token compaction continuous depth batching longcat ple engram smelt',
         run: function () {
           location.href = 'blog/2026/llm-architecture-05/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill',
+        title: 'LLM 架构笔记（06）：大模型显存算术、激活生命周期与 Chunked Prefill 代价',
         hint: 'Nov 2026 · LLM 架构专栏',
-        keywords: 'memory 2t moe vram kv cache gqa mla 300k prefill activations chunked sarathi',
+        keywords: 'memory 2t moe vram tp ep kv cache gqa mla 300k prefill activations chunked sarathi',
         run: function () {
           location.href = 'blog/2026/llm-architecture-06/';
         }

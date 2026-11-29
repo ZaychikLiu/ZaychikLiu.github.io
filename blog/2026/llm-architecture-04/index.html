@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT · Feiyang Liu</title>
-  <meta name="description" content="解析现代 Loop 模型的 Prelude–Core–Coda 三段式设计与部分解绑权衡，数值拆解为何普通 Pre-Norm 能在 80 层大模型稳住却在深循环里失效，对比横向 NoPE 与 Huginn 纵向去步数编码，并理清截断 BPTT 与隐空间监督难点。">
-  <meta property="og:title" content="LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT">
-  <meta property="og:description" content="Prelude-Core-Coda 三段式、Sandwich Norm 能量闭环、Huginn 纵向去步数编码与截断 BPTT。">
+  <title>LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、范数动力学、无步号迭代与截断 BPTT · Feiyang Liu</title>
+  <meta name="description" content="从三段式解压与部分解绑参数比出发，推导 Pre-Norm 残差流范数增长与 RMSNorm 雅可比衰减（Curse of Depth），对比 DeepNorm/DeepLoop 与 Sandwich Norm 的梯度张力；修正 NoPE 均匀注意力构造并推导截断 BPTT 作为 DEQ Neumann 截断级数的数学等价性。">
+  <meta property="og:title" content="LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、范数动力学、无步号迭代与截断 BPTT">
+  <meta property="og:description" content="Prelude-Core-Coda 三段式、Pre-Norm 范数动力学证明、NoPE 均匀注意力构型及 TBPTT=Neumann 截断级数。">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/llm-architecture-04/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -36,16 +36,16 @@
 
   <header class="post-head">
     <span class="series-pill">LLM 架构专栏 · 第 04 篇</span>
-    <h1 id="post-title">LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、归一化、去步数编码与截断 BPTT</h1>
+    <h1 id="post-title">LLM 架构笔记（04）：现代 Loop 模型如何训稳——三段式、范数动力学、无步号迭代与截断 BPTT</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
   </header>
 
   <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
     <ol>
       <li><a href="#sec-1">一、三段式架构与部分解绑</a></li>
-      <li><a href="#sec-2">二、Pre-Norm 雪崩与 Sandwich Norm</a></li>
-      <li><a href="#sec-3">三、横向 NoPE vs. 纵向去步号</a></li>
-      <li><a href="#sec-4">四、截断 BPTT 与潜空间四难</a></li>
+      <li><a href="#sec-2">二、Pre-Norm 范数动力学</a></li>
+      <li><a href="#sec-3">三、横向 NoPE 与纵向去步号</a></li>
+      <li><a href="#sec-4">四、TBPTT 与 DEQ Neumann 级数</a></li>
       <li><a href="#references">References</a></li>
     </ol>
   </nav>
@@ -53,35 +53,158 @@
   <details class="toc toc-inline" data-lang-content="zh">
     <summary>目录</summary>
     <ol>
-      <li><a href="#sec-1">一、三段式架构与「部分解绑」的权衡</a></li>
-      <li><a href="#sec-2">二、为什么 Pre-Norm 会在深循环里雪崩，Sandwich Norm 又怎么拉回来</a></li>
-      <li><a href="#sec-3">三、对照组：横向 NoPE vs. 纵向去步数编码</a></li>
-      <li><a href="#sec-4">四、截断 BPTT 与潜空间训练的四个难点</a></li>
+      <li><a href="#sec-1">一、三段式架构与部分解绑的参数权衡</a></li>
+      <li><a href="#sec-2">二、Pre-Norm 范数动力学、Curse of Depth 与 Sandwich Norm</a></li>
+      <li><a href="#sec-3">三、对照组：横向 NoPE 与纵向去步号自治迭代</a></li>
+      <li><a href="#sec-4">四、截断 BPTT 与 DEQ 隐函数级数、潜空间监督难题</a></li>
       <li><a href="#references">References</a></li>
     </ol>
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh">
-    <p>2018 年的 Universal Transformer 把路趟出来了，可把那套全栈单层结构原封不动搬到现代十亿、百亿参数语言模型上，训练往往并不好伺候。归纳起来主要有三处绊脚石：全网只用一层导致基础词法与高层推演互相抢参数；几十轮残差加下来主干信号容易膨胀到失真；按时间展开反向传播（BPTT）会把显存按循环步数倍增。</p>
-    <p>到了 2025–2026 年，Huginn（Recurrent Depth）、Ouro、SMELT 等现代 Loop 模型摸出了一套相对稳定的工业配方。这篇笔记把其中最关键的四个工程部件拆开看。</p>
+    <p>将 2018 年全栈单层 Universal Transformer 直接扩展到十亿级以上参数模型时，通常会遇到三类结构与数值障碍：单层共享导致表征解码与多步隐式推理相互干扰；多轮迭代引发残差流范数漂移及深层梯度退化；完整时间反向传播（Full BPTT）使激活显存随循环步数 $r$ 线性膨胀。以 Huginn（Geiping et al., 2025）、Ouro（Zhu et al., 2025）与 SMELT（Wang et al., 2026）为代表的现代 Loop 架构围绕三段式解耦、双向归一化稳态约束、无步号自治迭代以及截断反传形成了系统性的工程解法。</p>
 
     <div class="tb-roadmap" aria-label="本文阅读路线图">
       <div class="tb-roadmap-head">READING MAP · 全文脉络导览</div>
       <div class="tb-roadmap-grid">
-        <a class="tb-roadmap-item" href="#sec-1"><span class="tb-roadmap-num">01</span><span>Prelude–Core–Coda 三段式与部分解绑</span></a>
-        <a class="tb-roadmap-item" href="#sec-2"><span class="tb-roadmap-num">02</span><span>Pre-Norm 雪崩原因与 Sandwich Norm 稳压</span></a>
-        <a class="tb-roadmap-item" href="#sec-3"><span class="tb-roadmap-num">03</span><span>横向 NoPE vs. 纵向去步数编码（Huginn）</span></a>
-        <a class="tb-roadmap-item" href="#sec-4"><span class="tb-roadmap-num">04</span><span>截断 BPTT 与潜空间监督四难及主流流派</span></a>
+        <a class="tb-roadmap-item" href="#sec-1"><span class="tb-roadmap-num">01</span><span>Prelude–Core–Coda 三段式与部分解绑参数算术</span></a>
+        <a class="tb-roadmap-item" href="#sec-2"><span class="tb-roadmap-num">02</span><span>Pre-Norm 范数膨胀、RMSNorm 雅可比与 Post-Norm 张力</span></a>
+        <a class="tb-roadmap-item" href="#sec-3"><span class="tb-roadmap-num">03</span><span>NoPE 均匀注意力机理 vs. Huginn 纵向去步号</span></a>
+        <a class="tb-roadmap-item" href="#sec-4"><span class="tb-roadmap-num">04</span><span>TBPTT(k) ≡ DEQ 截断 Neumann 级数与显存算力账</span></a>
       </div>
     </div>
 
     <hr>
 
-    <h3 id="sec-1"><span class="ch-idx">01</span>三段式架构与「部分解绑」的权衡</h3>
-    <p>现在的主流 Loop 大模型几乎都不再死守“全网只留 1 层共享”，而是普遍采用 <strong>Prelude（前导层）+ Recurrent Core（厚循环核）+ Coda（收尾层）</strong> 的三段式：</p>
+    <h3 id="sec-1"><span class="ch-idx">01</span>三段式架构与部分解绑的参数权衡</h3>
+    <p>现代循环语言模型普遍采用 <strong>Prelude（$P$）– Recurrent Core（$R_\theta$）– Coda（$C$）</strong> 三段式拓扑：先由 $L_{\text{pre}}$ 层独立权重将离散 token 映射为潜在题干特征 $e = P(x) \in \mathbb{R}^{n \times d}$，再在由 $L_{\text{core}}$ 层（常为 4–12 层）构成的参数共享核心内执行 $r$ 步迭代 $s^{(t)} = R_\theta(s^{(t-1)}, e)$，最后经 $L_{\text{coda}}$ 层独立权重解码出词表分布 $y = C(s^{(r)})$。</p>
+    <p>这一拆分在参数效率与表示能力间确立了明确权衡。独立前导层与收尾层承担词法特征编码、局域语法消歧与最终词表投影（$W_U$ 对齐），从而释放核心模块 $R_\theta$ 专注于抽象状态变换；此外，保留独立首尾层允许从常规预训练模型切入中期继续训练（Midtrain）重组中段权重，不必完全从随机初始化重训。相应代价在于权重压缩率从全网单层（$\approx L\times$）收缩至约 $2\times$（如 $6 + 12 + 7 = 25$ 物理层在 $r=3$ 时等价于 $49$ 有效层），且深度调节粒度受制于核心厚度 $L_{\text{core}}$。</p>
+    <p>在固定浅循环（如 $K=2\text{--}4$）实践中，常采用<strong>部分解绑（Partial Untying）</strong>：保留最重的 Attention/FFN 投影矩阵参数共享，仅为每轮循环单独分配一组归一化缩放向量 $\gamma^{(t)} \in \mathbb{R}^d$ 与残差分支门控向量 $\alpha^{(t)} \in \mathbb{R}^d$：</p>
+
+    <pre><code>for t in range(K):
+    h_normed = (h / rms(h)) * gamma[t]
+    h = h + alpha[t] * shared_block(h_normed)</code></pre>
+
+    <p>以 $d=4096$ 的单层共享 Transformer 核心（单层约 $2.0\times 10^8$ 参数）为例：单个子层的 $\gamma^{(t)}$ 与 $\alpha^{(t)}$ 合计仅 $2 \times 4096 = 8{,}192$ 个标量，占单层核心参数的比例为 $8{,}192 / (2\times 10^8) = \mathbf{0.0041\%}$；若同时为 Attention 与 FFN 两个子层配置，单轮增量也仅 $16{,}384$ 参数（$\mathbf{0.0082\%}$）。这一微小自由度能够显著改善固定轮数训练的收敛速度，但存在结构性约束：<strong>循环下标硬绑定参数破坏了测试期深度外推能力</strong>。训练期仅存在于 $t \in \{0,\dots,K_{\text{train}}-1\}$ 的调制向量，在推理步数外推至 $t \ge K_{\text{train}}$ 时无对应参数可索引，强行复用末轮特化参数 $\gamma^{(K_{\text{train}}-1)}$ 常引发精度退化。</p>
+
+    <hr>
+
+    <h3 id="sec-2"><span class="ch-idx">02</span>Pre-Norm 范数动力学、Curse of Depth 与 Sandwich Norm</h3>
+    <p>RMSNorm 通过 $x \mapsto \frac{x}{\mathrm{RMS}(x)} \odot \gamma$（$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2}$）归一化特征能量；例如对 $[3.0, 4.0]$，其 $\mathrm{RMS} = \sqrt{12.5} \approx 3.54$，归一化后得 $[0.85, 1.13]$（当 $\gamma=\mathbf{1}$）。然而在标准 <strong>Pre-Norm</strong> 更新式 $h_t = h_{t-1} + \Delta_t,\; \Delta_t = f_\theta(\mathrm{RMSNorm}(h_{t-1}))$ 中，归一化仅作用于分支输入副本，主干残差流本身未经过重缩放。逐层展开范数平方递推：</p>
+    $$\|h_t\|_2^2 = \|h_{t-1}\|_2^2 + 2\langle h_{t-1}, \Delta_t \rangle + \|\Delta_t\|_2^2$$
+    <p>由于分支输入被稳态控制在 $\|\mathrm{RMSNorm}(h_{t-1})\|_2 = \sqrt{d}$，分支增量 $\|\Delta_t\|_2$ 始终维持在 $\Theta(1)$ 量级，不同权重体制下主干范数的渐近速率截然不同：</p>
+    <ul>
+      <li><strong>非共享权重近似正交累加（$\mathbb{E}\langle h_{t-1}, \Delta_t\rangle \approx 0$）</strong>：方差线性累增，因此 $\|h_L\|_2 = \Theta(\sqrt{L})$，单层相对扰动比 $\|\Delta_L\|_2 / \|h_{L-1}\|_2 = \Theta(L^{-1/2})$；</li>
+      <li><strong>权重共享深循环（$h_{t-1}$ 与 $f_\theta$ 主奇异方向高度相关）</strong>：交叉项 $2\langle h_{t-1}, \Delta_t\rangle &gt; 0$ 推动范数按 $\|h_t\|_2 = \Theta(t)$ 线性膨胀，相对更新比急剧坍缩至 $\Theta(t^{-1})$（例如当 $h_0=[1,1]$ 而每步产生对齐增量 $[1,1]$ 时，第 32 步 $h_{32}=[33,33]$，新增量占主干模长比例已降至约 $3.0\%$（$1/33 \approx 3.03\%$））。</li>
+    </ul>
+    <p>更深层的动力学后果是 <strong>Pre-RMSNorm 引发的分支雅可比收缩</strong>。直接计算分支归一化映射对 $h_{t-1}$ 的雅可比矩阵（取 $\gamma=\mathbf{1}$）：</p>
+    $$\frac{\partial \mathrm{RMSNorm}(h)}{\partial h} = \frac{\sqrt{d}}{\|h\|_2}\left(I - \frac{h h^\top}{\|h\|_2^2}\right) \implies \left\|\frac{\partial \Delta_t}{\partial h_{t-1}}\right\|_2 = \mathcal{O}\!\left(\frac{1}{\|h_{t-1}\|_2}\right)$$
+    <p>随着主干范数 $\|h_{t-1}\|_2$ 增大，分支输出对前序状态的雅可比以 $1/\|h_{t-1}\|_2$ 衰减。Sun et al.（2025）在 <em>The Curse of Depth</em> 中正是据此证明：即便在非共享的深层 LLM 中，后半段层也普遍退化为近似恒等路径；常规模型虽可依赖 $1/\sqrt{2L}$ 初始化缩放、BF16 大动态范围及独立后层投影自适应补偿勉强维持前向表达，但在步数 $r$ 可在测试时自由延展的深循环中，共享算子无法按未知最大深度静态缩尺初始化。</p>
+    <p>针对深循环的尺度稳态，文献中主要有两类方案：一是以 Wang et al.（2022）DeepNet 与 Li et al.（2026）<strong>DeepLoop</strong> 为代表的<strong>残差缩放路线</strong>（DeepLoop 针对权重绑定效应将残差缩放因子关于展开深度 $N$ 的指数从非共享模型的 $1/4$ 调整为 $1/2$ 次方）；二是以 Huginn 为代表的 <strong>Sandwich Norm + QK-Norm</strong> 闭环路线——在每个子层出口施加 Post-Norm，同时采用 ViT-22B（Dehghani et al., 2023）的 QK-Norm 归一化查询和键矩阵，界定注意力 logits 幅度防止权重复用导致注意力熵坍缩：</p>
+    $$h_{t-\frac{1}{2}} = \mathrm{RMSNorm}_{\text{post}}\!\Big(h_{t-1} + \mathrm{Attn}_\theta\big(\mathrm{RMSNorm}_{\text{pre}}(h_{t-1})\big)\Big), \qquad Q = \mathrm{RMSNorm}(W_Q \tilde{h}),\; K = \mathrm{RMSNorm}(W_K \tilde{h})$$
+
+    <div class="tb-callout is-warn">
+      <div class="tb-callout-label">ARCHITECTURAL TENSION · 第 02 篇恒等流 vs. 本篇 Post-Norm 约束</div>
+      <p>将 <code>RMSNorm_post</code> 置于残差主干上，本质上每一步都会投影削去径向分量并引入范数收缩系数，这<strong>客观上破坏了第 02 篇讨论的无阻尼恒等梯道 $I$</strong>。这一看似冲突的设计之所以在 Huginn 中有效，完全依赖于第 4 节的两个配套结构：反向传播窗口被截断在极短的 $k=8$ 步（收缩因子尚不足以引发梯度消失），且 <code>Input Injection</code> 为前端 Prelude 保留了跨步直连梯度通道。</p>
+    </div>
+
+    <hr>
+
+    <h3 id="sec-3"><span class="ch-idx">03</span>对照组：横向 NoPE 与纵向去步号自治迭代</h3>
+    <p>在 Universal Transformer 显式叠加 <code>(pos, step)</code> 坐标的基础上，现代架构沿序列横向与循环纵向分别提出了去显式编码方案：</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr>
+            <th>坐标轴</th>
+            <th>待识别几何信息</th>
+            <th>去显式编码的隐式替代方案</th>
+            <th>典型架构与实验前提</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>横向（序列轴）</strong></td>
+            <td>token 相对或绝对序位</td>
+            <td><strong>NoPE</strong>：由因果掩码下三角不对称性、<code>&lt;BOS&gt;</code> 锚点及前置卷积/线性衰减提供序位</td>
+            <td>Llama 4 (iRoPE)、<strong>Kimi Linear</strong>（局部 KDA + 全局 NoPE MLA 层）；外推精度仍需配合对应长上下文训练验证</td>
+          </tr>
+          <tr>
+            <td><strong>纵向（循环轴）</strong></td>
+            <td>当前推演轮次 $t$</td>
+            <td><strong>去步数编码</strong>：删除 <code>step_embed[t]</code>，每步通过 Input Injection 拼接原题干 $e$</td>
+            <td><strong>Huginn-0125 (3.5B)</strong>：<strong>横向内部依然使用 RoPE</strong>，仅纵向删去步号；训练随机采样 $r$（均值 32），推理可延展至 $r=64$</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>需要精准区分 <strong>NoPE</strong>（Kazemnejad et al., 2023，定理 1）构建位置传感的代数机理：面对序列 <code>[&lt;BOS&gt;, w₁, w₂, w₃]</code>，模型并非给 <code>&lt;BOS&gt;</code> 赋予高打分 logit=1 而其余赋 0（若 Softmax 前 logits 为 $[1, 0, \dots, 0]$，位置 $i$ 的归一化权重为 $\frac{e}{e+i}$ 而非均匀倒数），而是令某注意力头产生<strong>全零打分矩阵</strong>（$q_i^\top k_j = 0 \implies \alpha_{i,j} = \frac{1}{i+1}$），同时令值投影写入 $v_0 = 1$（<code>&lt;BOS&gt;</code> 位）及 $v_{j&gt;0} = 0$，从而使位置 $1, 2, 3$ 的输出 $\sum_{j=0}^i \alpha_{i,j} v_j$ 精确给出 $1/2,\; 1/3,\; 1/4$。</p>
+    <p>在纵向上，Huginn-0125 将迭代重写为不接收步数参数的<strong>自治离散动力系统</strong>：</p>
+
+    <pre><code>e = prelude(input_ids)                     # 提取并固定题干特征 e
+s = torch.randn_like(e) * std              # 初始隐态采样自随机噪声
+
+for _ in range(r):                         # 循环参数中不包含 step t
+    s = adapter(torch.cat([s, e], dim=-1)) # Input Injection 拼接融合题干特征
+    s = recurrent_core(s)                  # 4 层共享核（内部横向仍使用 RoPE）
+
+logits = lm_head(coda(s))</code></pre>
+
+    <p>严格来讲，当映射在特征空间满足 <strong>Banach 压缩条件</strong> $\|R_\theta(s; e) - R_\theta(s'; e)\| \le L \|s - s'\|$（$L &lt; 1$）时，状态随步数收敛至唯一不动点 $s^*(e)$ 并具备任意步外推收敛性；不过 Geiping et al.（2025）的实证轨迹亦观测到，高维隐状态并不总收敛于单点，亦存在稳定极限环（limit cycle）与高维轨道。</p>
+
+    <hr>
+
+    <h3 id="sec-4"><span class="ch-idx">04</span>截断 BPTT 与 DEQ 隐函数级数、潜空间监督难题</h3>
+    <h4>4.1 链式展开与 TBPTT(k) 作为截断 Neumann 级数</h4>
+    <p>对展开 $r$ 步的循环系统，设单步雅可比 $J_j = \frac{\partial s_j}{\partial s_{j-1}}$，总损失关于共享核参数 $\theta$ 的精确 BPTT 梯度由链式法则给出：</p>
+    $$\frac{\partial \mathcal{L}}{\partial \theta} = \sum_{t=1}^{r} \frac{\partial \mathcal{L}}{\partial s_r} \left(\prod_{j=t+1}^{r} J_j\right) \frac{\partial s_t}{\partial \theta}$$
+    <p>与 <strong>Deep Equilibrium Models（DEQ，Bai et al., 2019）</strong> 对比可见 TBPTT 的严格代数意义：当迭代收束至不动点 $s^* = F_\theta(s^*; e)$ 且谱半径满足 $\rho(J_F) &lt; 1$ 时，由隐函数定理，精确不动点梯度可按 <strong>Neumann 级数</strong>展开为：</p>
+    $$\frac{\partial s^*}{\partial \theta} = \left(I - J_F\right)^{-1} \frac{\partial F_\theta(s^*; e)}{\partial \theta} = \sum_{m=0}^{\infty} J_F^m \frac{\partial F_\theta(s^*; e)}{\partial \theta}$$
+    <p>由此立即可见：<strong>Huginn 仅对末尾 $k=8$ 步保留激活回传、对前 $r-k$ 步施加 <code>torch.no_grad()</code> 的 TBPTT($k$) 策略，恰好等价于截断上述 Neumann 级数的前 $k$ 项（即 $k$-step Phantom Gradient）</strong>，其理论截断误差界为 $\mathcal{O}(\rho(J_F)^k)$。同时 Huginn 在训练步中采用对数正态-泊松分布随机采样步数 $r$（$\tau \sim \mathcal{N}(\log \bar{r} - \frac{1}{2}\sigma^2, \sigma^2),\; r \sim \mathrm{Poisson}(e^\tau) + 1$，其中 $\mathbb{E}[e^\tau] = \bar{r}$，取 $\bar{r}=31$ 时样本均值 $\mathbb{E}[r]=32$），强制共享算子在任意长度的 $r$ 上收敛。</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr>
+            <th>反传策略</th>
+            <th>激活缓存显存</th>
+            <th>单步训练等效通行次数</th>
+            <th>梯度误差与并行约束</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Full BPTT</strong></td>
+            <td>$\mathcal{O}(r \cdot M_{\text{core}})$</td>
+            <td>$3r$ 次（前向 $r$ + 反向 $2r$）</td>
+            <td>精确无偏，显存随步数 $r$ 线性膨胀</td>
+          </tr>
+          <tr>
+            <td><strong>Activation Checkpointing</strong></td>
+            <td>$\mathcal{O}(M_{\text{core}} + r \cdot B n d)$</td>
+            <td>$4r$ 次（前向 $r$ + 重算 $r$ + 反向 $2r$）</td>
+            <td>精确无偏（广泛用于 $K=2\text{--}4$ 浅循环，如 Ouro / SMELT）</td>
+          </tr>
+          <tr>
+            <td><strong>TBPTT($k$)（Huginn）</strong></td>
+            <td>$\mathcal{O}(k \cdot M_{\text{core}})$（常数封顶）</td>
+            <td>$r + 2k$ 次（前向 $r-k$ 无梯度 + $3k$）</td>
+            <td>$r=32, k=8$ 时无梯度计算占 $(32-8)/(32+16)=\mathbf{50\%}$；存在 $\mathcal{O}(\rho^k)$ 截断偏差且需 DP 组同步采样 $r$</td>
+          </tr>
+          <tr>
+            <td><strong>DEQ 隐式求解反传</strong></td>
+            <td>$\mathcal{O}(M_{\text{core}})$</td>
+            <td>不动点求根 + 线性系统求解开销</td>
+            <td>无中间激活内存开销，但非线性深网络求根收敛对精度敏感</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <figure class="tb-figure">
-      <svg class="tikz-svg" viewBox="0 0 780 305" role="img" aria-label="Prelude-Core-Coda 现代三段式 Loop 架构图">
+      <svg class="tikz-svg" viewBox="0 0 800 325" role="img" aria-label="Prelude-Core-Coda 三段式架构、Sandwich Norm 与 TBPTT 梯度旁路示意图">
         <defs>
           <marker id="e4f1-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -89,270 +212,113 @@
           <marker id="e4f1-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
           </marker>
-        </defs>
-
-        <!-- Outer lavender container matching classic TikZ schematic -->
-        <rect class="tz-outer" x="16" y="14" width="748" height="258" rx="18"/>
-
-        <!-- Left Prelude box -->
-        <rect class="tz-node" x="34" y="64" width="112" height="46" rx="9"/>
-        <text class="tz-label" x="90" y="84" text-anchor="middle" font-size="11.5" font-weight="600">Prelude P</text>
-        <text class="tz-sub" x="90" y="100" text-anchor="middle" font-size="9.5">2~6 层独立前导</text>
-
-        <!-- Fixed prompt feature e -->
-        <rect class="tz-node" x="68" y="132" width="44" height="32" rx="7"/>
-        <text class="tz-math-bold" x="90" y="153" text-anchor="middle" font-size="14">e</text>
-        <path class="tz-edge" d="M 90 110 L 90 130" marker-end="url(#e4f1-arr)"/>
-
-        <!-- Noise init xi -->
-        <rect class="tz-node" x="68" y="190" width="44" height="32" rx="7"/>
-        <text class="tz-math-bold" x="90" y="211" text-anchor="middle" font-size="14">ξ</text>
-        <text class="tz-sub" x="90" y="236" text-anchor="middle" font-size="10">s₀ ~ N(0, σ²)</text>
-
-        <!-- Nested inner loop box -->
-        <rect class="tz-inner" x="180" y="54" width="424" height="196" rx="14"/>
-
-        <!-- Top feedback loop -->
-        <path class="tz-edge" d="M 544 128 L 544 38 L 222 38 L 222 106" marker-end="url(#e4f1-arr)"/>
-        <rect class="tz-label-bg" x="282" y="25" width="206" height="22" rx="4"/>
-        <text class="tz-label" x="385" y="40" text-anchor="middle" font-size="11">循环 r 轮（r recurrent steps，不传 t）</text>
-
-        <!-- State s_t -->
-        <rect class="tz-node" x="194" y="176" width="60" height="42" rx="9"/>
-        <text class="tz-math-bold" x="224" y="201" text-anchor="middle" font-size="15">s<tspan dy="3" font-size="10" font-weight="400">t−1</tspan></text>
-        <path class="tz-edge" d="M 112 206 L 192 206" marker-end="url(#e4f1-arr)"/>
-
-        <!-- e injection straight line to Adapter (+) -->
-        <path class="tz-edge" d="M 112 148 L 270 148" marker-end="url(#e4f1-arr)"/>
-        <rect class="tz-label-bg" x="128" y="138" width="96" height="16" rx="3"/>
-        <text class="tz-sub" x="176" y="149" text-anchor="middle" font-size="9.5">Input Injection</text>
-
-        <!-- s_{t-1} up to (+) -->
-        <path class="tz-edge" d="M 254 197 L 288 197 L 288 166" marker-end="url(#e4f1-arr)"/>
-        <path class="tz-edge" d="M 222 106 L 222 174" marker-end="url(#e4f1-arr)"/>
-
-        <!-- Circle adapter (+) -->
-        <circle class="tz-circle" cx="288" cy="148" r="15"/>
-        <text class="tz-math-bold" x="288" y="153" text-anchor="middle" font-size="15">⊕</text>
-
-        <!-- Edge to Sage Green Operator -->
-        <path class="tz-edge" d="M 303 148 L 334 148" marker-end="url(#e4f1-arr)"/>
-
-        <!-- Sage Green Core Block -->
-        <rect class="tz-op" x="336" y="122" width="136" height="52" rx="10"/>
-        <text class="tz-op-text" x="404" y="146" text-anchor="middle" font-size="15">R<tspan dy="3" font-size="10">θ</tspan><tspan dy="-3" font-size="14"> ( · ; e )</tspan></text>
-        <text class="tz-sub" x="404" y="164" text-anchor="middle" font-size="9.5">4~12 层共享核</text>
-
-        <!-- Out to decision diamond -->
-        <path class="tz-edge-op" d="M 472 148 L 518 148" marker-end="url(#e4f1-arr-op)"/>
-        <polygon class="tz-diamond" points="544,128 568,148 544,168 520,148"/>
-        <text class="tz-math-bold" x="544" y="153" text-anchor="middle" font-size="13">t&lt;r</text>
-
-        <!-- Exit right on t == r -->
-        <path class="tz-edge" d="M 568 148 L 628 148" marker-end="url(#e4f1-arr)"/>
-        <rect class="tz-label-bg" x="572" y="131" width="46" height="15" rx="3"/>
-        <text class="tz-sub" x="595" y="142" text-anchor="middle" font-size="9.5">停机退出</text>
-
-        <!-- Coda C + LM Head -->
-        <rect class="tz-node" x="630" y="122" width="116" height="52" rx="9"/>
-        <text class="tz-label" x="688" y="144" text-anchor="middle" font-size="11.5" font-weight="600">Coda C</text>
-        <text class="tz-sub" x="688" y="162" text-anchor="middle" font-size="9.5">2~6 层 → LM Head</text>
-
-        <text class="tz-caption" x="390" y="290" text-anchor="middle" font-size="13">图 1 · 现代三段式 Loop 架构（Prelude–Core–Coda 与 Input Injection）</text>
-      </svg>
-      <figcaption>图面风格致敬学术论文常见 TikZ 示意图：用淡紫环路框住共享计算核心 <code>R_θ</code>，原始题干 <code>e</code> 每轮沿专线重新注入。</figcaption>
-    </figure>
-
-    <p>这样切分很符合直觉。Prelude 专门负责把离散词元打散成局部分布式表征，Coda 专门负责把高层抽象状态解码回词表，只有中间 4 到 12 层打成一个厚实的计算核，专心在连续特征空间里做多轮精修；头尾保留的十几层独立物理参数还能替模型稳住基础语言记忆，而且支持拿现成预训练大模型做 Midtrain 改造（把中段层折成 <code>aabbcc</code> 循环），不必从头预训练。</p>
-    <p>有得必有失。三段式带来的第一个变化是<strong>省权重幅度缩水</strong>：早年 UT 是 32 层压成 1 层，现在比如 <code>6 前导 + 12 循环核×3 + 7 收尾 = 25 物理层</code> 跑出 <code>49 有效层</code>，总权重只省了大约一半；第二个变化是循环核变厚后，每多加 1 轮就要多跑 12 层计算，调整深度的颗粒度变得相当粗；另外多出头尾层数比、循环中段比例一类结构超参，换个参数量常常得重新配。</p>
-    <p>为了兼顾稳定性和灵活性，很多固定浅循环模型还会做一层“<strong>部分解绑</strong>”：Attention 和 FFN 矩阵全部共享，只在每轮门口配一套轻量级的 RMSNorm 缩放系数 $\gamma[t]$ 和残差油门 $\alpha[t]$：</p>
-
-    <pre><code>for t in range(3):
-    h_normed = (h / rms(h)) * gamma[t]
-    h = h + alpha[t] * shared_block(h_normed)</code></pre>
-
-    <p>拿 $d=4096$ 算笔小账，一套共享 Block 参数在 2 亿量级，而每轮独立的 <code>gamma[t]</code> 加 <code>alpha[t]</code> 不过 8192 个标量（占比约 0.016%），几乎白送。训练时它可以让第 1 轮顺从读题节奏、第 2 轮开大逻辑通道、第 3 轮温和收口，掉 Loss 速度肉眼可见地加快。但它埋了一根刺：<strong>会直接锁死深度外推能力</strong>。如果在 <code>K=3</code> 的前提下只训出了 <code>[gamma_0, gamma_1, gamma_2]</code>（或者类似的 3 份逐轮查表），上线想针对难题加跑到第 4 轮，你手头连第 4 轮的旋钮零件都没有；硬把已经练成“收尾模式”的 <code>gamma_2</code> 拿来再跑几圈，准确率反而往往一路下跌。</p>
-
-    <hr>
-
-    <h3 id="sec-2"><span class="ch-idx">02</span>为什么 Pre-Norm 会在深循环里雪崩，Sandwich Norm 又怎么拉回来</h3>
-    <p>先复习一下 RMSNorm 做的事：忽略均值中心化，直接用均方根把向量能量归回到常数尺度附近。比如输入 $[3.0, 4.0]$，$\mathrm{RMS} = \sqrt{(9+16)/2} \approx 3.54$，除完变成 $[0.85, 1.13]$。</p>
-    <p>经常有人问：既然每轮进 Block 之前都过了 <code>RMSNorm</code>，为什么跑几十轮下来，数值还是可能崩或者变钝？盯紧标准 <strong>Pre-Norm</strong> 那一行代码就明白了：</p>
-
-    <pre><code>h = h + block( RMSNorm(h) )   # 主干道 h 从未进入 RMSNorm！</code></pre>
-
-    <p>被送去稳压的只是右侧分支里的副本，主干道 <code>h</code> 自始至终在外面持续累加。每次分支从单位尺度的规范输入算出一份量级固定在 <code>1.0</code> 左右的增量直接加回 <code>h</code> 上。假设初始 $h_0=[1.0, 1.0]$，各轮不幸给出同向增量 $[1.0, 1.0]$，第 1 轮变 $[2.0, 2.0]$，第 32 轮就膨到了 $[33.0, 33.0]$。哪怕还没等到 BF16 溢出变 <code>NaN</code>，当主干滚到 <code>32.0</code> 时，新算出的 <code>1.0</code> 级增量占比只剩约 <strong>3%</strong>，后面轮次的思考几乎再也推不动主干。</p>
-
-    <figure class="tb-figure">
-      <svg class="tikz-svg" viewBox="0 0 780 315" role="img" aria-label="Pre-Norm 漂移对比 Sandwich Norm 能量闭环与截断 BPTT 图">
-        <defs>
-          <marker id="e4f2-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
-          </marker>
-          <marker id="e4f2-arr-op" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
-          </marker>
-          <marker id="e4f2-arr-warn" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+          <marker id="e4f1-arr-warn" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
           </marker>
         </defs>
 
-        <!-- Top panel: Pre-Norm vs Sandwich Norm -->
-        <rect class="tz-outer" x="16" y="14" width="748" height="130" rx="16"/>
-        <text class="tz-label" x="34" y="38" font-size="11.5" font-weight="600">Pre-Norm 主干漂移 vs. Sandwich Norm + QK-Norm 闭环稳压</text>
+        <!-- Top panel -->
+        <rect class="tz-outer" x="14" y="12" width="772" height="156" rx="16"/>
+        <text class="tz-label" x="32" y="34" font-size="11.5" font-weight="600">一、Prelude–Core–Coda 三段式自治迭代与 Input Injection 拼接</text>
 
-        <!-- Left: Pre-Norm -->
-        <rect class="tz-inner" x="32" y="48" width="320" height="82" rx="11"/>
-        <rect class="tz-node" x="46" y="74" width="44" height="34" rx="7"/>
-        <text class="tz-math-bold" x="68" y="96" text-anchor="middle" font-size="13">h</text>
-        <path class="tz-edge-warn" d="M 90 91 L 210 91" marker-end="url(#e4f2-arr-warn)"/>
-        <path class="tz-edge" d="M 102 91 L 102 64 L 130 64" marker-end="url(#e4f2-arr)"/>
-        <rect class="tz-node" x="132" y="54" width="66" height="22" rx="5"/>
-        <text class="tz-mono" x="165" y="69" text-anchor="middle" font-size="9">Norm→Sub</text>
-        <path class="tz-edge" d="M 198 64 L 222 64 L 222 76" marker-end="url(#e4f2-arr)"/>
-        <circle class="tz-circle" cx="222" cy="91" r="13"/>
-        <text class="tz-math-bold" x="222" y="96" text-anchor="middle" font-size="14">+</text>
-        <path class="tz-edge-warn" d="M 235 91 L 266 91" marker-end="url(#e4f2-arr-warn)"/>
-        <rect class="tz-warn" x="268" y="72" width="72" height="38" rx="7"/>
-        <text class="tz-warn-text" x="304" y="88" text-anchor="middle" font-size="9.5">主干越滚大</text>
-        <text class="tz-mono" x="304" y="102" text-anchor="middle" font-size="9">[33, 33]</text>
+        <rect class="tz-node" x="30" y="56" width="96" height="44" rx="8"/>
+        <text class="tz-label" x="78" y="76" text-anchor="middle" font-size="11" font-weight="600">Prelude P(x)</text>
+        <text class="tz-sub" x="78" y="91" text-anchor="middle" font-size="9">输出固定 e ∈ ℝ^(n×d)</text>
 
-        <!-- Right: Sandwich Norm -->
-        <rect class="tz-inner" x="368" y="48" width="380" height="82" rx="11"/>
-        <rect class="tz-node" x="380" y="74" width="42" height="34" rx="7"/>
-        <text class="tz-math-bold" x="401" y="96" text-anchor="middle" font-size="13">h</text>
-        <path class="tz-edge" d="M 422 91 L 542 91" marker-end="url(#e4f2-arr)"/>
-        <path class="tz-edge" d="M 434 91 L 434 64 L 460 64" marker-end="url(#e4f2-arr)"/>
-        <rect class="tz-node" x="462" y="54" width="72" height="22" rx="5"/>
-        <text class="tz-mono" x="498" y="69" text-anchor="middle" font-size="8.5">Pre+QK-Norm</text>
-        <path class="tz-edge" d="M 534 64 L 556 64 L 556 76" marker-end="url(#e4f2-arr)"/>
-        <circle class="tz-circle" cx="556" cy="91" r="13"/>
-        <text class="tz-math-bold" x="556" y="96" text-anchor="middle" font-size="14">+</text>
-        <path class="tz-edge-op" d="M 569 91 L 598 91" marker-end="url(#e4f2-arr-op)"/>
-        <rect class="tz-op" x="600" y="72" width="72" height="38" rx="7"/>
-        <text class="tz-op-text" x="636" y="94" text-anchor="middle" font-size="10">Post-Norm</text>
-        <path class="tz-edge-op" d="M 672 91 L 696 91" marker-end="url(#e4f2-arr-op)"/>
-        <rect class="tz-node" x="698" y="74" width="40" height="34" rx="7"/>
-        <text class="tz-mono" x="718" y="95" text-anchor="middle" font-size="9">~1.0</text>
+        <rect class="tz-node" x="30" y="114" width="96" height="36" rx="8"/>
+        <text class="tz-mono" x="78" y="136" text-anchor="middle" font-size="9.5">s⁽⁰⁾ ~ N(0, σ²)</text>
 
-        <!-- Bottom panel: Truncated BPTT -->
-        <rect class="tz-outer" x="16" y="156" width="748" height="120" rx="16"/>
-        <text class="tz-label" x="34" y="180" font-size="11.5" font-weight="600">Huginn 截断 BPTT：前 r−k 步不存激活，末 k=8 步回传梯度 + Input Injection 直连 Prelude</text>
+        <rect class="tz-inner" x="156" y="42" width="468" height="114" rx="12"/>
+        <path class="tz-edge" d="M 564 80 L 564 28 L 222 28 L 222 72" marker-end="url(#e4f1-arr)"/>
+        <rect class="tz-label-bg" x="292" y="17" width="212" height="18" rx="4"/>
+        <text class="tz-sub" x="398" y="29" text-anchor="middle" font-size="9.5">r 步自治循环（无垂直 step_embed）</text>
 
-        <rect class="tz-node" x="34" y="206" width="84" height="38" rx="8"/>
-        <text class="tz-label" x="76" y="229" text-anchor="middle" font-size="11" font-weight="600">Prelude → e</text>
+        <path class="tz-edge" d="M 126 78 L 194 78" marker-end="url(#e4f1-arr)"/>
+        <path class="tz-edge" d="M 126 132 L 222 132 L 222 114" marker-end="url(#e4f1-arr)"/>
 
-        <path class="tz-edge-muted" d="M 118 225 L 154 225" marker-end="url(#e4f2-arr)"/>
-        <rect class="tz-inner" x="156" y="202" width="166" height="46" rx="9"/>
-        <text class="tz-sub" x="239" y="222" text-anchor="middle" font-size="10.5">步 1 ~ r−k (torch.no_grad)</text>
-        <text class="tz-mono" x="239" y="238" text-anchor="middle" font-size="9.5">无激活缓存 · 推向不动点</text>
+        <rect class="tz-node" x="196" y="74" width="110" height="40" rx="8"/>
+        <text class="tz-mono" x="251" y="92" text-anchor="middle" font-size="10">Adapter([s; e])</text>
+        <text class="tz-sub" x="251" y="106" text-anchor="middle" font-size="8.5">拼接投影融合 e</text>
 
-        <path class="tz-edge-muted" d="M 322 225 L 366 225" marker-end="url(#e4f2-arr)"/>
-        <text class="tz-warn-text" x="344" y="216" text-anchor="middle" font-size="10">stop_grad</text>
+        <path class="tz-edge" d="M 306 94 L 340 94" marker-end="url(#e4f1-arr)"/>
+        <rect class="tz-op" x="342" y="68" width="174" height="52" rx="9"/>
+        <text class="tz-op-text" x="429" y="89" text-anchor="middle" font-size="11.5">R_θ( · ; e ) 共享核</text>
+        <text class="tz-sub" x="429" y="105" text-anchor="middle" font-size="9">Sandwich Norm + QK-Norm (横向 RoPE)</text>
 
-        <rect class="tz-op" x="368" y="202" width="174" height="46" rx="9"/>
-        <text class="tz-op-text" x="455" y="222" text-anchor="middle" font-size="11">步 r−k+1 ~ r (k=8 步)</text>
-        <text class="tz-sub" x="455" y="238" text-anchor="middle" font-size="9.5">保留激活 · 完整梯度回传</text>
+        <path class="tz-edge-op" d="M 516 94 L 544 94" marker-end="url(#e4f1-arr-op)"/>
+        <polygon class="tz-diamond" points="564,76 584,94 564,112 544,94"/>
+        <text class="tz-math-bold" x="564" y="98" text-anchor="middle" font-size="11">t&lt;r</text>
 
-        <path class="tz-edge-op" d="M 542 225 L 584 225" marker-end="url(#e4f2-arr-op)"/>
-        <rect class="tz-node" x="586" y="206" width="86" height="38" rx="8"/>
-        <text class="tz-label" x="629" y="229" text-anchor="middle" font-size="11" font-weight="600">Coda / Loss</text>
+        <path class="tz-edge" d="M 584 94 L 642 94" marker-end="url(#e4f1-arr)"/>
+        <rect class="tz-node" x="644" y="70" width="124" height="48" rx="8"/>
+        <text class="tz-label" x="706" y="91" text-anchor="middle" font-size="11" font-weight="600">Coda C → W_U</text>
+        <text class="tz-mono" x="706" y="107" text-anchor="middle" font-size="9">s⁽ʳ⁾ 映射词表 Logits</text>
 
-        <!-- Direct gradient bypass from e -->
-        <path class="tz-edge" d="M 76 206 L 76 190 L 455 190 L 455 200" marker-end="url(#e4f2-arr)"/>
-        <path class="tz-edge-op" d="M 629 244 L 629 264 L 76 264 L 76 246" marker-end="url(#e4f2-arr-op)"/>
-        <rect class="tz-label-bg" x="240" y="255" width="230" height="16" rx="4"/>
-        <text class="tz-sub" x="355" y="266" text-anchor="middle" font-size="9.5">梯度经末 8 步核权重并沿题干 e 专线更新 Prelude</text>
+        <!-- Bottom panel -->
+        <rect class="tz-outer" x="14" y="178" width="772" height="120" rx="16"/>
+        <text class="tz-label" x="32" y="200" font-size="11.5" font-weight="600">二、残差流范数发散（‖h_t‖ = Θ(t)）vs. Sandwich Norm 范数有界化与 TBPTT(k) 梯度通道</text>
 
-        <text class="tz-caption" x="390" y="302" text-anchor="middle" font-size="13">图 2 · Sandwich Norm 稳压对比与截断 BPTT 梯度旁路</text>
+        <rect class="tz-warn" x="30" y="214" width="212" height="62" rx="9"/>
+        <text class="tz-warn-text" x="136" y="233" text-anchor="middle" font-size="10.5">Pre-Norm：‖∂Δ_t/∂h‖ = O(1/‖h‖)</text>
+        <text class="tz-sub" x="136" y="249" text-anchor="middle" font-size="9">同向累加致 ‖h_t‖ 膨胀与梯度收缩</text>
+        <text class="tz-mono" x="136" y="264" text-anchor="middle" font-size="8.5">对比：Post-Norm 约束每步为常范数</text>
+
+        <rect class="tz-inner" x="256" y="214" width="176" height="62" rx="9"/>
+        <text class="tz-sub" x="344" y="235" text-anchor="middle" font-size="10">步 1 … r−k (no_grad)</text>
+        <text class="tz-mono" x="344" y="252" text-anchor="middle" font-size="9">前置前向无激活缓存</text>
+        <text class="tz-sub" x="344" y="267" text-anchor="middle" font-size="8.5">stop_gradient 阻断早步回传</text>
+
+        <path class="tz-edge-muted" d="M 432 245 L 474 245" marker-end="url(#e4f1-arr)"/>
+        <text class="tz-warn-text" x="453" y="236" text-anchor="middle" font-size="9">stop_grad</text>
+
+        <rect class="tz-op" x="476" y="214" width="176" height="62" rx="9"/>
+        <text class="tz-op-text" x="564" y="233" text-anchor="middle" font-size="10.5">末 k=8 步保留激活</text>
+        <text class="tz-mono" x="564" y="250" text-anchor="middle" font-size="9">≡ Σ J_F^m ∂F/∂θ  (0 ≤ m &lt; k)</text>
+        <text class="tz-sub" x="564" y="266" text-anchor="middle" font-size="8.5">误差为 O(ρ(J_F)^k)</text>
+
+        <path class="tz-edge-op" d="M 652 245 L 680 245" marker-end="url(#e4f1-arr-op)"/>
+        <rect class="tz-node" x="682" y="220" width="88" height="50" rx="8"/>
+        <text class="tz-label" x="726" y="242" text-anchor="middle" font-size="10.5" font-weight="600">Loss 梯度</text>
+        <text class="tz-sub" x="726" y="258" text-anchor="middle" font-size="8.5">经 e 旁路更新 P</text>
+
+        <text class="tz-caption" x="400" y="316" text-anchor="middle" font-size="13">图 1 · 现代三段式 Loop 架构：无步号自治核心、Sandwich Norm 与 TBPTT(k) 截断级数机制</text>
       </svg>
-      <figcaption>Pre-Norm 把主干暴露在分支累加外，而 Sandwich Norm 出门即压回常尺度；截断 BPTT 靠题干专线保留前端梯度。</figcaption>
+      <figcaption>通过 <code>Adapter([s; e])</code> 注入与末 $k$ 步截断反传，TBPTT($k$) 在抑制激活显存的同时沿 $e$ 直连旁路维持 Prelude 的有效梯度更新。</figcaption>
     </figure>
 
-    <p>为什么 80 层的 LLaMA / DeepSeek 用 Pre-Norm 却稳稳走到底？主要是因为有四道顺风保护托着：各层权重独立让增量接近正交慢涨（$\sqrt{2L}\approx 12.6$ 倍）；出生时把出口投影按 $\frac{1}{\sqrt{2L}}$ 提前缩小；BF16 高达 $3.4\times 10^{38}$ 动态范围加出口 Final RMSNorm 兜底；还有第 70 层嫌主干太厚时可以自行把输出矩阵学大十倍（即便如此，<em>The Curse of Depth</em> 一类工作仍观测到常规深模型后段存在空转现象）。</p>
-    <p>换到权重绑定、步数动态的深外推 Loop（比如从 4 步扩到 64 步），这四道保护全数失灵：同一组矩阵连乘最容易沿主特征方向同向共振；步数不固定没法按 64 缩死初始化（不然 4 步题推不动）；更不能指望同一组权重第 1 轮吐 <code>0.5</code> 第 60 轮吐 <code>15.0</code>。所以像 Huginn 这类深外推模型普遍改用 <strong>Sandwich Norm + QK-Norm</strong>，进门先稳一次，相加出门后再强制把主干压回 <code>1.0</code> 量级。</p>
-
-    <hr>
-
-    <h3 id="sec-3"><span class="ch-idx">03</span>对照组：横向 NoPE vs. 纵向去步数编码</h3>
-    <p>UT 同时注入“词位置”和“步数”两组显式坐标。近两年为了做大上下文长度与推理步数，两条轴分别冒出了“去掉显式编号”的探索，放到一块比对很有意思：</p>
-
-    <div class="tb-table-wrap">
-      <table class="tb-table">
-        <thead>
-          <tr>
-            <th>方向</th>
-            <th>要解决的标识问题</th>
-            <th>去掉显式编号后的替代办法</th>
-            <th>典型实例与适用边界</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>横向（词序轴）</strong></td>
-            <td>当前是句子里第几个词？</td>
-            <td><strong>NoPE</strong>：依靠因果掩码不对称性、<code>&lt;BOS&gt;</code> 锚点或前置线性/卷积层感知顺序</td>
-            <td>Llama 4 (iRoPE)、Kimi K3 全局 NoPE MLA 层；有助于免调频跑通更长输入，实际精度仍需对应长训与评测确认</td>
-          </tr>
-          <tr>
-            <td><strong>纵向（循环轴）</strong></td>
-            <td>现在推演到了第几轮？</td>
-            <td><strong>纵向去步号</strong>：删去 <code>step_embed[t]</code>，靠每轮 <strong>Input Injection</strong> 注入原题干 $e$</td>
-            <td><strong>Huginn-0125（3.5B）</strong>：<strong>横向依然用 RoPE</strong>，仅纵向去步号；训练随机抽步数（均值 ~32 步），推理可推至 r=64</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <p>两个极简数字小例能一秒看清它们怎么不用贴标签也能认路：横向 NoPE 数位置时，面临 <code>[&lt;BOS&gt;, "我", "爱", "猫"]</code>，只要某注意力头给 <code>&lt;BOS&gt;</code> 打 `1` 分其余打 `0` 分并在前缀内平均，后三个词天然依次读出 <code>0.50, 0.33, 0.25</code>；纵向去步号则好比牛顿法求 $\sqrt{100}$，只要桌边摆着原题 $e=100$，草稿从噪声 $s_0=2$ 起步，按无表规则 <code>(旧草稿 + 原题 ÷ 旧草稿) ÷ 2</code> 连算 5 轮得到 <code>26 → 14.9 → 10.8 → 10.03 → 10.00005</code>——算子并不需要知道“现在第几轮”，只需照着草稿余量往不动点收敛即可。</p>
-
-    <pre><code>e = prelude(input_ids)                     # 提取并固定原始题干特征 e
-s = torch.randn_like(e) * std              # 草稿状态从噪声起步
-
-for _ in range(r):                         # 纵向不传 step 编号
-    s = adapter(torch.cat([s, e], dim=-1)) # Input Injection 拼回原始题干
-    s = recurrent_core(s)                  # 4 层共享核（横向内部仍采用 RoPE）
-
-logits = lm_head(coda(s))</code></pre>
-
-    <hr>
-
-    <h3 id="sec-4"><span class="ch-idx">04</span>截断 BPTT 与潜空间训练的四个难点</h3>
-    <p>前向稳住了，反向传播还要解决显存账。BPTT 把 $K$ 轮展开汇总梯度 $\frac{\partial \mathcal{L}}{\partial W_{\text{core}}} = \sum_{t=1}^{K}\frac{\partial \mathcal{L}}{\partial W_{\text{core}}^{(t)}}$。对普通非共享 80 层模型来说，剪掉前面梯度意味着浅层彻底不学，只能老实开 Activation Checkpointing（多付 ~33% 重算换全层精确梯度）。而 Huginn 利用权重共享折中成了“<strong>随机抽步数 + 截断 BPTT</strong>”：假设本批抽到 $r=32$，前 24 步包在 <code>torch.no_grad()</code> 里向前滚，只让最后 8 步保留激活回传。</p>
-    <p>这样训练激活显存永远封顶在 8 步以内，也不容易深层梯度爆炸；代价同样直观——前面 24 步的无梯度前向降低算力利用率，梯度短视有偏（学不会第 1 步故意埋一个复杂隐线索、第 30 步再解封），多卡数据并行还得同步抽同一步数。至于只循环 2–4 轮的浅循环模型，直接 Checkpointing 全反传通常更干脆。</p>
-    <p>再往深走一步，隐空间循环因为不像 CoT 那样每写一个词就有词表监督信号，在训练上普遍绕着四个硬骨头转：一是模型偷懒只拿最后一轮干活，靠随机抽步数与每轮挂 <code>lm_head</code> 逼出来；二是长程与显存拉锯靠 Checkpointing 或不动点收缩折中；三是连续潜空间上直接加噪跑 RL 容易瞎撞，常用显式 CoT 蒸馏冷启动（Coconut / CODI）、隐显交替吐锚点或 RLTT 轨迹级密集奖励破局；四是停机门控本身不可微靠 PonderNet 式期望目标解决。</p>
-    <p>把这些技术选择收在一张对照表里，现代 Loop 实践基本分成了两大路线：</p>
+    <h4>4.2 潜空间推理的四类训练困境与两大实践路线</h4>
+    <p>不同于显式思维链每个中间词具备离散词表交叉熵监督，连续潜空间迭代在优化上长期面对四项共性困境：其一为浅步近似恒等映射的退化倾向，需通过随机步数采样或逐轮深度监督抑制；其二为长程归因与显存的拉锯，浅循环取 Checkpointing 而深外推取 TBPTT($k$)；其三为连续隐空间上的强化学习探索困难（直接注入高斯扰动易偏离语义流形），现有探索常借助自显式 CoT 渐进收缩的课程学习（如 <strong>Coconut</strong>，Hao et al., 2024）或隐显交替锚点加以引导；其四为停机时间选择不连续可微。</p>
 
     <div class="tb-table-wrap">
       <table class="tb-table">
         <thead>
           <tr>
             <th>对比维度</th>
-            <th>流派 A：浅固定循环（Ouro / SMELT / Midtrain 转 Loop）</th>
-            <th>流派 B：深外推潜空间循环（Huginn / Recurrent Depth）</th>
+            <th>路线 A：浅固定循环（Ouro / SMELT）</th>
+            <th>路线 B：深外推潜空间循环（Huginn / Recurrent Depth）</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><strong>结构骨架</strong></td>
-            <td>Prelude + 循环核 + Coda，固定 2–4 轮，可配部分解绑或查表</td>
-            <td>全共享 Sandwich Norm + QK-Norm，纵向去步号 + Input Injection</td>
+            <td><strong>结构配置</strong></td>
+            <td>Prelude + Core + Coda，固定 2–4 轮，常配部分解绑 $\gamma^{(t)}, \alpha^{(t)}$</td>
+            <td>全共享 Sandwich Norm + QK-Norm，纵向无步号 + Input Injection</td>
           </tr>
           <tr>
-            <td><strong>训练方法</strong></td>
-            <td>全 K 轮 Checkpointing 精确反传，或 Ponder 期望监督</td>
-            <td>随机抽步数（如均值 32 步），前 r−k 步无梯度、末 k=8 步截断反传</td>
+            <td><strong>反传与训练</strong></td>
+            <td>全轮次 Checkpointing 精确反传或 Ponder 变分监督</td>
+            <td>对数正态泊松随机采样 $r$，仅末 $k=8$ 步执行截断反传</td>
           </tr>
           <tr>
-            <td><strong>推理定位</strong></td>
-            <td>无缝接现成大 Batch 推理引擎，主攻参数效率与同算力提点</td>
-            <td>按难度动态增减步数，靠相邻步词表分布 KL 低于阈值自动早停</td>
+            <td><strong>推理与定位</strong></td>
+            <td>固定算力图无缝兼容标准大 Batch 引擎，主攻同预算参数/算力效率</td>
+            <td>按需伸缩测试步数，可凭相邻步输出分布 KL 漂移触发收敛早停</td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <p>结构与训练稳定之后，下一步必然撞上 GPU 硬件习惯与参数知识容量问题。下一篇看动态调度方案（MoD、Token Compaction、空专家）、外挂大表（PLE / Engram）和社区实测红黑榜：<a href="../llm-architecture-05/">LLM 架构笔记（05）：动态计算调度、外挂查表记忆与 Loop 一线工程共识</a>。</p>
+    <p>当模型结构与优化稳定性问题解决之后，决定循环范式能否在大规模硬件上真正转变为吞吐与精度优势的，则是动态计算调度的硬件算术强度与额外查表记忆成本。下一篇（<a href="../llm-architecture-05/">第 05 篇</a>）从 Roofline 模型展开这一算力与访存账本。</p>
 
     <hr>
 
@@ -360,9 +326,16 @@ logits = lm_head(coda(s))</code></pre>
     <ol class="tb-refs">
       <li>Jonas Geiping et al. (2025). <em>Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach</em> (Huginn-0125). <a href="https://arxiv.org/abs/2502.05171" target="_blank" rel="noopener">arXiv:2502.05171</a></li>
       <li>Rui-Jie Zhu et al. (2025). <em>Scaling Latent Reasoning via Looped Language Models</em> (Ouro). <a href="https://arxiv.org/abs/2510.25741" target="_blank" rel="noopener">arXiv:2510.25741</a></li>
-      <li>DeepLoop Authors (2026). <em>DeepLoop: Depth Scaling for Looped Transformers</em>. <a href="https://arxiv.org/abs/2607.13491" target="_blank" rel="noopener">arXiv:2607.13491</a></li>
-      <li>Defa Zhu et al. (2024). <em>Hyper-Connections</em>. <a href="https://arxiv.org/abs/2409.19606" target="_blank" rel="noopener">arXiv:2409.19606</a></li>
-      <li>Reference Codebases: <a href="https://github.com/seal-rg/recurrent-pretraining" target="_blank" rel="noopener">seal-rg/recurrent-pretraining</a> · <a href="https://github.com/ifm-ai/xllm-loop" target="_blank" rel="noopener">ifm-ai/xllm-loop</a></li>
+      <li>Wenfang Sun et al. (2025). <em>The Curse of Depth in Large Language Models</em>. <a href="https://arxiv.org/abs/2502.05795" target="_blank" rel="noopener">arXiv:2502.05795</a></li>
+      <li>Hongyu Wang et al. (2022). <em>DeepNet: Scaling Transformers to 1,000 Layers</em>. <a href="https://arxiv.org/abs/2203.00555" target="_blank" rel="noopener">arXiv:2203.00555</a></li>
+      <li>Shuzhen Li, Yifan Zhang, Jiacheng Guo et al. (2026). <em>DeepLoop: Depth Scaling for Looped Transformers</em>. <a href="https://arxiv.org/abs/2607.13491" target="_blank" rel="noopener">arXiv:2607.13491</a></li>
+      <li>Mostafa Dehghani et al. (2023). <em>Scaling Vision Transformers to 22 Billion Parameters</em> (QK-Norm). <a href="https://arxiv.org/abs/2302.05442" target="_blank" rel="noopener">arXiv:2302.05442</a></li>
+      <li>Amirhossein Kazemnejad et al. (2023). <em>The Impact of Positional Encoding on Length Generalization in Transformers</em> (NoPE). <a href="https://arxiv.org/abs/2305.19466" target="_blank" rel="noopener">arXiv:2305.19466</a></li>
+      <li>Shaojie Bai, J. Zico Kolter &amp; Vladlen Koltun (2019). <em>Deep Equilibrium Models</em> (DEQ). <a href="https://arxiv.org/abs/1909.01377" target="_blank" rel="noopener">arXiv:1909.01377</a></li>
+      <li>Shibo Hao et al. (2024). <em>Training Large Language Models to Reason in a Continuous Latent Space</em> (Coconut). <a href="https://arxiv.org/abs/2412.06769" target="_blank" rel="noopener">arXiv:2412.06769</a></li>
+      <li>Shaowen Wang, Ge Zhang, Kairong Luo et al. (2026). <em>SMELT: Scaling Laws for Compute-Matched MoE Looped Transformers</em>. <a href="https://arxiv.org/abs/2609.01343" target="_blank" rel="noopener">arXiv:2609.01343</a></li>
+      <li>Kimi Team, Yu Zhang, Zongyu Lin et al. (2025). <em>Kimi Linear: An Expressive, Efficient Attention Architecture</em>. <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a></li>
+      <li>Official Reference Codebases: <a href="https://github.com/seal-rg/recurrent-pretraining" target="_blank" rel="noopener">seal-rg/recurrent-pretraining</a> · <a href="https://github.com/ifm-ai/xllm-loop" target="_blank" rel="noopener">ifm-ai/xllm-loop</a></li>
     </ol>
   </article>
 

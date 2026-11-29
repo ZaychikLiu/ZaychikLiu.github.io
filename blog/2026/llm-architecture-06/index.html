@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill · Feiyang Liu</title>
-  <meta name="description" content="从 2T MoE 模型的静态权重与八卡机部署卡数出发，算清短对话、128K 长文档与高并发下权重与 KV Cache 的比例反转，逐层追踪 32K Prefill 的临时激活峰值与持久缓存生命周期，并拆解 Chunked Prefill 的削峰效果。">
-  <meta property="og:title" content="LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill">
-  <meta property="og:description" content="2T MoE 集群卡数估算、300K KV 极速心算公式、32K Prefill 显存显微镜与 Chunked Prefill 削峰。">
+  <title>LLM 架构笔记（06）：大模型显存算术、激活生命周期与 Chunked Prefill 代价 · Feiyang Liu</title>
+  <meta name="description" content="从 SI/IEC 单位换算与 TP/EP 多卡分片模型出发，给出混合精度训练精确字节账与权重/KV 交叉点闭式公式；揭示 Loop 减参只省 HBM 容量不省 Decode HBM 带宽的关键机制，列出 TP 分片下 32K Prefill 算子级激活表，并推导 Chunked Prefill 的二次 KV 重读代价。">
+  <meta property="og:title" content="LLM 架构笔记（06）：大模型显存算术、激活生命周期与 Chunked Prefill 代价">
+  <meta property="og:description" content="TP/EP 静态显存公式、权重-KV 交叉点、Loop HBM 带宽悖论、32K 激活表与 Chunked Prefill 二次重读代价。">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/llm-architecture-06/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -36,16 +36,16 @@
 
   <header class="post-head">
     <span class="series-pill">LLM 架构专栏 · 第 06 篇</span>
-    <h1 id="post-title">LLM 架构笔记（06）：大模型显存账本、Prefill 生命周期与 Chunked Prefill</h1>
+    <h1 id="post-title">LLM 架构笔记（06）：大模型显存算术、激活生命周期与 Chunked Prefill 代价</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
   </header>
 
   <nav class="toc toc-side" aria-label="目录" data-lang-content="zh">
     <ol>
-      <li><a href="#sec-1">一、2T MoE 静态显存与卡数</a></li>
-      <li><a href="#sec-2">二、KV 公式与权重/KV 比例反转</a></li>
-      <li><a href="#sec-3">三、32K Prefill 显存生命周期</a></li>
-      <li><a href="#sec-4">四、Chunked Prefill 削峰原理</a></li>
+      <li><a href="#sec-1">一、静态显存、单位制与 TP/EP 分片</a></li>
+      <li><a href="#sec-2">二、KV 交叉点与 Loop 带宽悖论</a></li>
+      <li><a href="#sec-3">三、TP 视角下的 32K Prefill 生命周期</a></li>
+      <li><a href="#sec-4">四、Chunked Prefill 二次重读代价</a></li>
       <li><a href="#references">References</a></li>
     </ol>
   </nav>
@@ -53,111 +53,120 @@
   <details class="toc toc-inline" data-lang-content="zh">
     <summary>目录</summary>
     <ol>
-      <li><a href="#sec-1">一、静态权重与卡数：摆下一个 2T MoE 模型要几台机器？</a></li>
-      <li><a href="#sec-2">二、KV Cache 公式，以及权重和 KV 到底谁是大头？</a></li>
-      <li><a href="#sec-3">三、32K Prefill 显存显微镜：临时草稿 vs. 持久缓存</a></li>
-      <li><a href="#sec-4">四、Chunked Prefill：把 5 GiB 削成 300 MiB 的切香肠技巧</a></li>
+      <li><a href="#sec-1">一、静态权重显存、SI/IEC 单位制与 TP/EP 分布式分片</a></li>
+      <li><a href="#sec-2">二、KV 交叉点闭式公式与 Loop 带宽悖论</a></li>
+      <li><a href="#sec-3">三、TP 分片视角下的 32K Prefill 激活生命周期</a></li>
+      <li><a href="#sec-4">四、Chunked Prefill：削平峰值背后的二次 KV 重读代价</a></li>
       <li><a href="#references">References</a></li>
     </ol>
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh">
-    <p>很多架构取舍如果停留在定性描述上，很容易得出片面的印象——比如“Loop 省了 75% 权重，推理显存肯定省了大半”，或者“32K 序列长度才占十来 GiB 显存，按理不该 OOM”。真正把字节数拉一张清单、跟着每一层前向算一遍生命周期，许多直觉会当场翻过来。</p>
+    <p>评估 LLM 推理与训练架构的收益，必须从第一性原理计算 HBM 容量占用（Capacity）与 HBM 访存带宽（Bandwidth）（Kipply, 2022；DeepMind JAX Scaling Book）。本文整理静态分片权重、动态 KV Cache、Loop 带宽悖论以及 32K Prefill 瞬时激活峰值与 Chunked Prefill IO 代价的精确算术模型。</p>
 
     <div class="tb-roadmap" aria-label="本文阅读路线图">
       <div class="tb-roadmap-head">READING MAP · 全文脉络导览</div>
       <div class="tb-roadmap-grid">
-        <a class="tb-roadmap-item" href="#sec-1"><span class="tb-roadmap-num">01</span><span>2T MoE 在 BF16 / FP8 / INT4 下的集群卡数账</span></a>
-        <a class="tb-roadmap-item" href="#sec-2"><span class="tb-roadmap-num">02</span><span>8B/70B/2T/MLA 与 300K 上下文极速心算公式</span></a>
-        <a class="tb-roadmap-item" href="#sec-3"><span class="tb-roadmap-num">03</span><span>32K Prefill 逐层张量生死与 FFN 峰值杀手</span></a>
-        <a class="tb-roadmap-item" href="#sec-4"><span class="tb-roadmap-num">04</span><span>Chunked Prefill 如何削平瞬时峰值（不减 KV）</span></a>
+        <a class="tb-roadmap-item" href="#sec-1"><span class="tb-roadmap-num">01</span><span>SI/IEC 换算、TP/EP 分片式与混合精度 AdamW 字节分解</span></a>
+        <a class="tb-roadmap-item" href="#sec-2"><span class="tb-roadmap-num">02</span><span>权重-KV 交叉点闭式解与 Loop HBM 容量/带宽分辨</span></a>
+        <a class="tb-roadmap-item" href="#sec-3"><span class="tb-roadmap-num">03</span><span>TP 分片下 70B 32K Prefill 算子级激活生命周期表</span></a>
+        <a class="tb-roadmap-item" href="#sec-4"><span class="tb-roadmap-num">04</span><span>Chunked Prefill 二次 KV 重读 (N²/2C)κ 与 C ≥ B_crit</span></a>
       </div>
     </div>
 
     <hr>
 
-    <h3 id="sec-1"><span class="ch-idx">01</span>静态权重与卡数：摆下一个 2T MoE 模型要几台机器？</h3>
-    <p>到了 2T（$2\times 10^{12}$）参数量级，模型几乎清一色采用 <strong>MoE</strong> 结构。虽然每个 token 前向只挑几十 B 激活参数计算，可为了避免生成时从硬盘临时往显存里倒腾权重，全部 2T 参数依然必须完整常驻在 GPU 显存中：</p>
-    $$\text{权重显存} = \text{参数量} \times \text{每参数字节数}$$
-    <p>按硬件厂商常用的十进制（$1\text{ TB} = 1000\text{ GB}$；换成二进制 $\text{TiB}$ 大约再乘 $0.93$）：BF16 每参数 2 Bytes，整包约 <strong>4 TB</strong>；主流线上推理切到 FP8（1 Byte/参数）约 <strong>2 TB</strong>；压到极限 INT4 / FP4（0.5 Bytes/参数）时，裸权重约 <strong>1 TB</strong>，加上各分组缩放因子与零点元数据实际占 <strong>约 1.1 TB</strong>。</p>
-    <p>算采购卡数时，不能只按“总显存 ÷ 单卡显存”取下限。机器需要按 <strong>8 卡整机</strong> 配齐张量并行（TP）与专家并行（EP），同时预留 10%–20% 给系统底噪与在线 KV Cache：</p>
+    <h3 id="sec-1"><span class="ch-idx">01</span>静态权重显存、SI/IEC 单位制与 TP/EP 分布式分片</h3>
+    <p>计算集群容量前必须严格区分十进制（SI）与二进制（IEC）换算比例：</p>
+    $$1\text{ GB} = 10^9\text{ B} \approx \mathbf{0.9313\text{ GiB}}, \qquad 1\text{ TB} = 10^{12}\text{ B} \approx \mathbf{0.9095\text{ TiB}} \approx 0.91\text{ TiB}$$
+    <p>对于总参数 $P = 2\times 10^{12}$（2T）的稀疏 MoE 模型，尽管每 token 仅激活其中数十 B 参数，为避免在线读取存储介质带来的微秒–毫秒级 IO 阻塞，全部 2T 权重必须常驻 GPU HBM。按 SI 十进制计：BF16（$2\text{ B/param}$）整包权重约 $4\text{ TB}$（$\approx 3.64\text{ TiB}$）；主流 FP8（$1\text{ B/param}$）约 $2\text{ TB}$（$\approx 1.82\text{ TiB}$）；INT4/FP4（$0.5\text{ B/param}$）裸权重约 $1\text{ TB}$，计入分组缩放因子与零点元数据（如 128-element 分组 FP16 scale 占额外 $\approx 6\text{--}10\%$）后总计约 <strong>$1.1\text{ TB}$</strong>（$\approx 1.00\text{ TiB}$）。</p>
+    <p>真实多卡部署并非简单的标量除法，单卡实际分担的静态内存随<strong>张量并行度 $T_p$</strong> 与<strong>专家并行度 $E_p$</strong> 按结构划分：</p>
+    $$M_{\text{weight/gpu}} = \frac{M_{\text{dense}}}{T_p} + \frac{M_{\text{MoE}}}{T_p \cdot E_p}, \qquad M_{\text{KV/gpu}} = \frac{M_{\text{KV, total}}}{T_p}$$
+    <p>当采用 DP+EP 分离部署时，稠密 Attention 与 Embedding 参数会在各 EP Rank 间重复持有（仅按 $T_p$ 切分），而路由专家参数按 $T_p \cdot E_p$ 均分；上述 $M_{\text{KV/gpu}}$ 表达式假定 GQA 且满足 $T_p \le n_{\text{kv}}$（若 $T_p &gt; n_{\text{kv}}$ 或 MLA 未按数据并行切分注意力，KV 需在超出的 TP Rank 间复制）；预留 10%–20% 显存用于 CUDA Context（约 1–3 GB/进程）、CUDA Graph、PagedAttention 页表及 NCCL All-Reduce / All-to-All 中转缓冲，并以 8 卡整机向上取整对齐节点互联边界：</p>
 
     <div class="tb-table-wrap">
       <table class="tb-table">
         <thead>
           <tr>
-            <th>精度与权重规模</th>
-            <th>纯权重理论下限 (H100 80GB / H200 141GB / B200 192GB)</th>
-            <th>含常规 KV 与 10%–20% 缓冲的整机起步参考</th>
+            <th>精度与权重总量</th>
+            <th>纯权重容量理论下限（H100 80GB / H200 141GB / B200 192GB）</th>
+            <th>含系统底噪与在线 KV 池的 8 卡整机部署参考</th>
           </tr>
         </thead>
         <tbody>
           <tr>
             <td><strong>BF16 (~4.0 TB)</strong></td>
             <td>50 / 29 / 21 卡</td>
-            <td>目标 ~4.8 TB：H100 <strong>64 卡（8 机）</strong>；H200 <strong>40–48 卡</strong>；B200 <strong>32 卡（4 机）</strong></td>
+            <td>预算 ~4.8 TB：H100 <strong>64 卡（8 机）</strong>；H200 <strong>40–48 卡</strong>；B200 <strong>32 卡（4 机）</strong></td>
           </tr>
           <tr>
             <td><strong>FP8 (~2.0 TB)</strong></td>
             <td>25 / 15 / 11 卡</td>
-            <td>目标 ~2.6 TB：H100 <strong>32 卡（4 机起步）</strong>（高并发多配 48–64 卡）；H200 <strong>24 卡</strong>；B200 <strong>16 卡</strong></td>
+            <td>预算 ~2.6 TB：H100 <strong>32 卡（4 机起步）</strong>（高并发多配 48–64 卡）；H200 <strong>24 卡</strong>；B200 <strong>16 卡</strong></td>
           </tr>
           <tr>
             <td><strong>INT4 / FP4 (~1.1 TB)</strong></td>
             <td>14 / 8 / 6 卡</td>
-            <td>目标 ~1.5 TB：H100 <strong>24 卡（3 机）</strong>；H200 <strong>16 卡（2 机）</strong>（单机 1.12 TB 塞不下 KV）；B200 <strong>8 卡（单机）</strong></td>
+            <td>预算 ~1.5 TB：H100 <strong>24 卡（3 机）</strong>；H200 <strong>16 卡（2 机）</strong>；B200 <strong>8 卡（单机）</strong></td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <p>真实线上实例往往比右栏摆得更宽：为了配合 EP 并行与 PD 分离拉高大 Batch 吞吐，集群会多出大片显存专喂 KV Cache。至于如果要<strong>训练</strong>这么一台 2T 模型，混合精度下仅 FP32 主权重、梯度和 AdamW 一阶/二阶动量静态状态就占约 <strong>16 Bytes / 参数</strong>（光静态状态约 <strong>32 TB</strong>），叠上训练激活往往需要数千张卡。</p>
+    <p>至于<strong>混合精度训练</strong>（以 ZeRO/FSDP 分片前总静态状态计），各分量字节数精确相加为：$\mathbf{2\text{ B}}$（BF16 工作权重）$+ \mathbf{2\text{ B}}$（BF16 梯度）$+ \mathbf{4\text{ B}}$（FP32 主权重）$+ \mathbf{4\text{ B}}$（AdamW 一阶动量 $m$）$+ \mathbf{4\text{ B}}$（AdamW 二阶动量 $v$）$= \mathbf{16\text{ B/param}}$（若采用 FP32 梯度累加缓冲则为 $\mathbf{18\text{ B/param}}$）。对于 2T 模型，光静态训练状态（权重 + 梯度 + 优化器）即达 $32\text{ TB}$–$36\text{ TB}$，需千卡集群通过 FSDP/EP 切分承载。</p>
 
     <hr>
 
-    <h3 id="sec-2"><span class="ch-idx">02</span>KV Cache 公式，以及权重和 KV 到底谁是大头？</h3>
-    <p>和权重不同，KV Cache 体积与总参是 8B 还是 2T 没有直接因果，它只看注意力机制（GQA vs. MLA）、层数 $L$、长度和并发量：</p>
-    $$\mathrm{KV}_{\text{GQA}} = 2 \times L \times n_{\text{kv}} \times d_{\text{head}} \times b, \qquad \mathrm{KV}_{\text{MLA}} = L \times (d_c + d_R) \times b$$
-    <p>（上式中 $b$ 为精度字节数：BF16 取 2，FP8 取 1。）把 <strong>LLaMA-3 8B</strong>（32 层、GQA-8、头维 128；BF16 权重 16 GiB，4-bit 约 4 GiB；单 token BF16 KV 占 $2\times 32\times 8\times 128\times 2 = \mathbf{128\text{ KiB}}$）扔进三个真实场景里对照：</p>
+    <h3 id="sec-2"><span class="ch-idx">02</span>KV 交叉点闭式公式与 Loop 带宽悖论</h3>
+    <p>单 token KV Cache 体积 $\kappa$ 取决于层数 $L$、Attention 构型（GQA vs. MLA）及存储字节宽 $b_{\text{kv}}$，与模型总参数量 $P$ 无直接关系：</p>
+    $$\kappa_{\text{GQA}} = 2 L n_{\text{kv}} d_{\text{head}} b_{\text{kv}}, \qquad \kappa_{\text{MLA}} = L (d_c + d_R) b_{\text{kv}}$$
+    <p>令总驻留 KV Cache 与静态权重相等（$B \cdot S \cdot \kappa = P \cdot b_w$），立即得到权重主导与 KV 主导的<strong>闭式交叉总 token 预算 $(B \cdot S)^*$</strong>：</p>
+    $$(B \cdot S)^* = \frac{P \cdot b_w}{\kappa}$$
+    <p>以实际 <strong>LLaMA-3 8.03B</strong>（32 层、GQA-8、$d_{\text{head}}=128$）为例：精确 BF16 权重为 $8.03\times 10^9 \times 2\text{ B} = 16.06\text{ GB} \approx \mathbf{15.0\text{ GiB}}$（4-bit 裸权重约 $\mathbf{4.0\text{ GiB}}$），BF16 下 $\kappa_{\text{GQA}} = 2\times 32\times 8\times 128\times 2 = \mathbf{128\text{ KiB/token}}$。代入交叉点公式得 $(B \cdot S)^*_{\text{BF16}} \approx 120\text{K}$ tokens（按 4-bit 裸权重 $4.0\text{ GiB}$ 计则为 $\mathbf{32\text{K}}$ tokens）。下表在 4-bit 栏以理想 <code>4.0 GiB</code> 裸权重对比三种负载：</p>
 
     <div class="tb-table-wrap">
       <table class="tb-table">
         <thead>
           <tr>
-            <th>场景</th>
+            <th>服务负载</th>
             <th>权重显存</th>
             <th>KV Cache (BF16)</th>
-            <th>谁是大头？</th>
-            <th>若 Loop 将权重压至 1/4（但每轮独立存 KV）</th>
+            <th>主导项占比</th>
+            <th>若 Loop 将权重缩为 1/4（但独立存 KV）</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><strong>A. 端侧单人短对话</strong>（$B=1$, 4K）</td>
-            <td>16 GiB <em>(4-bit 约 4 GiB)</em></td>
+            <td><strong>A. 端侧单人短对话</strong>（$B=1, S=4\text{K}$）</td>
+            <td>~15.0 GiB <em>(4-bit 裸重 ~4.0 GiB)</em></td>
             <td><strong>0.5 GiB</strong></td>
-            <td>权重占 97%</td>
-            <td>按 4-bit 算总显存从 $4.5\text{ GiB} \to 1.5\text{ GiB}$，直降 <strong>66.7%</strong></td>
+            <td>权重占 ~97%</td>
+            <td>按 4-bit 计：$4.5\text{ GiB} \to 1.5\text{ GiB}$，总显存降 <strong>66.7%</strong></td>
           </tr>
           <tr>
-            <td><strong>B. 单人读长文档</strong>（$B=1$, 128K）</td>
-            <td>16 GiB</td>
-            <td><strong>16 GiB</strong></td>
-            <td>五五开</td>
-            <td>BF16 总显存从 $32\text{ GiB} \to 20\text{ GiB}$（降 37.5%）</td>
+            <td><strong>B. 单人长文档</strong>（$B=1, S=128\text{K}$）</td>
+            <td>~15.0 GiB</td>
+            <td><strong>16.0 GiB</strong></td>
+            <td>接近 1 : 1 交叉</td>
+            <td>总显存 $31.0\text{ GiB} \to 19.75\text{ GiB}$（降 36.3%）</td>
           </tr>
           <tr>
-            <td><strong>C. 云端高并发</strong>（$B=64$, 每人 16K）</td>
-            <td>16 GiB</td>
-            <td><strong>128 GiB</strong></td>
-            <td>KV 占 ~89%</td>
-            <td>总显存只从 $144\text{ GiB} \to 132\text{ GiB}$（仅省 8.3%）</td>
+            <td><strong>C. 云端高并发</strong>（$B=64, S=16\text{K}$）</td>
+            <td>~15.0 GiB</td>
+            <td><strong>128.0 GiB</strong></td>
+            <td>KV 占 ~90%</td>
+            <td>总显存 $143.0\text{ GiB} \to 131.75\text{ GiB}$（仅省 7.9%）</td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <p>数字摊开之后一目了然：到了云端高并发或超长文场景，如果朴素 Loop 每轮依然老实存一份全长 KV，省下那点权重显存马上会被 KV Cache 淹没。再顺手把几个典型配置在 <strong>300K 上下文</strong>（二进制 $300\times 1024 = 307{,}200\text{ tokens}$）下的 KV 规模列在同一张表里：</p>
+    <div class="tb-callout is-warn">
+      <div class="tb-callout-label">CAPACITY VS. BANDWIDTH · Loop 省 HBM 容量但不省 Decode HBM 带宽</div>
+      <p>在 Low-Batch 自回归生成阶段，算子处于 HBM Memory-Bandwidth-Bound 区间。由于 Loop 共享核心权重 $M_W / R$（通常为数 GB 级）远远超出 GPU L2 缓存容量（H100 L2 仅 $50\text{ MB}$），因此每一轮迭代 $t=1,\dots,R$ 仍必须完整穿过 HBM 重新流式加载一遍共享权重！<strong>生成单 token 所耗费的总 HBM 权重读取流量依然等于 $R \cdot (M_W / R) = M_W$</strong>，不会因参数共享而自动提升单请求 Decode 速度。</p>
+    </div>
+
+    <p>对照不同架构在二进制 <strong>$300\text{K} = 300\times 1024 = 307{,}200\text{ tokens}$</strong>（$B=1$）下的纯 KV 占用（混合架构如 Qwen3-Next / Kimi Linear 仅在 $1/4$ 全注意力层维护全长 KV）：</p>
 
     <div class="tb-table-wrap">
       <table class="tb-table">
@@ -189,7 +198,7 @@
             <td>58.6 GiB</td>
           </tr>
           <tr>
-            <td><strong>2T 模型 MLA 路线</strong>（100 层压至 576 维）</td>
+            <td><strong>2T 模型 MLA 路线</strong>（100 层, 576 维）</td>
             <td>112.5 KiB</td>
             <td><strong>33.0 GiB</strong></td>
             <td>16.5 GiB</td>
@@ -204,22 +213,71 @@
       </table>
     </div>
 
-    <p><em>（注：若是 Qwen3-Next 或 Kimi K3 这类 3:1 混合模型，全量 KV 只存在于 1/4 的层中，显存还可以大幅下砍。）</em></p>
-
     <div class="tb-callout is-intuition">
-      <div class="tb-callout-label">RULE OF THUMB · 300K KV 极速心算（严分十进制与二进制）</div>
-      <p>常见 $d_{\text{head}}=128$ 的 BF16 GQA 模型，单层单 KV 头每 token 占 $2\times 128\times 2 = 512\text{ Bytes}$。<br>
-      按<strong>十进制 $300{,}000\text{ tokens}$</strong> 计：$300{,}000\times 512 / 10^9 = \mathbf{0.1536\text{ GB}}$ /（层 · KV 头）；<br>
-      按<strong>二进制 $300\times 1024 = 307{,}200\text{ tokens}$</strong> 计：$307{,}200\times 512 / 1024^3 = \mathbf{0.1465\text{ GiB}}$ /（层 · KV 头）。拿 70B 验算：$80 \times 8 \times 0.1465 \approx \mathbf{93.8\text{ GiB}}$，开 FP8 直接除以 2。</p>
+      <div class="tb-callout-label">ARITHMETIC RULE · 300K KV 极速心算（严分十进制 SI 与二进制 IEC）</div>
+      <p>常见 $d_{\text{head}}=128$ 的 BF16 GQA 模型，单层单 KV 头每 token 占 $2\times 128\times 2 = 512\text{ B}$：<br>
+      十进制 <strong>$300{,}000\text{ tokens}$</strong>：$300{,}000 \times 512 / 10^9 = \mathbf{0.1536\text{ GB}}$ /（层 · KV 头）；<br>
+      二进制 <strong>$307{,}200\text{ tokens}$</strong>：$307{,}200 \times 512 / 1024^3 = \mathbf{0.1465\text{ GiB}}$ /（层 · KV 头）。验算 70B：$80 \times 8 \times 0.1465 \approx \mathbf{93.8\text{ GiB}}$。</p>
     </div>
 
     <hr>
 
-    <h3 id="sec-3"><span class="ch-idx">03</span>32K Prefill 显存显微镜：临时草稿 vs. 持久缓存</h3>
-    <p>除了权重和 KV Cache，跑推理时还要预留两类经常被漏算的显存：一是 CUDA Context（初始化算子库即占 ~1–3 GB）、vLLM/SGLang 的 CUDA Graph 与页表、以及多卡 NCCL 中转缓冲；二是 Prefill 期间吞下全句时瞬间膨胀的<strong>临时激活值（Activations）</strong>。</p>
+    <h3 id="sec-3"><span class="ch-idx">03</span>TP 分片视角下的 32K Prefill 激活生命周期</h3>
+    <p>跟踪 <strong>80 层 70B GQA-8 模型</strong>（$d=8192$、64 Q 头、8 KV 头、SwiGLU $d_{\text{ffn}}=28672$、BF16）处理 $N = 32{,}768$ tokens 时的算子级内存生命周期。因为 70B BF16 权重约 $140\text{ GB}$ 需在 TP=$T_p$（如 $T_p=4,8$）卡间切分，列并行激活张量在单卡物理占用亦按 $1/T_p$ 切分：</p>
+
+    <div class="tb-table-wrap">
+      <table class="tb-table">
+        <thead>
+          <tr>
+            <th>算子阶段（第 $\ell$ 层，$N=32{,}768$）</th>
+            <th>张量形态（聚合）</th>
+            <th>生命周期特性</th>
+            <th>总聚合占用 / 单卡分片（TP=$T_p$）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>输入残差态 $X$ 与 $Q$ 投影</strong></td>
+            <td>$[N, 8192]$</td>
+            <td>瞬时激活（随算随释）</td>
+            <td>各 $512\text{ MiB}$（$Q$ 按 $1/T_p$ 分片）</td>
+          </tr>
+          <tr>
+            <td><strong>KV 投影写入</strong></td>
+            <td>$2\times [N, 1024]$</td>
+            <td><strong>跨层持久驻留至会话结束</strong></td>
+            <td>$128\text{ MiB/层}$（80 层累计 <strong>$10\text{ GiB}$</strong>；单卡 $10/T_p\text{ GiB}$）</td>
+          </tr>
+          <tr>
+            <td><strong>FlashAttention（SRAM 分块）</strong></td>
+            <td>片上分块 $[B_r, B_c]$</td>
+            <td>规避 $[64, N, N]$ 分数矩阵（BF16 $128\text{ GiB}$ / FP32 $256\text{ GiB}$）</td>
+            <td>输出 $512\text{ MiB}$；无 $O(N^2)$ 全局显存分配</td>
+          </tr>
+          <tr>
+            <td><strong>SwiGLU Gate + Up 升维</strong></td>
+            <td>$2\times [N, 28672]$</td>
+            <td><strong>单层瞬时峰值核心</strong>（未融合再添中间积 $1.75\text{ GiB}$）</td>
+            <td>Gate $1.75\text{ GiB}$ + Up $1.75\text{ GiB}$，聚合峰值约 <strong>$4.5\text{--}5\text{ GiB}$</strong>（单卡 $\div T_p$）</td>
+          </tr>
+          <tr>
+            <td><strong>MoE Top-8 路由缓冲区</strong></td>
+            <td>$[N \cdot 8, d_{\text{ffn}}]$</td>
+            <td>若启用 MoE 分发复制</td>
+            <td>临时激活按 Top-$k$ 倍放缩（扩至 $262{,}144$ 行）</td>
+          </tr>
+          <tr>
+            <td><strong>LM Head 末层出口切片</strong></td>
+            <td>$[1, 8192]\times V_{128\text{K}}$</td>
+            <td>推理仅取最后一位（全算 logits 需 BF16 $8\text{ GiB}$ / FP32 $16\text{ GiB}$）</td>
+            <td>仅 <strong>$256\text{ KiB}$</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <figure class="tb-figure">
-      <svg class="tikz-svg" viewBox="0 0 780 285" role="img" aria-label="32K Prefill 单层临时激活峰值与跨层持久 KV Cache 生命周期示意图">
+      <svg class="tikz-svg" viewBox="0 0 800 290" role="img" aria-label="TP 分片下 32K Prefill 单层激活生命周期与持久 KV 累积图">
         <defs>
           <marker id="e6f1-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -229,71 +287,69 @@
           </marker>
         </defs>
 
-        <rect class="tz-outer" x="16" y="14" width="748" height="236" rx="18"/>
-        <text class="tz-label" x="34" y="38" font-size="11.5" font-weight="600">70B 模型 · 第 ℓ 层 32K Prefill 内存轨迹（32,768 tokens，BF16）</text>
+        <rect class="tz-outer" x="14" y="14" width="772" height="240" rx="18"/>
+        <text class="tz-label" x="32" y="38" font-size="11.5" font-weight="600">70B (TP=T_p 切分) · 第 ℓ 层 32K Prefill 张量生命周期（N = 32,768, BF16）</text>
 
-        <!-- Layer loop frame -->
-        <rect class="tz-inner" x="32" y="50" width="546" height="120" rx="13"/>
+        <rect class="tz-inner" x="28" y="50" width="564" height="122" rx="13"/>
 
-        <rect class="tz-node" x="46" y="84" width="84" height="44" rx="8"/>
-        <text class="tz-label" x="88" y="103" text-anchor="middle" font-size="10.5" font-weight="600">输入 X / Q</text>
-        <text class="tz-mono" x="88" y="118" text-anchor="middle" font-size="9.5">512 MiB</text>
+        <rect class="tz-node" x="42" y="84" width="84" height="46" rx="8"/>
+        <text class="tz-label" x="84" y="103" text-anchor="middle" font-size="10.5" font-weight="600">X / Q 投影</text>
+        <text class="tz-mono" x="84" y="119" text-anchor="middle" font-size="9">512 MiB (÷T_p)</text>
 
-        <path class="tz-edge" d="M 130 106 L 160 106" marker-end="url(#e6f1-arr)"/>
+        <path class="tz-edge" d="M 126 107 L 154 107" marker-end="url(#e6f1-arr)"/>
 
-        <!-- Attention + FlashAttention -->
-        <rect class="tz-op" x="162" y="74" width="144" height="62" rx="9"/>
-        <text class="tz-op-text" x="234" y="96" text-anchor="middle" font-size="11.5">FlashAttention</text>
-        <text class="tz-sub" x="234" y="112" text-anchor="middle" font-size="9">SRAM 分块躲过 128 GiB</text>
-        <text class="tz-mono" x="234" y="126" text-anchor="middle" font-size="9">产出 K,V: 128 MiB</text>
+        <rect class="tz-op" x="156" y="74" width="154" height="64" rx="9"/>
+        <text class="tz-op-text" x="233" y="95" text-anchor="middle" font-size="11">FlashAttention</text>
+        <text class="tz-sub" x="233" y="111" text-anchor="middle" font-size="8.5">SRAM 分块, 避免 O(N²) 显存</text>
+        <text class="tz-mono" x="233" y="126" text-anchor="middle" font-size="9">K,V: 128 MiB/层 (÷T_p)</text>
 
-        <!-- Persist down arrow to KV Cache pool -->
-        <path class="tz-edge-op" d="M 234 136 L 234 184" marker-end="url(#e6f1-arr-op)"/>
-        <rect class="tz-node" x="128" y="186" width="448" height="48" rx="9"/>
-        <text class="tz-label" x="352" y="206" text-anchor="middle" font-size="11" font-weight="600">持久 HBM KV Cache 池（跨 80 层持续累加，对话结束前不释放）</text>
-        <text class="tz-mono" x="352" y="222" text-anchor="middle" font-size="9.5">80 层 × 128 MiB/层 = 10 GiB（长上下文真大头）</text>
+        <path class="tz-edge-op" d="M 233 138 L 233 184" marker-end="url(#e6f1-arr-op)"/>
+        <rect class="tz-node" x="108" y="186" width="484" height="50" rx="9"/>
+        <text class="tz-label" x="350" y="207" text-anchor="middle" font-size="11" font-weight="600">持久 HBM KV Cache 池（跨 80 层线性累加，对话完成前常驻）</text>
+        <text class="tz-mono" x="350" y="224" text-anchor="middle" font-size="9.5">Σ K,V = 80 × 128 MiB = 10 GiB 聚合（单卡 10 / T_p GiB）</text>
 
-        <path class="tz-edge" d="M 306 106 L 340 106" marker-end="url(#e6f1-arr)"/>
+        <path class="tz-edge" d="M 310 107 L 340 107" marker-end="url(#e6f1-arr)"/>
 
-        <!-- SwiGLU Peak (Amber Warn) -->
-        <rect class="tz-warn" x="342" y="70" width="152" height="70" rx="9"/>
-        <text class="tz-warn-text" x="418" y="92" text-anchor="middle" font-size="11">SwiGLU FFN 峰值</text>
-        <text class="tz-sub" x="418" y="109" text-anchor="middle" font-size="9.5">Gate 1.75G + Up 1.75G</text>
-        <text class="tz-mono" x="418" y="125" text-anchor="middle" font-size="9.5">单层临时峰值 ~4.5–5 GiB</text>
+        <rect class="tz-warn" x="342" y="70" width="174" height="70" rx="9"/>
+        <text class="tz-warn-text" x="429" y="90" text-anchor="middle" font-size="10.5">SwiGLU FFN 瞬时峰值</text>
+        <text class="tz-sub" x="429" y="106" text-anchor="middle" font-size="9">Gate 1.75G + Up 1.75G (÷T_p)</text>
+        <text class="tz-mono" x="429" y="122" text-anchor="middle" font-size="9">聚合峰值 ~4.5–5 GiB，出层即释</text>
 
-        <path class="tz-edge" d="M 494 106 L 526 106" marker-end="url(#e6f1-arr)"/>
-        <rect class="tz-node" x="528" y="84" width="40" height="44" rx="7"/>
-        <text class="tz-sub" x="548" y="104" text-anchor="middle" font-size="9.5">出层</text>
-        <text class="tz-sub" x="548" y="118" text-anchor="middle" font-size="9">释放</text>
+        <path class="tz-edge" d="M 516 107 L 542 107" marker-end="url(#e6f1-arr)"/>
+        <rect class="tz-node" x="544" y="84" width="38" height="46" rx="7"/>
+        <text class="tz-sub" x="563" y="104" text-anchor="middle" font-size="9">出层</text>
+        <text class="tz-sub" x="563" y="118" text-anchor="middle" font-size="9">复用</text>
 
-        <!-- Recycle arrow for temporary activations -->
-        <path class="tz-edge-muted" d="M 548 84 L 548 60 L 88 60 L 88 82" marker-end="url(#e6f1-arr)"/>
-        <rect class="tz-label-bg" x="200" y="51" width="230" height="16" rx="4"/>
-        <text class="tz-sub" x="315" y="62" text-anchor="middle" font-size="9.5">~5 GiB 草稿纸出层立即回收复用，不跨层累加</text>
+        <path class="tz-edge-muted" d="M 563 84 L 563 60 L 84 60 L 84 82" marker-end="url(#e6f1-arr)"/>
+        <rect class="tz-label-bg" x="196" y="51" width="256" height="16" rx="4"/>
+        <text class="tz-sub" x="324" y="62" text-anchor="middle" font-size="9">瞬时激活内存池按单层最宽张量封顶，不随层数 L 累加</text>
 
-        <!-- LM Head slice at right -->
-        <path class="tz-edge" d="M 578 106 L 616 106" marker-end="url(#e6f1-arr)"/>
-        <rect class="tz-node" x="618" y="76" width="130" height="62" rx="9"/>
-        <text class="tz-label" x="683" y="98" text-anchor="middle" font-size="11" font-weight="600">LM Head 末尾切片</text>
-        <text class="tz-mono" x="683" y="114" text-anchor="middle" font-size="9.5">[1, 8192] × V_128K</text>
-        <text class="tz-sub" x="683" y="129" text-anchor="middle" font-size="9">仅 256 KiB（全量算需 8 GiB）</text>
+        <path class="tz-edge" d="M 592 107 L 622 107" marker-end="url(#e6f1-arr)"/>
+        <rect class="tz-node" x="624" y="74" width="146" height="64" rx="9"/>
+        <text class="tz-label" x="697" y="96" text-anchor="middle" font-size="10.5" font-weight="600">LM Head 末位切片</text>
+        <text class="tz-mono" x="697" y="113" text-anchor="middle" font-size="9">[1, 8192] × V_128K = 256 KiB</text>
+        <text class="tz-sub" x="697" y="129" text-anchor="middle" font-size="8.5">避免全量算 logits 耗 8–16G</text>
 
-        <text class="tz-caption" x="390" y="272" text-anchor="middle" font-size="13">图 1 · 32K Prefill 临时激活与持久 KV Cache 的生命周期差异</text>
+        <text class="tz-caption" x="400" y="276" text-anchor="middle" font-size="13">图 1 · 32K Prefill 瞬时激活峰值（÷ T_p 逐层复用）与持久 KV（× L 累加）生命周期</text>
       </svg>
-      <figcaption>图面展示 80 层 70B GQA-8（$d=8192, d_{\text{ffn}}=28672$）处理 32,768 个词时的单层内存流向。</figcaption>
+      <figcaption>前向计算中瞬时激活缓冲区随层释放并被下一层复用（不跨层累乘），真正随层数 $L$ 线性堆积的是持久 KV Cache。</figcaption>
     </figure>
-
-    <p>把每块显存的生死写实算出来就很直观：算 Attention 时多亏 FlashAttention 在片上 SRAM 分块流式计算，直接避开了 $[64, 32768, 32768]$ 高达 <strong>128 GiB</strong> 的打分方阵炸弹，只把 <strong>128 MiB</strong> 的 $K, V$ 写入持久池。真正让显存瞬间冲顶的反而是后面的 <strong>SwiGLU FFN</strong>——Gate 分支 `[32768, 28672]` 吃 <strong>1.75 GiB</strong>，Up 分支再吃 <strong>1.75 GiB</strong>，加上残差与乘积缓冲，一瞬间顶到 <strong>~4.5–5 GiB</strong>（若换作 MoE Top-8 路由，32K 词被复制重排成 $262{,}144$ 份送去专家，路由缓冲区还会再扩数倍）。</p>
-    <p>幸好这 ~5 GiB 草稿纸出第 1 层立即清空复用，80 层跑完仍旧只有 5 GiB 峰值，并不会 80 倍累乘；而每层存进持久区的 128 MiB KV 会顺着层数硬加到 <strong>10 GiB</strong>。结尾出口框架只需切最后一个位置 `[1, 8192]` 进词表头，花区区 <strong>256 KiB</strong>（如果粗心拿全部 32K 位置去乘词表，结尾一瞬间还会多冒 8 GiB 无用显存）。</p>
 
     <hr>
 
-    <h3 id="sec-4"><span class="ch-idx">04</span>Chunked Prefill：把 5 GiB 削成 300 MiB 的切香肠技巧</h3>
-    <p>单条 32K 峰值 5 GiB 勉强兜得住，如果线上同时打进 8 条 32K 请求（总提示词 256K），或者单篇输入长达 256K，FFN 临时草稿会同比冲破 40 GiB 并立刻引发 OOM。</p>
-    <p>Sarathi-Serve / vLLM V1 / SGLang 普遍启用的 <strong>Chunked Prefill（分块预填充）</strong>，做法干脆利落：既然临时激活峰值直接正比于单次吃进来的词数，那就不再一口吞下 32K，而是切成 <strong>16 块、每块 `2048` 词</strong> 依次喂入。</p>
+    <h3 id="sec-4"><span class="ch-idx">04</span>Chunked Prefill：削平峰值背后的二次 KV 重读代价</h3>
+    <p>当请求批大小进一步增至 8 条 32K（总 token 256K）或单序列长至 256K 时，单层 SwiGLU 激活缓冲区会同比飙升至 $40\text{ GiB}$ 聚合峰值以上触发 OOM。<strong>Chunked Prefill</strong>（如 Sarathi-Serve，Agrawal et al., 2024）将长度为 $N$ 的输入切分为 $M = N / C$ 个等长块（例：$N=32{,}768$ 拆为 $16$ 块 $\times$ $C=2048$）依次步进执行，将瞬时 FFN 峰值按比例缩减至 $1/M$（聚合峰值从 $\sim 5\text{ GiB}$ 压至 <strong>$\sim 300\text{ MiB}$</strong>）；此外，在调度周期内可将正在生成的 Decode token 并入计算块中共同推进，避免长 Prefill 独占核心导致在线用户的 Inter-Token Latency（ITL / TPOT）尖刺。</p>
+    <p>但在 Roofline 与显存带宽视角下，Chunked Prefill 包含三项明确的系统代偿边界：</p>
+    <ol>
+      <li><strong>持久 KV 总量完全不变</strong>：所有块执行完毕后，HBM 中驻留的依然是完整的 $10\text{ GiB}$ 持久 KV；</li>
+      <li><strong>引发二次方级的历史 KV HBM 重读流量</strong>：处理第 $m$ 块（$m=1,\dots,M$）时，注意力算子必须从 HBM 重复读取前 $m-1$ 块的历史持久 KV Cache，全过程累计从 HBM 读取的 KV 总字节数由一次线性扫描膨胀为：
+        $$\text{Total KV Read Bytes} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$
+      </li>
+      <li><strong>块大小下界约束 $C \ge B_{\text{crit}}$</strong>：每次处理子块均须重读一遍全部 $M_W$ 模型权重（累计 $M \cdot M_W$ Bytes）。若切块过小导致 $C &lt; B_{\text{crit}}$（在 H100 BF16 上 $B_{\text{crit}} \approx 295$），Prefill 本身也会退化为受权重带宽卡死的 Memory-Bound 操作，同时恶化首字延迟（TTFT）与系统吞吐。</li>
+    </ol>
 
     <figure class="tb-figure">
-      <svg class="tikz-svg" viewBox="0 0 780 250" role="img" aria-label="Full Prefill 激活脉冲与 Chunked Prefill 削峰对照图">
+      <svg class="tikz-svg" viewBox="0 0 800 265" role="img" aria-label="Full Prefill 与 Chunked Prefill 的瞬时峰值、KV 重读 IO 与持久体积对比图">
         <defs>
           <marker id="e6f2-arr" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -303,53 +359,55 @@
           </marker>
         </defs>
 
-        <rect class="tz-outer" x="16" y="14" width="748" height="202" rx="18"/>
+        <rect class="tz-outer" x="14" y="14" width="772" height="214" rx="18"/>
 
-        <!-- Left: Full Prefill Spike -->
-        <rect class="tz-inner" x="30" y="30" width="286" height="172" rx="12"/>
-        <text class="tz-label" x="173" y="52" text-anchor="middle" font-size="11.5" font-weight="600">全量一口吞 32K：临时峰值易 OOM</text>
-        <rect class="tz-warn" x="58" y="68" width="230" height="62" rx="9"/>
-        <text class="tz-warn-text" x="173" y="92" text-anchor="middle" font-size="11">单批 32,768 tokens × 80 层</text>
-        <text class="tz-mono" x="173" y="112" text-anchor="middle" font-size="10">FFN 激活峰值：~5 GiB（8并发→40G）</text>
-        <path class="tz-edge" d="M 173 130 L 173 152" marker-end="url(#e6f2-arr)"/>
-        <rect class="tz-node" x="72" y="154" width="202" height="34" rx="7"/>
-        <text class="tz-mono" x="173" y="175" text-anchor="middle" font-size="10">最终持久 KV Cache：10 GiB</text>
+        <!-- Left: Full Prefill -->
+        <rect class="tz-inner" x="28" y="30" width="276" height="184" rx="12"/>
+        <text class="tz-label" x="166" y="52" text-anchor="middle" font-size="11.5" font-weight="600">Full Prefill (N = 32,768)：高瞬时峰值</text>
+        <rect class="tz-warn" x="48" y="68" width="236" height="62" rx="9"/>
+        <text class="tz-warn-text" x="166" y="91" text-anchor="middle" font-size="10.5">单次送入全长 N × 80 层</text>
+        <text class="tz-mono" x="166" y="110" text-anchor="middle" font-size="9.5">聚合 FFN 激活峰值 ~5 GiB (8并发→40G)</text>
+        <path class="tz-edge" d="M 166 130 L 166 156" marker-end="url(#e6f2-arr)"/>
+        <rect class="tz-node" x="58" y="158" width="216" height="38" rx="7"/>
+        <text class="tz-mono" x="166" y="181" text-anchor="middle" font-size="9.5">持久 KV Cache：10 GiB (读取 1 遍权重)</text>
 
         <!-- Right: Chunked Prefill -->
-        <rect class="tz-inner" x="332" y="30" width="416" height="172" rx="12"/>
-        <text class="tz-label" x="540" y="52" text-anchor="middle" font-size="11.5" font-weight="600">Chunked Prefill：拆成 16 块 × 2048 词（削平峰值）</text>
+        <rect class="tz-inner" x="318" y="30" width="454" height="184" rx="12"/>
+        <text class="tz-label" x="545" y="52" text-anchor="middle" font-size="11.5" font-weight="600">Chunked Prefill：切分 M=16 块 × C=2048（削平峰值，换取重读 IO）</text>
 
-        <rect class="tz-op" x="350" y="72" width="110" height="52" rx="8"/>
-        <text class="tz-op-text" x="405" y="94" text-anchor="middle" font-size="10.5">Chunk 1 (1..2048)</text>
-        <text class="tz-mono" x="405" y="111" text-anchor="middle" font-size="9">峰值仅 ~300 MiB</text>
+        <rect class="tz-op" x="334" y="68" width="124" height="54" rx="8"/>
+        <text class="tz-op-text" x="396" y="90" text-anchor="middle" font-size="10">Chunk 1 (1..2048)</text>
+        <text class="tz-mono" x="396" y="108" text-anchor="middle" font-size="9">峰值降至 ~300 MiB</text>
 
-        <path class="tz-edge-op" d="M 460 98 L 494 98" marker-end="url(#e6f2-arr-op)"/>
+        <path class="tz-edge-op" d="M 458 95 L 486 95" marker-end="url(#e6f2-arr-op)"/>
 
-        <rect class="tz-op" x="496" y="72" width="132" height="52" rx="8"/>
-        <text class="tz-op-text" x="562" y="94" text-anchor="middle" font-size="10.5">Chunk 2 (2049..4096)</text>
-        <text class="tz-sub" x="562" y="111" text-anchor="middle" font-size="9">读 Chunk 1 KV + 写自己</text>
+        <rect class="tz-op" x="488" y="68" width="154" height="54" rx="8"/>
+        <text class="tz-op-text" x="565" y="90" text-anchor="middle" font-size="10">Chunk 2 (2049..4096)</text>
+        <text class="tz-sub" x="565" y="108" text-anchor="middle" font-size="8.5">读历史 KV + 追加 Chunk 2 KV</text>
 
-        <path class="tz-edge-op" d="M 628 98 L 656 98" marker-end="url(#e6f2-arr-op)"/>
-        <rect class="tz-node" x="658" y="76" width="76" height="44" rx="8"/>
-        <text class="tz-mono" x="696" y="102" text-anchor="middle" font-size="10.5">… Chunk 16</text>
+        <path class="tz-edge-op" d="M 642 95 L 672 95" marker-end="url(#e6f2-arr-op)"/>
+        <rect class="tz-node" x="674" y="72" width="82" height="46" rx="8"/>
+        <text class="tz-mono" x="715" y="94" text-anchor="middle" font-size="9.5">… Chunk 16</text>
+        <text class="tz-sub" x="715" y="109" text-anchor="middle" font-size="8">+ Decode 搭车</text>
 
-        <!-- Interleaved decode + Identical KV -->
-        <path class="tz-edge" d="M 540 124 L 540 152" marker-end="url(#e6f2-arr)"/>
-        <rect class="tz-node" x="362" y="154" width="356" height="34" rx="7"/>
-        <text class="tz-mono" x="540" y="175" text-anchor="middle" font-size="10">持久 KV 总量不变（等价 10 GiB），可顺带混入 Decode 不卡在线用户</text>
+        <path class="tz-edge" d="M 545 122 L 545 148" marker-end="url(#e6f2-arr)"/>
+        <rect class="tz-node" x="336" y="150" width="418" height="48" rx="7"/>
+        <text class="tz-mono" x="545" y="169" text-anchor="middle" font-size="9.5">持久 KV 仍为 10 GiB；Decode (AI≈1) 并入算力受限块消除 ITL 尖刺</text>
+        <text class="tz-warn-text" x="545" y="187" text-anchor="middle" font-size="9.5">代价：历史 KV HBM 重读量 ≈ (N² / 2C)·κ，且须保持 C ≥ B_crit</text>
 
-        <text class="tz-caption" x="390" y="236" text-anchor="middle" font-size="13">图 2 · Chunked Prefill 对瞬时峰值与持久 KV 影响的严格边界</text>
+        <text class="tz-caption" x="400" y="250" text-anchor="middle" font-size="13">图 2 · Chunked Prefill 瞬时激活峰值压缩与二次方 KV 重读代价权衡</text>
       </svg>
-      <figcaption>Chunked Prefill 只把临时激活峰值从 ~5 GiB 削成 ~300 MiB，持久 KV 总占用（10 GiB）一字节未变。</figcaption>
+      <figcaption>分块计算用二次方级别的历史 KV 重读流量 $(N^2/2C)\kappa$ 与 $M$ 次权重读取换取 $M\times$ 的峰值激活收缩与平稳的 ITL 延迟分布。</figcaption>
     </figure>
 
-    <p>分块运行之后，每块 2048 词走完 80 层把 KV 写进显存后，临时峰值立刻缩到了原来的 1/16（<strong>~300 MiB</strong>）；第 2 块计算 Attention 时只需顺手读出显存里存好的第 1 块 KV 再追加第 2 块即可，框架还能在块间隙里夹带几十个正在 Decode 的请求同批运行，避免长文把在线用户体验饿死。</p>
-    <p>千万记住这招的边界：<strong>Chunked Prefill 削平的只是临时激活峰值，对最终躺进显存里的持久 KV Cache 总量（10 GiB）一字节都没省</strong>。真正决定万字长文和高并发天花板的，依然是持久 KV Cache。收官篇<a href="../llm-architecture-07/">第 07 篇</a>专门拆解怎么从模型底层数学（SWA / 线性注意力 / YOCO）和 Loop 专项（G-SWA / PLT / FlashLoop）两头把持久 KV 砍下来。</p>
+    <p>由于临时激活问题已可由 Chunked Prefill 与 FlashAttention 有效边界化，决定万字长下文吞吐天花板的真正核心仍然是持久 KV Cache 本身。收官篇（<a href="../llm-architecture-07/">第 07 篇</a>）转向系统剖析压缩持久 KV 的主流序列混合器（SWA / GDN / KDA / YOCO），并推导 Loop 架构专用的 LSE 合并、G-SWA、PLT 因果移位与 FlashLoop 残差量化账本。</p>
 
     <hr>
 
     <h3 id="references"><span class="ch-idx">Ref</span>References</h3>
     <ol class="tb-refs">
+      <li>Kipply (2022). <em>Transformer Inference Arithmetic</em>. <a href="https://kipp.ly/transformer-inference-arithmetic/" target="_blank" rel="noopener">kipp.ly/transformer-inference-arithmetic</a></li>
+      <li>Google DeepMind (2024). <em>How to Scale Your Model: A Systems View of LLMs on TPUs</em>. <a href="https://jax-ml.github.io/scaling-book/" target="_blank" rel="noopener">jax-ml.github.io/scaling-book</a></li>
       <li>Tri Dao et al. (2022). <em>FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</em>. <a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">arXiv:2205.14135</a></li>
       <li>Woosuk Kwon et al. (2023). <em>Efficient Memory Management for Large Language Model Serving with PagedAttention</em> (vLLM). <a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arXiv:2309.06180</a></li>
       <li>Amey Agrawal et al. (2024). <em>Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve</em> (Chunked Prefill). <a href="https://arxiv.org/abs/2403.02310" target="_blank" rel="noopener">arXiv:2403.02310</a></li>
