@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>Shrinking KV Cache for Long Contexts and Loops / 怎么把长上下文和循环推理的 KV Cache 压下来 · Feiyang Liu</title>
-  <meta name="description" content="Why YOCO&#x27;s 30× prefill speedup is not from halving layers, how two lines of log-sum-exp fuse local and global attention, and how PLT and FlashLoop fix looped KV bloat.">
-  <meta property="og:title" content="Shrinking KV Cache for Long Contexts and Loops / 怎么把长上下文和循环推理的 KV Cache 压下来">
-  <meta property="og:description" content="Why YOCO&#x27;s 30× prefill speedup is not from halving layers, how two lines of log-sum-exp fuse local and global attention, and how PLT and FlashLoop fix looped KV bloat.">
+  <title>KV Cache Compression for Long-Context and Looped Inference / 长上下文与循环推理中的 KV Cache 压缩 · Feiyang Liu</title>
+  <meta name="description" content="Comparing sliding-window attention, linear recurrences, and YOCO&#x27;s cross-layer sharing, then deriving exact two-branch LSE merging, Parallel Loop Transformer batching, and FlashLoop residual quantization.">
+  <meta property="og:title" content="KV Cache Compression for Long-Context and Looped Inference / 长上下文与循环推理中的 KV Cache 压缩">
+  <meta property="og:description" content="Comparing sliding-window attention, linear recurrences, and YOCO&#x27;s cross-layer sharing, then deriving exact two-branch LSE merging, Parallel Loop Transformer batching, and FlashLoop residual quantization.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/kv-efficient-architectures-and-loop-cache/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
 </head>
 <body>
 <main class="page">
@@ -29,7 +29,7 @@
 
   <header class="post-head">
     <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (11)</a>
-    <h1 id="post-title">Shrinking KV Cache for Long Contexts and Loops</h1>
+    <h1 id="post-title">KV Cache Compression for Long-Context and Looped Inference</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
       <button type="button" data-lang="en" aria-pressed="true">English</button>
@@ -39,19 +39,19 @@
 
   <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
-      <li><a href="#zh-s1">1. 三类基础序列混合器的 KV 体积对比</a></li>
-      <li><a href="#zh-s2">2. YOCO：跨层只保留 1 份 KV，为什么 Prefill 提速 $30.3\times$？</a></li>
-      <li><a href="#zh-s3">3. Loop 推理专用机制：LSE 合并、G-SWA、PLT 与 FlashLoop</a></li>
-      <li><a href="#zh-s4">4. 通用模型省 KV 生态的三条边界</a></li>
+      <li><a href="#zh-s1">1. 三类基础序列混合器的状态体积与保真度边界</a></li>
+      <li><a href="#zh-s2">2. YOCO：跨层只缓存 1 份 KV，如何兑现 $30.3\times$ Prefill 加速？</a></li>
+      <li><a href="#zh-s3">3. 专为循环推理设计的四套机制：LSE 合并、G-SWA、PLT 与 FlashLoop</a></li>
+      <li><a href="#zh-s4">4. 通用大模型的三条工业界 KV 管理边界</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
   <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
-      <li><a href="#en-s1">1. Sequence Mixers Compared: Full Attention vs. SWA vs. Linear States</a></li>
-      <li><a href="#en-s2">2. YOCO: One Shared Cache Across Layers, and Why Prefill Drops $30.3\times$</a></li>
-      <li><a href="#en-s3">3. Loop-Specific KV &amp;amp; Bandwidth Techniques</a></li>
-      <li><a href="#en-s4">4. Practical Boundaries Across General KV-Serving</a></li>
+      <li><a href="#en-s1">1. Bounded-State Mixers and the Hybrid Crossover Point</a></li>
+      <li><a href="#en-s2">2. YOCO: One Global KV Cache and the Source of Its $30.3\times$ Prefill Speedup</a></li>
+      <li><a href="#en-s3">3. Loop-Specific KV and Bandwidth Designs: LSE Merge, G-SWA, PLT, and FlashLoop</a></li>
+      <li><a href="#en-s4">4. Three Practical Boundaries in General KV Cache Management</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </nav>
@@ -59,55 +59,65 @@
   <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
-      <li><a href="#zh-s1">1. 三类基础序列混合器的 KV 体积对比</a></li>
-      <li><a href="#zh-s2">2. YOCO：跨层只保留 1 份 KV，为什么 Prefill 提速 $30.3\times$？</a></li>
-      <li><a href="#zh-s3">3. Loop 推理专用机制：LSE 合并、G-SWA、PLT 与 FlashLoop</a></li>
-      <li><a href="#zh-s4">4. 通用模型省 KV 生态的三条边界</a></li>
+      <li><a href="#zh-s1">1. 三类基础序列混合器的状态体积与保真度边界</a></li>
+      <li><a href="#zh-s2">2. YOCO：跨层只缓存 1 份 KV，如何兑现 $30.3\times$ Prefill 加速？</a></li>
+      <li><a href="#zh-s3">3. 专为循环推理设计的四套机制：LSE 合并、G-SWA、PLT 与 FlashLoop</a></li>
+      <li><a href="#zh-s4">4. 通用大模型的三条工业界 KV 管理边界</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
   <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
-      <li><a href="#en-s1">1. Sequence Mixers Compared: Full Attention vs. SWA vs. Linear States</a></li>
-      <li><a href="#en-s2">2. YOCO: One Shared Cache Across Layers, and Why Prefill Drops $30.3\times$</a></li>
-      <li><a href="#en-s3">3. Loop-Specific KV &amp;amp; Bandwidth Techniques</a></li>
-      <li><a href="#en-s4">4. Practical Boundaries Across General KV-Serving</a></li>
+      <li><a href="#en-s1">1. Bounded-State Mixers and the Hybrid Crossover Point</a></li>
+      <li><a href="#en-s2">2. YOCO: One Global KV Cache and the Source of Its $30.3\times$ Prefill Speedup</a></li>
+      <li><a href="#en-s3">3. Loop-Specific KV and Bandwidth Designs: LSE Merge, G-SWA, PLT, and FlashLoop</a></li>
+      <li><a href="#en-s4">4. Three Practical Boundaries in General KV Cache Management</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>在前面显存算术和 Prefill IO 分析里能看到两个直接的问题：一是在长序列或高并发服务里，真正撑满 HBM 的往往不是权重而是持久 KV Cache；二是朴素的 Loop 模型虽然靠共享权重削掉了参数量，推理时却照旧存了 $R$ 份全长 KV，单请求 Decode 还要把核心权重从 HBM 重读 $R$ 遍。</p>
+<p>综合<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">第 8 篇显存算术</a>与<a href="../prefill-activations-and-chunked-io/?lang=zh">第 9 篇 Prefill 显存分析</a>得到的结论十分一致：第一，当并发或上下文突破几万词元后，真正占满系统 HBM 的不是模型权重，而是随层数与序列长度线性扩张的持久 KV Cache；第二，朴素权重循环虽然缩小了物理参数文件，却依然为 $R$ 轮迭代各自写满全长 KV Cache，同时在单请求解码期被迫将核心权重从 HBM 重复流式加载 $R$ 遍。</p>
 
-<p>这篇先把主流的 KV 压缩思路（SWA、线性状态与 YOCO）摆在同一张对照表上，再专门梳理解决 Loop 缓存与带宽难题的几套具体机制：两路精确 LSE 合并、G-SWA、PLT 以及 FlashLoop。</p>
+<p>为了同时应对这两个限制，架构研究者分别沿着“削减序列内部的状态规模”、“削减跨物理层缓存副本数”以及“复用轮间状态与错位批处理”三条路径设计了一系列压缩机制。本文先将三类基础序列混合器置于同一张度量坐标系中比较，再深入拆解 YOCO 的 $30.3\times$ 预填充加速机理，最后聚焦于直接服务于 Loop 架构的四套专用方案：精确两行 LSE 合并、G-SWA、Parallel Loop Transformer（PLT）以及 FlashLoop。</p>
 
 <hr>
 
-<h3 id="zh-s1">1. 三类基础序列混合器的 KV 体积对比</h3>
+<h3 id="zh-s1">1. 三类基础序列混合器的状态体积与保真度边界</h3>
+
+<p>所有压缩长文本状态的尝试，归根结底都是在<strong>驻留显存体积、计算复杂度与精确远距检索能力</strong>三者之间重新划定平衡点：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>维度</th><th>Full Softmax</th><th>滑动窗口 (SWA)</th><th>线性注意力 (Retention / GDN / KDA)</th></tr></thead>
+    <thead><tr><th>维度</th><th>全连接 Softmax 注意力</th><th>滑动窗口注意力（SWA）</th><th>线性注意力与状态空间（RetNet / GDN / KDA）</th></tr></thead>
     <tbody>
-      <tr><td><strong>状态驻留体积</strong></td><td>随全长线性增长 $O(N)$</td><td>环形覆盖，上限 $W$ 行，$O(1)$</td><td>固定矩阵大小 $d_k \times d_v$，$O(1)$</td></tr>
-      <tr><td><strong>Prefill / Decode 算力</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(N W)$ / $O(W)$</td><td>Prefill $O(N C^2 + N C d + N d^2)$（Chunked WY）/ Decode $O(d^2)$</td></tr>
-      <tr><td><strong>精确检索保真度</strong></td><td>支持任意距离精确键值检索</td><td>视野限最近 $W$ 个词</td><td>受有限正交槽位 $d_k$ 约束</td></tr>
+      <tr><td><strong>状态驻留复杂度</strong></td><td>随上下文长度线性增长 $O(N)$</td><td>固定尺寸环形缓冲区，$O(W)$ 即 $O(1)$</td><td>固定维度关联状态矩阵 $d_k \times d_v$，$O(1)$</td></tr>
+      <tr><td><strong>Prefill / Decode 算力</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(NW)$ / $O(W)$</td><td>Prefill $O(NC^2 + NCd + Nd^2)$（Chunked WY）/ Decode $O(d^2)$</td></tr>
+      <tr><td><strong>任意距离检索保真度</strong></td><td>支持任意位置精确键值回查</td><td>仅能直接检索最近 $W$ 个词元</td><td>写入容量受限于正交特征槽位数 $d_k$</td></tr>
     </tbody>
   </table>
 </div>
 
-<p>按 $n_h=32,\; d_k=d_v=128$ 的 FP32 状态矩阵计，单层线性状态占用 <strong>$2\text{ MiB/layer}$</strong>；相比之下，GQA-8（$n_{\text{kv}}=8$）BF16 KV Cache 每词每层仅占 <strong>$4\text{ KiB}$</strong>。所以线性注意力的容量优势是在序列长度 <strong>$N &gt; 512$ tokens</strong> 之后才超过 GQA-8 的——这也是 Qwen3-Next（<code>3 GDN + 1 Full</code>）和 Kimi Linear（<code>3 KDA + 1 NoPE MLA</code>）选择 3:1 混用的原因之一。</p>
+<p>做一笔精确的容量交叉核算可以帮助理解为什么近年的前沿长文本架构普遍采用混合层比例（Hybrid Ratio）而不是纯线性替换：以每层 $n_h = 32$ 个注意头、头维 $d_k = d_v = 128$ 的 FP32 递推状态矩阵计，单层线性注意力状态体积精确为 $32 \times 128 \times 128 \times 4\text{ B} = \mathbf{2\text{ MiB/layer}}$（保持常数不随长度增加）。作为对照，采用 GQA-8（$n_{\text{kv}} = 8, d_{\text{head}} = 128$）的 BF16 全注意层每多 1 个词元单层消耗 $2 \times 8 \times 128 \times 2\text{ B} = \mathbf{4\text{ KiB/token}}$。</p>
+
+<p>因此，两者单层状态体积恰好相等的临界长度为 $2\text{ MiB} / 4\text{ KiB} = \mathbf{512\text{ tokens}}$。只有当序列长度跨过 $512$ tokens 之后，线性注意力的常数显存优势才会显现，并在 32K–512K 窗口上把 GQA 拉开几个数量级的差距。然而因为纯线性固定矩阵在大量密集实体并发存储上存在容量干涉，生产级模型更倾向保留少量全注意层负责精确检索（“Needle-in-a-Haystack”式回查），其余层交由高吞吐递归结构处理——例如 <strong>Qwen3-Next</strong> 采用 <code>3 GDN + 1 Full Attention</code>，<strong>Kimi Linear</strong> 则以 <code>3 KDA + 1 NoPE MLA</code> 的 3:1 比例组合两者长处。</p>
 
 <hr>
 
-<h3 id="zh-s2">2. YOCO：跨层只保留 1 份 KV，为什么 Prefill 提速 $30.3\times$？</h3>
+<h3 id="zh-s2">2. YOCO：跨层只缓存 1 份 KV，如何兑现 $30.3\times$ Prefill 加速？</h3>
 
-<p>微软提出的 <strong>YOCO（Sun et al., 2024）</strong> 不压缩单层 KV 维度，而是直接削掉<strong>跨层缓存数量</strong>：它把 $L$ 层对半拆开，前半段 <strong>Self-Decoder</strong> 运行 $O(N)$ 注意力变体（如 RetNet 或 SWA）且只在第 $L/2$ 层导出<strong>全网唯一一份</strong>全局键值 $(K^{(L/2)}, V^{(L/2)})$；后半段 <strong>Cross-Decoder</strong> 全部改为交叉注意力，所有层共同读取这同一份中心 KV。</p>
+<p>如果不改写单层内部的注意机制，还有一条沿着<strong>层深方向（depth-wise）</strong>直接砍掉缓存份数的路径：微软提出的 <strong>YOCO（You Only Cache Once，Sun et al., 2024）</strong>。它将整网 $L$ 层对半划分为两组独立组件：前半段 <strong>Self-Decoder</strong>（$1 \dots L/2$ 层）内部运行 $O(N)$ 线性或滑窗序列混合器（如 Retention 或 SWA），并在第 $L/2$ 层末尾导出<strong>整张网络唯一需要持久化保存的全局键值表 $(K^{(L/2)}, V^{(L/2)})$</strong>；后半段 <strong>Cross-Decoder</strong>（$L/2 + 1 \dots L$ 层）则完全取消跨词元自注意力，全部改造成 Cross-Attention 层，共享读取前端产出的这同一份全局 KV Cache。显存总量直接从 $L$ 份压成 1 份（外加前半段可忽略的 $O(1)$ 滑窗状态）。</p>
 
-<p>很多人第一反应会以为论文报告的 <strong>512K Prefill 提速 $30.3\times$（180 秒降到不到 6 秒）</strong> 是因为“砍掉一半计算层数”。其实算一下就知道层数砍半最多提速 2 倍，真正的关键在于交叉注意力的因果依赖结构：后半段不含跨词自注意力，因此对于任何位置 $j &lt; N$ 和后半段层 $\ell, \ell' &gt; L/2$，交叉导数 $\frac{\partial h_N^{(\ell)}}{\partial h_j^{(\ell')}} = 0$。这意味着在推理 Prefill 阶段计算最后一个位置的表征时，<strong>历史前缀完全不需要送进后 $L/2$ 层计算前向更新</strong>——前半段用 $O(N)$ 跑完 512K 上下文存好唯一 KV，后半段只需用末位 Query $q_N$ 对这份 KV 做一遍 $O(N)$ 扫描即可，从根本上消除了全网 $L$ 层的 $O(N^2)$ Prefill 开销。</p>
+<p>论文给出的一个核心实测数字是：<strong>在 512K 上下文长度下，Prefill 阶段耗时从 180 秒降到不到 6 秒，实现 $30.3\times$ 加速</strong>。不少读者直觉上会猜测“把一半层改成交叉注意、再少存 KV，计算大约省了一半（约 $2\times$）”，但这显然解释不了三十倍以上的量级跨越。</p>
 
-<p>不过它也有三条明确限制：进入逐词 Decode 后仍要完整跑完所有 $L$ 层的权重计算，单字生成延迟几乎不减少；全局语境完全经由 $L/2$ 处单一瓶颈层汇总，容量受制于前半段深度；而把跨层共享单一全局缓存直接套到权重共享 Loop 模型上时，开源复现常观察到会损失多轮反复修正特征的增益。</p>
+<p>真正起作用的是交叉注意力的<strong>因果信息依赖消除</strong>：在没有跨位置自注意力的后半段 Cross-Decoder 中，第 $t$ 个词元在第 $\ell &gt; L/2$ 层的隐状态计算只查询全局键值 $(K^{(L/2)}, V^{(L/2)})$ 和自身向量的线性/FFN 变换，绝不读取任何其他位置 $j \neq t$ 在后半段层中产生的中间隐状态 $h_j^{(\ell')}$。因此对于任意历史位置 $j &lt; N$ 与后半段任意两层 $\ell, \ell' &gt; L/2$，交叉偏导严格为零：</p>
+
+<p>$$\frac{\partial h_N^{(\ell)}}{\partial h_j^{(\ell')}} = 0 \qquad (\forall j &lt; N,\; \ell, \ell' &gt; L/2)$$</p>
+
+<p>这个看似抽象的零偏导在推理工程里有着极直接的含义：<strong>当系统在 Prefill 阶段只需要预测紧接上下文末尾第 $N+1$ 个词时，整段长达 512K 的历史前缀词元在算完第 $L/2$ 层并写入那唯一一份 $(K^{(L/2)}, V^{(L/2)})$ 后，任务就已经彻底结束，根本不需要把 512K 历史词元继续送入后 $L/2$ 层做前向传播</strong>！后半段在 Prefill 阶段只需拿着末尾最后一个查询向量 $q_N$ 去交叉扫描这份缓存即可。前端 $O(N)$ 扫描配后端单向量 $O(N)$ 读表，彻底绕开了全网 $L$ 层的二次方计算。</p>
+
+<p>当然，YOCO 在工程上也明确划出了三条适用边界：第一，进入逐词自回归 Decode 后，当前生成的每一个新词仍须走完后半段全部 Cross-Attention 与宽 FFN 权重乘加，因此单请求生成阶段的计算延迟下降远不及 Prefill 显著；第二，全句语义完全经由第 $L/2$ 层唯一接口汇出，瓶颈表征质量高度受制于前半段浅层混合器的归纳能力；第三，如果尝试把“只缓存单层全局 KV”硬套进权重绑定循环模型，近年如 Universal YOCO（Sun et al., 2026）一类的尝试表明，不加区分地复用唯一缓存很容易抹除多轮迭代原本期望获得的跨层语义修正，需要更精细的轮间解耦机制才能挽回精度。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -170,20 +180,20 @@
       <text class="tz-sub" x="601" y="226" text-anchor="middle" font-size="9.5">（或 G-SWA 学习门控 gₜO₁ + (1−gₜ)O₂）</text>
     </svg>
   </div>
-  <figcaption>图 1：YOCO 跨层只缓存一份全局 KV，与 Loop 推理中全局加局部滑窗的两路 LSE/门控合并。</figcaption>
+  <figcaption>图 1：YOCO 跨层单全局缓存与 Loop 全局/局部滑窗的两路 LSE/门控合并。</figcaption>
 </figure>
 
 <hr>
 
-<h3 id="zh-s3">3. Loop 推理专用机制：LSE 合并、G-SWA、PLT 与 FlashLoop</h3>
+<h3 id="zh-s3">3. 专为循环推理设计的四套机制：LSE 合并、G-SWA、PLT 与 FlashLoop</h3>
 
-<p>如果把 32 层标准深度等价写成 <strong><code>8 物理层 × 4 轮</code> 的 Loop</strong>，朴素执行虽然把权重体积压掉 75%，仍然会写出 $8 \times 4 = 32$ 份全长 KV Cache。近期针对 Loop 推理的缓存和带宽设计主要从四个方向切入：</p>
+<p>将视线转回直接面对 Loop 模型的部署需求。假如我们用 <code>8 物理层 × 4 轮循环</code> 等价替代 32 层常规深网，如果沿用最朴素的逐轮写入策略，即便模型权重只剩 1/4，显存里依然照旧积累 $8 \times 4 = 32$ 份完整上下文 KV Cache，且单请求 Decode 还要把这 8 层权重从 HBM 扫读 4 遍。近期针对 Loop 架构提出的四套代表性改进分别从缓存精简和跨轮调度两个维度给出了具体解答：</p>
 
-<h4 id="zh-s3-1">3.1 精确两行 LSE 合并：只存第 1 轮全局 KV，后续轮改写局部分窗</h4>
+<h4 id="zh-s3-1">3.1 精确两行 LSE 合并（Log-Sum-Exp Fusion）</h4>
 
-<p>最直接的瘦身方法是在第 1 轮正常写满全长全局键值表 $K_{\text{global}} \in \mathbb{R}^{N\times d_k}$，而第 $r \ge 2$ 轮不再扩写全局缓存，只把结果写进一组与全局键集互补、长度为 $W$ 的局部滑窗 $K_{\text{local}}^{(r)}$（例如 $N=10{,}001,\; R=3,\; W=4$ 时，单层行数从 $30{,}003$ 骤降到 $10{,}009$）。</p>
+<p>减少循环 KV 的最直接切入点是区分“远距检索层”和“局部迭代精炼层”：在第 $r = 1$ 轮循环正常为所有词元建立并保存全长全局键值缓存 $K_{\text{global}} \in \mathbb{R}^{N \times d_k}$；从第 $r \ge 2$ 轮起不再向全局表追加新行，而只在每层维护一块与全局索引互补的固定宽度局部滑窗 $K_{\text{local}}^{(r)}$（窗长 $W$）。在 $N = 10{,}001,\; R = 3,\; W = 4$ 的测试实例中，单物理层须存的键值总行数直接从朴素的 $30{,}003$ 行压至 $10{,}001 + 2\times 4 = \mathbf{10{,}009}$ 行。</p>
 
-<p>查询时需要同时参考“远期全局 KV”和“当前轮局部滑窗”。工程上完全不需要在显存里把两块不连续的张量拷贝拼接到一起——只要各自调一遍标准 FlashAttention，分别取回输出以及对数和指数缩放量 $(O_1, m_1 = \mathrm{LSE}_1)$ 和 $(O_2, m_2 = \mathrm{LSE}_2)$。根据全局 Softmax 分母恒等式 $\exp(m_{\text{tot}}) = e^{m_1} + e^{m_2}$，精准联合输出只需两行 Sigmoid 权重线性相加：</p>
+<p>前向计算注意力时，新查询 $q$ 需要联合检索“全局远期键值”与“本轮局部窗口”。一个常见误解是必须把显存位置不连续的两块张量先拷贝拼接再喂进 Softmax。事实上，在分别独立调用两次标准 FlashAttention 算子后，算子会顺带返回局部输出张量以及各自的缩放对数分母 $(O_1, m_1 = \mathrm{LSE}_1)$ 与 $(O_2, m_2 = \mathrm{LSE}_2)$。利用对数和指数恒等式 $e^{m_{\text{tot}}} = e^{m_1} + e^{m_2}$，全局精准联合输出不过是两次输出按标量 Sigmoid 权重线性加权，在数学上与拼接后整体重算 Softmax <strong>完全零误差等价</strong>：</p>
 
 <p>$$\begin{aligned}
 w_1 &= \frac{e^{m_1}}{e^{m_1} + e^{m_2}} = \frac{1}{1 + e^{-(m_1 - m_2)}} = \sigma(m_1 - m_2), \qquad w_2 = \sigma(m_2 - m_1), \\
@@ -192,28 +202,28 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">数值验证</span>
-  <p><strong>数值验算</strong>：如果全局支路 $m_1 = 10.0$、局部支路 $m_2 = 8.0$，那么 $m_1 - m_2 = 2.0$，权重 $w_1 = \sigma(2.0) = \frac{1}{1 + e^{-2}} \approx \mathbf{0.8808}$，$w_2 = \mathbf{0.1192}$。无需拼接任何大张量，结果与整张拼表算出的注意力完全精确等价。</p>
+  <p><strong>手算核对</strong>：假定全局支路输出与缩放对数为 $O_1 = 2.0,\; m_1 = 10.0$，局部滑窗支路为 $O_2 = 6.0,\; m_2 = 8.0$。差值 $m_1 - m_2 = 2.0$，代入 Sigmoid 得 $w_1 = \sigma(2.0) = \frac{1}{1 + e^{-2}} \approx \mathbf{0.8808}$，$w_2 = 1 - w_1 \approx \mathbf{0.1192}$，精确融合输出即为 $O_{\text{exact}} = 0.8808 \times 2.0 + 0.1192 \times 6.0 = \mathbf{2.4768}$，无需任何多余全局张量拷贝。</p>
 </div>
 
-<h4 id="zh-s3-2">3.2 G-SWA：用数据依赖门控替换精准 LSE</h4>
+<h4 id="zh-s3-2">3.2 G-SWA：以特征依赖门控修正长序列 LSE 漂移</h4>
 
-<p>在 <strong>Parallel Loop Transformer</strong> 论文中同步提出的 <strong>G-SWA</strong>，把上面精确的 $\sigma(m_1 - m_2)$ 替换成基于当前特征算出的显式门控 $g_t = \sigma(w_g^\top h_t)$，输出写为 $O_{\text{G-SWA}} = g_t O_1 + (1 - g_t) O_2$。</p>
+<p>虽然 LSE 合并在有限长度下数值精确，但 <strong>Parallel Loop Transformer（Wu et al., 2025）</strong> 论文同时指出其在超长序列上的动态偏差隐患：随着上下文总长 $N$ 扩大，全局支路的对数和分母 $m_1 = \log\sum_{j=1}^N \exp(q^\top k_j / \sqrt{d})$ 会自然呈现出近似 $\mathcal{O}(\log N)$ 的基准抬升。根据上面的权重式 $w_2 = \sigma(m_2 - m_1)$，这一抬升会随着对话变长把局部精细滑窗的权重占比越压越小。为此作者提出 <strong>G-SWA（Gated Sliding Window Attention）</strong>，改用基于当前隐藏态计算出的可学习门控标量 $g_t = \sigma(w_g^\top h_t)$ 替代固有对数差值，写出 $O_{\text{G-SWA}} = g_t O_1 + (1 - g_t) O_2$，使局部修正权重不再被动随 $N$ 衰减。当然，这种改动将门控与表示分布深层耦合进预训练参数里，不像 LSE 那样能直接免训练用于既有检查点。</p>
 
-<p>这一改动背后的考量是：长上下文下全局分支的累加对数分母 $m_1 = \log\sum_{j=1}^N \exp(q^\top k_j/\sqrt{d})$ 会随长度大致按 $\mathcal{O}(\log N)$ 增长，按精确 LSE 计算时，局部滑窗的权重 $\sigma(m_2 - m_1)$ 会随长度变长自然被压小；用可学习的门控直接接管两者比重，能让模型在超长输入下依然保留局部精细表达。代价是它属于训练时学出来的参数耦合，无法免训练直接替换已训完模型的 LSE 合并逻辑。</p>
+<h4 id="zh-s3-3">3.3 PLT：时空错位批处理突破单请求 HBM 权重读取瓶颈</h4>
 
-<h4 id="zh-s3-3">3.3 PLT：错位并发解开单请求的 HBM 带宽瓶颈</h4>
+<p><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">第 8 篇</a>遗留的关键瓶颈是：单请求 $B = 1$ 下循环核心仍然装不进 $50\text{ MB}$ L2，把核心循环 $R$ 遍总计读出的 HBM 权重字节依然等于 $R \times (M_W / R) = M_W$。<strong>PLT（Parallel Loop Transformer, Wu et al., 2025）</strong> 用一种简洁的<strong>流水线式错位批处理</strong>改写了循环执行图，从调度层化解这一访存困局：</p>
 
-<p>在<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">第 8 篇显存算术</a>里我们看到，单请求 Decode 下把模型压缩成 $M_W/R$ 并不会减少从 HBM 读取的权重字节数（因为核心依然装不进 L2，$R$ 轮总读取仍等于 $M_W$）。</p>
+<p>在生成第 $t+1$ 个词元的同一次 GPU 前向传播中，调度器把 3 个连续相邻位置处于不同迭代步的状态拼成同一批尺寸为 $R$ 的输入张量并发推进：当前最新位置 $x_t$ 进入第 1 轮循环计算 $h_t^{(1)}$，前一位置的状态 $h_{t-1}^{(1)}$ 并行运行第 2 轮得到 $h_{t-1}^{(2)}$，再前一个位置的状态 $h_{t-2}^{(2)}$ 同步执行第 3 轮算出 $h_{t-2}^{(3)}$；随后把三组在序列因果方向均合法的潜向量聚合投影去预测 $x_{t+1}$。于是 GPU 在单个吐词步内<strong>只需要跨越 HBM 总线完整流式读取 1 遍缩小的物理核心权重 $M_W / R$</strong>（配合仅首轮维护的全局 KV），就能把 $R$ 个不同循环轮次打包喂满矩阵乘单元，将单请求权重访存量实打实压缩至非循环等价深度的 $1/R$。需要付出的架构妥协则是最新传入的词元 $x_t$ 尚未经过深层迭代——仅经历了 1 轮特征抽取就参与当前步联合预测，等效依赖结构略微变浅。</p>
 
-<p><strong>PLT（Parallel Loop Transformer，Wu et al., 2025）</strong> 用一种时空错位调度的办法直接绕开了这个矛盾：在生成第 $t$ 个词的同一次前向传播里，GPU 把 3 个相邻位置的不同循环轮次打包进同一个 Batch 并发处理——最新词元 $x_t$ 跑第 1 轮输出 $h_t^{(1)}$，前一词元 $x_{t-1}$ 的状态 $h_{t-1}^{(1)}$ 同步跑第 2 轮输出 $h_{t-1}^{(2)}$，再前一个位置跑第 3 轮输出 $h_{t-2}^{(3)}$，最后汇总这三条在因果律上都已算完的轨道去联合预测 $x_{t+1}$。这么一来，GPU 在这 1 步里<strong>只需从 HBM 流式读取 1 遍缩小的核心权重 $M_W/R$（以及首轮全局 KV）</strong>，就能把这 $R$ 路轮次并发算完，权重访存耗时相比同有效深度的非循环模型直接降到了 $1/R$。它的明确妥协是改动了常规逐词递推的计算图依赖，最新输入的词元 $x_t$ 只经过 1 轮浅特征提取便直接参与当下预测。</p>
+<h4 id="zh-s3-4">3.4 FlashLoop：面向预训练模型的高相关轮间残差量化</h4>
 
-<h4 id="zh-s3-4">3.4 FlashLoop：免训练的轮间残差量化与 Lazy Skip</h4>
+<p>针对已经预训完、不便再改动计算图重训的模型，<strong>FlashLoop（Yang, Liu et al., 2026）</strong> 在检查 Loop 潜状态轨迹后抓住了更强的局部规律：同一个词元在相邻循环轮次 $r$ 与 $r+1$ 之间生成的 Key 与 Value 高度相似，轮间更新仅是在基准向量上的微弱修正。文章实测示例显示，当第 1 轮原始向量 $K^{(1)} = [12.43, -8.71, 3.15, 0.42]$ 数值跨度（动态范围）高达 $21.14$ 时，相邻轮次差值 $\Delta K = K^{(2)} - K^{(1)} = [+0.01, 0.00, +0.05, -0.01]$ 的跨度直接萎缩到仅 <strong>$0.06$</strong>（动态范围缩小超过 $350\times$）。</p>
 
-<p>针对已经预训完的 Loop 模型，<strong>FlashLoop（Yang, Liu et al., 2026）</strong> 观察到同一词元在不同循环步之间生成的 Key 和 Value 高度相关——相邻两轮的数值几乎只作微调。例如某一维第 1 轮 $K^{(1)} = [12.43, -8.71, 3.15, 0.42]$ 数值跨度高达 $21.14$，而轮间残差 $\Delta K = K^{(2)} - K^{(1)} = [+0.01, 0.00, +0.05, -0.01]$ 跨度瞬间掉到仅 <strong>$0.06$</strong>（缩小超过 $350\times$）。于是只需用标准 FP16 保存基准第 1 轮，后续各轮只按小组非对称量化保存轮间残差 $\Delta K, \Delta V$：</p>
+<p>利用这一性质，FlashLoop 在推理期免训练保存全精度 FP16 的基准第 1 轮缓存，后续第 $r \ge 2$ 轮只对极窄的轮间增量 $\Delta K, \Delta V$ 按每组 $G$ 个通道执行极低比特非对称量化（附加一组 FP16 缩放与零点元数据，每组共分摊 $32\text{ bit}$）：</p>
 
 <p>$$\hat{q} = \mathrm{round}\!\left(\frac{\Delta K - z}{s}\right), \qquad z = \min(\Delta K), \qquad s = \frac{\max(\Delta K) - \min(\Delta K)}{2^b - 1}, \qquad b_{\text{eff}} = b + \frac{32}{G}$$</p>
 
-<p>其中每 $G$ 个元素分摊一组 FP16 <code>scale</code> 与 FP16 <code>zero-point</code>（合计 32 bit 元数据）。按 2-bit、组大小 $G=64$ 计算，有效位宽为 $2.5\text{ bit}$；对 $R=4$ 轮 Loop 而言，仅残差量化就能把 KV 体积从 $4\times 16=64\text{ bit}$ 降到 $16 + 3\times 2.5 = 23.5\text{ bit}$（约 <strong>$2.72\times$ 压缩</strong>）。论文报告的更高比例压缩（最高 <strong>$6\times$ KV 压缩、$1.64\times$ 推理加速</strong>），则是在深层步骤当 $|\Delta|$ 低于阈值时直接跳过该 token 状态更新的 <strong>Lazy Updates</strong> 带来的；实际部署还需把量化解码和解包 kernel 开销一并算在延时内。</p>
+<p>以 $b = 2\text{-bit}$、分组大小 $G = 64$ 核算，实际有效平均位宽仅为 $2 + 32/64 = \mathbf{2.5\text{ bit}}$。对于一个 $R = 4$ 轮循环的模型而言，单纯应用轮间残差量化就把多轮总 KV 体积从 $4 \times 16 = 64\text{ bit}$ 压降至 $16 + 3 \times 2.5 = 23.5\text{ bit}$（净 <strong>$\mathbf{2.72\times}$ 压缩</strong>）。在此基础上，若在深层循环检测到某些词元的残差幅值 $|\Delta|$ 已低于阈值时直接跳过当步投影与状态写回（<strong>Lazy Updates</strong>），论文在基准配置上实测获得了最高 <strong>$6\times$ KV 体积削减与 $1.64\times$ 端到端推理加速</strong>。部署时需要权衡的则是残差解包解码融合内核对计算微调与缓存管理带来的工程复杂度。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -297,22 +307,22 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
       <text class="tz-warn-text" x="622" y="228" text-anchor="middle" font-size="9.5">|Δ| &lt; τ ? → Lazy Skip (最高 6× KV)</text>
     </svg>
   </div>
-  <figcaption>图 2：PLT 跨时间步与跨循环轮的错位批处理网格，以及 FlashLoop 的残差量化与 Lazy Skip。</figcaption>
+  <figcaption>图 2：PLT 时空错位批处理网格与 FlashLoop 残差量化及 Lazy Skip 路径。</figcaption>
 </figure>
 
 <hr>
 
-<h3 id="zh-s4">4. 通用模型省 KV 生态的三条边界</h3>
+<h3 id="zh-s4">4. 通用大模型的三条工业界 KV 管理边界</h3>
 
-<p>抛开 Loop 模型特有的跨轮复用结构，工业界常规大模型在 KV 管理上大致守着三条清晰边界：</p>
+<p>将视野回到不依赖权重共享的常规稠密和 MoE 模型，生产级推理系统在管理海量 KV Cache 时通常恪守三条清晰的技术边界：</p>
 
 <ol>
-  <li><strong>低比特分组量化（KIVI 等）</strong>：实测表明 Key 的离群通道集中在固定维度特征上、Value 的异常主要按单个词元分布，因此 KIVI（Liu et al., 2024）采用 Key-per-Channel / Value-per-Token 非对称 2-bit 量化并配合小窗口 FP16 残差缓冲；工程上目前最普及的折中是直接使用原生的 FP8 KV Cache。</li>
-  <li><strong>有损驱逐类方法（StreamingLLM / H₂O / SnapKV）</strong>：虽然能在基准测试上截断内存，但在需要严格精确回顾的代码、数学和长文档分析里极少默认打开——一旦早期的关键变量定义或条件假设因得分偏低被删掉，后续推理就再也找不回来了。</li>
-  <li><strong>无损系统级调度（PagedAttention / RadixAttention / 分级卸载）</strong>：目前生产级推理系统依然是以零精度损失的页表防碎片、前缀树跨请求复用和 CPU/NVMe 异步分层卸载作为主干。</li>
+  <li><strong>原位低比特分组量化（以 KIVI 与原生 FP8 为主）</strong>：<strong>KIVI（Liu et al., 2024）</strong> 实测指出注意力键张量（Key）的异常离群值高度集中于固定特征通道维，而值张量（Value）的幅值波动则按单个词元分布，因此确立了 Key-per-Channel 与 Value-per-Token 分离的 2-bit 非对称量化方案并辅以近期 FP16 残差缓冲。在追求稳妥与硬件原生张量核兼容性的云端集群里，目前普及率最高、精度折损微乎其微的选择则是直接开启 <strong>FP8 KV Cache</strong>（立即将 $10\text{ GiB}$ 减半至 $5\text{ GiB}$）。</li>
+  <li><strong>谨慎使用有损注意力驱逐（StreamingLLM / H₂O / SnapKV）</strong>：基于注意力历史累计得分裁剪早期词元的驱逐法虽在部分榜单表现良好，但在代码仓库补全、数学证明以及长文档合约核对中极易触发不可逆的信息失忆——只要前面某一处关键变量初始化定义因早步关注较少而被驱逐出内存，后续所有推理都将彻底找不到原始依据，因此线上通用助手鲜少默认启用不可恢复的驱逐策略。</li>
+  <li><strong>以无损页表管理与跨介质卸载作压舱石</strong>：当代推理框架（vLLM <strong>PagedAttention</strong> 与 SGLang <strong>RadixAttention</strong>）将物理显存切片成固定大小的非连续页块消除外部/内部碎片，并利用前缀树跨会话免重算共享公共 System Prompt KV，再将极冷长历史异步卸载至大容量主机内存与 NVMe 闪存，构成了零精度退化的基础设施底座。</li>
 </ol>
 
-<p>说到底，目前还没有哪种单一压缩方法能够同时零代价地省下长文本 KV 容量和权重带宽。工程上往往是先靠 GQA/MLA 或 YOCO/SWA 把底线降下来，再让 PagedAttention 与分级卸载把真实吞吐撑稳。</p>
+<p>归根到底，没有任何单一压缩技术能够单独解决长上下文时代容量和带宽的双重约束：结构层靠 GQA、MLA 与 YOCO 压低底层单词状态字节数 $\kappa$，循环架构再进一步利用 PLT 与残差量化化解跨步冗余，最终统一交由无损页表调度系统稳住高并发服务线。</p>
 
 <hr>
 
@@ -332,36 +342,44 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>The previous notes highlighted two serving bottlenecks: persistent KV Cache dominates HBM at long context and high concurrency, and naive looped models store $R$ full sets of KV entries while still streaming shared weights $R$ times per decoded token.</p>
+<p>The memory accounting in <a href="../llm-memory-arithmetic-and-loop-bandwidth/">Part 8</a> and <a href="../prefill-activations-and-chunked-io/">Part 9</a> points to two persistent bottlenecks in modern LLM serving. First, once sequence length or batch concurrency grows, resident KV Cache eclipses static weights as the primary consumer of HBM. Second, weight-tied looped Transformers cut parameter storage $R\times$, yet naive execution still allocates $R$ distinct layers of full-length KV Cache per physical block and re-streams the core weights $R$ times over HBM during batch-1 decoding.</p>
 
-<p>Here we compare general KV-saving designs (<code>SWA</code>, <code>GDN</code>/<code>KDA</code>, <code>YOCO</code>) side by side, then inspect four loop-specific optimizations: exact LSE merging, G-SWA gating, Parallel Loop Transformers (PLT), and FlashLoop residual quantization.</p>
+<p>Research addressing these limits spans three orthogonal directions: bounded-state sequence mixers, cross-layer cache reuse (exemplified by YOCO), and specialized loop-aware cache/scheduling schemes—exact Log-Sum-Exp (LSE) fusion, G-SWA, Parallel Loop Transformer (PLT), and FlashLoop.</p>
 
 <hr>
 
-<h3 id="en-s1">1. Sequence Mixers Compared: Full Attention vs. SWA vs. Linear States</h3>
+<h3 id="en-s1">1. Bounded-State Mixers and the Hybrid Crossover Point</h3>
+
+<p>Every KV compression mechanism trades state memory and compute complexity against long-range exact retrieval fidelity:</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Dimension</th><th>Full Softmax</th><th>Sliding Window (SWA)</th><th>Linear Attention (Retention / GDN / KDA)</th></tr></thead>
+    <thead><tr><th>Dimension</th><th>Full Softmax Attention</th><th>Sliding Window Attention (SWA)</th><th>Linear Attention / State Space (RetNet / GDN / KDA)</th></tr></thead>
     <tbody>
-      <tr><td><strong>Resident state size</strong></td><td>Linear in length, $O(N)$</td><td>Ring overwrite, capped at $W$</td><td>Fixed $d_k \times d_v$ matrix, $O(1)$</td></tr>
-      <tr><td><strong>Prefill / Decode cost</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(N W)$ / $O(W)$</td><td>Prefill $O(N C^2 + N C d + N d^2)$ (Chunked WY) / Decode $O(d^2)$</td></tr>
-      <tr><td><strong>Retrieval fidelity</strong></td><td>Exact lookup at any distance</td><td>Window $W$; decays across hops</td><td>Capacity bounded by $d_k$ orthogonal slots</td></tr>
+      <tr><td><strong>State Memory Scaling</strong></td><td>Linear in context length, $O(N)$</td><td>Fixed ring buffer of width $W$, $O(1)$</td><td>Fixed matrix state $d_k \times d_v$, $O(1)$</td></tr>
+      <tr><td><strong>Prefill / Decode Compute</strong></td><td>$O(N^2)$ / $O(N)$</td><td>$O(NW)$ / $O(W)$</td><td>Prefill $O(NC^2 + NCd + Nd^2)$ (Chunked WY) / Decode $O(d^2)$</td></tr>
+      <tr><td><strong>Exact Retrieval Fidelity</strong></td><td>Unbounded exact key-value recall</td><td>Limited to trailing $W$ tokens</td><td>Bounded by finite orthogonal capacity $d_k$</td></tr>
     </tbody>
   </table>
 </div>
 
-<p>With $n_h=32,\; d_k=d_v=128$ FP32 state matrices, one linear layer uses <strong>$2\text{ MiB/layer}$</strong>, whereas GQA-8 ($n_{\text{kv}}=8$) BF16 KV Cache uses <strong>$4\text{ KiB/(layer}\cdot\text{token)}$</strong>. Linear states break even on memory only past <strong>$N &gt; 512$ tokens</strong>, matching the 3:1 hybrid ratios used by Qwen3-Next (<code>3 GDN + 1 Full</code>) and Kimi Linear (<code>3 KDA + 1 NoPE MLA</code>).</p>
+<p>Checking exact byte counts explains why frontier long-context systems favor mixed ratios rather than purely linear replacements. With $n_h = 32$ heads and head dimension $d_k = d_v = 128$ in FP32, one linear recurrence layer maintains a constant matrix state of $32 \times 128 \times 128 \times 4\text{ B} = \mathbf{2\text{ MiB/layer}}$. By comparison, one BF16 GQA-8 attention layer ($n_{\text{kv}} = 8, d_{\text{head}} = 128$) consumes $2 \times 8 \times 128 \times 2\text{ B} = \mathbf{4\text{ KiB/token}}$.</p>
+
+<p>Equating the two footprints puts the per-layer state breakeven at $2\text{ MiB} / 4\text{ KiB} = \mathbf{512\text{ tokens}}$. Linear state only becomes smaller than GQA-8 KV Cache past 512 tokens, where its advantage widens rapidly across 32K–512K horizons. Because fixed-size associative matrices suffer capacity interference on dense exact lookup benchmarks, production architectures typically pair three fast constant-state layers with one full attention layer for verbatim recall—for instance <code>3 GDN + 1 Full Attention</code> in <strong>Qwen3-Next</strong> and <code>3 KDA + 1 NoPE MLA</code> in <strong>Kimi Linear</strong>.</p>
 
 <hr>
 
-<h3 id="en-s2">2. YOCO: One Shared Cache Across Layers, and Why Prefill Drops $30.3\times$</h3>
+<h3 id="en-s2">2. YOCO: One Global KV Cache and the Source of Its $30.3\times$ Prefill Speedup</h3>
 
-<p>Microsoft's <strong>YOCO</strong> (Sun et al., 2024) cuts KV Cache <strong>across depth</strong> rather than sequence length. The first $L/2$ <strong>Self-Decoder</strong> layers run an $O(N)$ sequence mixer (RetNet or SWA) and materialize <strong>one shared global cache</strong> $(K^{(L/2)}, V^{(L/2)})$ at layer $L/2$. All remaining $L/2$ <strong>Cross-Decoder</strong> layers drop self-attention and attend solely to that single middle-layer cache.</p>
+<p>Rather than changing the internal operator of every layer, <strong>YOCO (You Only Cache Once)</strong> (Sun et al., 2024) eliminates cross-layer cache replication across depth. An $L$-layer stack splits evenly into two halves: the lower <strong>Self-Decoder</strong> (layers $1 \dots L/2$) executes an $O(N)$ attention variant (such as RetNet or SWA) and exports <strong>a single shared global key-value pair $(K^{(L/2)}, V^{(L/2)})$</strong> at its midpoint; the upper <strong>Cross-Decoder</strong> (layers $L/2+1 \dots L$) replaces self-attention entirely with cross-attention reading that single shared cache. Total KV memory immediately drops from $L$ full tables to one.</p>
 
-<p>A common misconception attributes YOCO's <strong>30.3× speedup at 512K Prefill</strong> (180 s down to &lt;6 s) to halving layer count—which at most yields a 2× speedup. Because Cross-Decoder layers contain zero cross-token self-attention, $\frac{\partial h_N^{(\ell)}}{\partial h_j^{(\ell')}} = 0$ for all $j &lt; N$ and $\ell, \ell' &gt; L/2$. At prefill time, prefix tokens never need updating inside the upper half at all: Self-Decoder builds the single cache in $O(N)$, and Cross-Decoder queries it with only the final token $q_N$, eliminating $O(N^2)$ prefill work across all $L$ layers.</p>
+<p>YOCO reports a striking empirical headline: <strong>at 512K context length, Prefill time drops from 180 seconds to under 6 seconds ($30.3\times$ speedup)</strong>. Cutting cached layers in half only accounts for roughly $2\times$ savings; the remaining order-of-magnitude acceleration stems directly from causal graph decoupling across the upper half. Because the Cross-Decoder contains no cross-position self-attention, a token at position $N$ in layer $\ell &gt; L/2$ depends only on $(K^{(L/2)}, V^{(L/2)})$ and its own upper-layer FFN chain, never on intermediate upper-layer states $h_j^{(\ell')}$ of prior positions $j &lt; N$:</p>
 
-<p>Three clear limits remain: Decode still traverses all $L$ weight layers with near-unchanged per-token latency; global context passes through one $L/2$ bottleneck; and dropping Cross-Decoder directly onto weight-tied loops can lose iterative refinement capacity.</p>
+<p>$$\frac{\partial h_N^{(\ell)}}{\partial h_j^{(\ell')}} = 0 \qquad (\forall j &lt; N,\; \ell, \ell' &gt; L/2)$$</p>
+
+<p>During Prefill, once the Self-Decoder completes its $O(N)$ pass over the 512K prefix and materializes $(K^{(L/2)}, V^{(L/2)})$ at layer $L/2$, <strong>historical prefix tokens do not need to enter the upper $L/2$ layers at all</strong>. The Cross-Decoder executes solely on the final query token $q_N$ against the single global cache in $O(N)$ time, sidestepping full-stack $O(N^2)$ computation across $L$ layers.</p>
+
+<p>Three clear limitations bound YOCO in practice: single-token autoregressive Decode still traverses all $L$ upper- and lower-layer weight matrices; compressing the entire context through a single midpoint interface caps representational capacity at $L/2$ depth; and naively forcing a shared single KV cache inside weight-tied looped Transformers tends to erase iterative multi-pass refinement gains unless explicit cross-pass conditioning is restored (as explored in Universal YOCO, Sun et al., 2026).</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -424,46 +442,48 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
       <text class="tz-sub" x="601" y="226" text-anchor="middle" font-size="9.5">(or learned G-SWA gate gₜO₁ + (1−gₜ)O₂)</text>
     </svg>
   </div>
-  <figcaption>Figure 1: YOCO single-cache decoder sharing versus dual-branch LSE / G-SWA merging in looped models.</figcaption>
+  <figcaption>Figure 1: YOCO single global cache versus symmetric dual-branch LSE / G-SWA merging in loops.</figcaption>
 </figure>
 
 <hr>
 
-<h3 id="en-s3">3. Loop-Specific KV &amp; Bandwidth Techniques</h3>
+<h3 id="en-s3">3. Loop-Specific KV and Bandwidth Designs: LSE Merge, G-SWA, PLT, and FlashLoop</h3>
 
-<p>Representing 32 effective layers as <code>8 physical layers × 4 passes</code> trims weights by 75%, yet naively produces $32$ full KV tables. Four loop-aware designs address that cost:</p>
+<p>Rewriting a 32-layer Transformer as <code>8 physical layers × 4 loop passes</code> shrinks weights by $75\%$, yet still generates $8 \times 4 = 32$ full-length KV tables unless loops share or compress cache across passes. Four recent techniques tackle loop cache capacity and weight bandwidth directly.</p>
 
-<h4 id="en-s3-1">3.1 Exact Two-Line LSE Merging (First-Pass Global + Local Sliding Windows)</h4>
+<h4 id="en-s3-1">3.1 Exact Two-Line LSE Merging</h4>
 
-<p>Write full-length keys $K_{\text{global}} \in \mathbb{R}^{N\times d_k}$ only on pass 1, while later passes ($r \ge 2$) write only into disjoint sliding windows $K_{\text{local}}^{(r)}$ of length $W$. At $N=10{,}001,\; R=3,\; W=4$, rows per layer drop from $30{,}003$ to $10{,}009$.</p>
+<p>The cleanest capacity reduction separates global long-range anchoring from local pass refinement. Pass $r = 1$ materializes a normal full-length global cache $K_{\text{global}} \in \mathbb{R}^{N \times d_k}$, whereas subsequent passes $r \ge 2$ write keys and values only into short complementary local sliding windows $K_{\text{local}}^{(r)}$ of width $W$. For $N = 10{,}001,\; R = 3,\; W = 4$, per-layer cached rows drop from $30{,}003$ down to $10{,}001 + 2\times 4 = \mathbf{10{,}009}$.</p>
 
-<p>Instead of concatenating non-contiguous tensors in VRAM, invoke FlashAttention twice—obtaining $(O_1, m_1 = \mathrm{LSE}_1)$ on $K_{\text{global}}$ and $(O_2, m_2 = \mathrm{LSE}_2)$ on $K_{\text{local}}^{(r)}$—and merge exactly in two lines via $\exp(m_{\text{tot}}) = e^{m_1} + e^{m_2}$:</p>
+<p>Evaluating attention jointly across the distant global cache and the current local window requires no physical tensor concatenation in HBM. Calling FlashAttention separately on each branch yields branch outputs and Log-Sum-Exp denominators $(O_1, m_1 = \mathrm{LSE}_1)$ and $(O_2, m_2 = \mathrm{LSE}_2)$. Because global normalization satisfies $\exp(m_{\text{tot}}) = e^{m_1} + e^{m_2}$, combining both passes via Sigmoid weights reproduces exact monolithic Softmax attention:</p>
 
 <p>$$\begin{aligned}
 w_1 &= \frac{e^{m_1}}{e^{m_1} + e^{m_2}} = \frac{1}{1 + e^{-(m_1 - m_2)}} = \sigma(m_1 - m_2), \qquad w_2 = \sigma(m_2 - m_1), \\
 O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma(m_1 - m_2)\, O_1 + \sigma(m_2 - m_1)\, O_2
 \end{aligned}$$</p>
 
-<div class="tb-callout is-calc">
-  <span class="tb-callout-label">Calculation</span>
-  <p><strong>Worked Example</strong>: For $m_1 = 10.0$ and $m_2 = 8.0$, $m_1 - m_2 = 2.0$, giving exact blend weights $w_1 = \sigma(2.0) = \frac{1}{1+e^{-2}} \approx \mathbf{0.8808}$ and $w_2 = \mathbf{0.1192}$—zero extra concatenation copies needed.</p>
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>Numerical verification</strong>: With global branch $(O_1 = 2.0,\; m_1 = 10.0)$ and local window $(O_2 = 6.0,\; m_2 = 8.0)$, $m_1 - m_2 = 2.0$ gives $w_1 = \sigma(2.0) = \frac{1}{1 + e^{-2}} \approx \mathbf{0.8808}$ and $w_2 \approx \mathbf{0.1192}$. Exact merged output evaluates to $O_{\text{exact}} = 0.8808 \times 2.0 + 0.1192 \times 6.0 = \mathbf{2.4768}$ with zero buffer concatenation.</p>
 </div>
 
-<h4 id="en-s3-2">3.2 G-SWA: Learned Input-Dependent Gating</h4>
+<h4 id="en-s3-2">3.2 G-SWA: Learned Gating Against Long-Context LSE Drift</h4>
 
-<p><strong>G-SWA</strong> (Wu et al., 2025) replaces the exact LSE blend above with a learned scalar gate $g_t = \sigma(w_g^\top h_t)$, producing $O_{\text{G-SWA}} = g_t O_1 + (1-g_t) O_2$. Because global denominator $m_1 = \log\sum_{j=1}^N \exp(q^\top k_j/\sqrt{d})$ grows roughly as $\mathcal{O}(\log N)$ on very long sequences, exact LSE naturally down-weights local windows; explicit gating keeps local context sharp at extreme length, though it requires training-time adaptation rather than zero-shot drop-in use.</p>
+<p>Although exact LSE merging is mathematically lossless, <strong>Parallel Loop Transformer</strong> (Wu et al., 2025) highlights an asymptotic quirk on ultra-long contexts: as context length $N$ expands, the global denominator $m_1 = \log\sum_{j=1}^N \exp(q^\top k_j / \sqrt{d})$ drifts upward at roughly $\mathcal{O}(\log N)$, progressively shrinking the local window weight $w_2 = \sigma(m_2 - m_1)$ regardless of local token relevance. <strong>G-SWA (Gated Sliding Window Attention)</strong> replaces $\sigma(m_1 - m_2)$ with a learned hidden-state gate $g_t = \sigma(w_g^\top h_t)$, emitting $O_{\text{G-SWA}} = g_t O_1 + (1 - g_t) O_2$. G-SWA preserves local sensitivity across arbitrarily long sequences, though unlike LSE merging it requires training the gating parameters end-to-end rather than applying post-hoc.</p>
 
-<h4 id="en-s3-3">3.3 PLT: Resolving Looped Decode's Bandwidth Bottleneck</h4>
+<h4 id="en-s3-3">3.3 PLT: Cross-Pass Pipelined Batching Against the HBM Bandwidth Wall</h4>
 
-<p>To break the single-request HBM weight reread loop from <a href="../llm-memory-arithmetic-and-loop-bandwidth/">Part 8</a>, <strong>Parallel Loop Transformer (PLT)</strong> (Wu et al., 2025) aligns different loop passes across adjacent positions in one batched sweep. At decode step $t$, one forward pass processes $x_t$ at loop 1 ($h_t^{(1)}$), shifted $x_{t-1}$ at loop 2 ($h_{t-1}^{(2)}$), and shifted $x_{t-2}$ at loop 3 ($h_{t-2}^{(3)}$) together to predict $x_{t+1}$. Streaming the compact $M_W/R$ core from HBM <strong>once</strong> executes all $R$ passes simultaneously, reducing weight traffic $R\times$—with the tradeoff that the newest token $x_t$ passes through only one loop before emission.</p>
+<p>Recall from <a href="../llm-memory-arithmetic-and-loop-bandwidth/">Part 8</a> that looping a multi-gigabyte core $R$ times for $B=1$ Decode misses the $50\text{ MB}$ H100 L2 cache on every pass and still transfers $R \times (M_W/R) = M_W$ weight bytes from HBM. <strong>PLT (Parallel Loop Transformer)</strong> (Wu et al., 2025) restructures the computation graph across consecutive sequence positions so all $R$ loop depths execute concurrently inside a single forward pass: while the current token $x_t$ computes loop pass 1 ($h_t^{(1)}$), position $t-1$'s cached state simultaneously runs pass 2 ($h_{t-1}^{(2)}$), and position $t-2$ runs pass 3 ($h_{t-2}^{(3)}$), combining those $R$ causally aligned streams to predict $x_{t+1}$.</p>
 
-<h4 id="en-s3-4">3.4 FlashLoop: Cross-Loop Residual Quantization and Lazy Updates</h4>
+<p>Because all $R$ passes sit inside the same batched GEMM, the GPU <strong>streams the compressed core weights $M_W / R$ from HBM only once per generated token</strong> (paired with first-pass global KV caching), achieving an actual $1/R$ reduction in single-request weight I/O. The tradeoff is slightly shallower processing for the newest token $x_t$, which participates in the combined readout after only a single physical pass.</p>
 
-<p><strong>FlashLoop</strong> (Yang, Liu et al., 2026) exploits the small inter-pass drift in pretrained looped models: if pass 1 outputs $K^{(1)} = [12.43, -8.71, 3.15, 0.42]$ (span $21.14$), pass-to-pass residual $\Delta K = K^{(2)} - K^{(1)} = [+0.01, 0.00, +0.05, -0.01]$ spans just <strong>$0.06$</strong> (over $350\times$ narrower). Storing pass 1 in FP16 and quantizing subsequent residuals asymmetrically gives:</p>
+<h4 id="en-s3-4">3.4 FlashLoop: Training-Free Cross-Pass Residual Quantization</h4>
+
+<p>For already-pretrained looped models where graph modifications are undesirable, <strong>FlashLoop</strong> (Yang, Liu et al., 2026) exploits strong similarity between consecutive loop passes: hidden keys and values change only slightly between pass $r$ and pass $r+1$. In the authors' example, whereas pass-1 key values $K^{(1)} = [12.43, -8.71, 3.15, 0.42]$ span a dynamic range of $21.14$, the inter-loop residual $\Delta K = K^{(2)} - K^{(1)} = [+0.01, 0.00, +0.05, -0.01]$ collapses to a range of just <strong>$0.06$</strong> (over $350\times$ narrower). Storing pass 1 at full FP16 precision and quantizing subsequent residuals $\Delta K, \Delta V$ per group of $G$ elements (adding one FP16 <code>scale</code> and <code>zero-point</code> per group, $32\text{ bits}/G$ overhead):</p>
 
 <p>$$\hat{q} = \mathrm{round}\!\left(\frac{\Delta K - z}{s}\right), \qquad z = \min(\Delta K), \qquad s = \frac{\max(\Delta K) - \min(\Delta K)}{2^b - 1}, \qquad b_{\text{eff}} = b + \frac{32}{G}$$</p>
 
-<p>With $b=2$-bit residuals and group size $G=64$ sharing 32 bits of FP16 scale/zero metadata, $b_{\text{eff}} = 2.5\text{ bits}$. Over $R=4$ passes, quantization alone cuts KV storage from $64\text{ bits}$ to $23.5\text{ bits}$ (<strong>$2.72\times$ compression</strong>); FlashLoop reaches up to <strong>$6\times$ compression and $1.64\times$ speedup</strong> by pairing this with <strong>Lazy Updates</strong> that skip recomputing near-converged tokens ($|\Delta| &lt; \tau$), subject to dequantization kernel overhead.</p>
+<p>With 2-bit residuals and group size $G = 64$, effective bit-width is $b_{\text{eff}} = 2.5\text{ bits}$. Across $R = 4$ loops, residual quantization alone shrinks cache bits per element from $4 \times 16 = 64$ down to $16 + 3 \times 2.5 = 23.5\text{ bits}$ (<strong>$2.72\times$ compression</strong>). Pairing residual quantization with <strong>Lazy Updates</strong>—skipping KV projections on late passes when $|\Delta|$ falls beneath a tolerance threshold—lifts measured savings up to <strong>$6\times$ KV reduction and $1.64\times$ inference speedup</strong>, subject to custom dequantization kernel overhead.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -552,15 +572,17 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 
 <hr>
 
-<h3 id="en-s4">4. Practical Boundaries Across General KV-Serving</h3>
+<h3 id="en-s4">4. Three Practical Boundaries in General KV Cache Management</h3>
+
+<p>Outside specialized weight-tied loops, production serving stacks generally enforce three boundaries for untied long-context LLMs:</p>
 
 <ol>
-  <li><strong>Low-bit grouped quantization (KIVI)</strong>: Empirical outliers sit per-channel in Keys and per-token in Values, motivating <strong>Key-per-Channel / Value-per-Token</strong> quantization (Liu et al., 2024) with small FP16 residual buffers; in production, native FP8 KV Cache remains the main default.</li>
-  <li><strong>Lossy token eviction (StreamingLLM / H₂O / SnapKV)</strong>: Rarely enabled on precision-sensitive coding, math, or long-document retrieval, because once a variable declaration or constraint gets evicted early, it cannot be recovered.</li>
-  <li><strong>Lossless paging &amp; tiering (PagedAttention / RadixAttention / Offloading)</strong>: Production engines continue to rely on virtual-memory paging, prefix-tree sharing, and asynchronous CPU/NVMe tiering.</li>
+  <li><strong>Group quantization over lossy eviction</strong>: <strong>KIVI</strong> (Liu et al., 2024) established that Key outliers cluster along fixed feature channels whereas Value magnitudes vary per token, enabling asymmetric 2-bit quantization paired with a small FP16 residual window. In latency-sensitive enterprise serving where Tensor Core support is critical, native <strong>FP8 KV Cache</strong> remains the default compromise, cutting cache bytes cleanly in half with minimal accuracy impact.</li>
+  <li><strong>Caution with permanent token eviction (StreamingLLM / H₂O / SnapKV)</strong>: Score-based KV eviction achieves high compression on synthetic needle benchmarks yet creates silent failures on code generation, formal proofs, and multi-document legal review: evicting an early variable definition or premise permanently destroys recall later in the sequence.</li>
+  <li><strong>Lossless paging and prefix reuse as the foundation</strong>: Production engines rely primarily on exact system-level memory virtualization—<strong>PagedAttention</strong> (vLLM) to eliminate slab fragmentation, <strong>RadixAttention</strong> (SGLang) to share system prompts across requests without recomputation, and asynchronous tiered offloading to Host RAM and NVMe.</li>
 </ol>
 
-<p>Instead of only shrinking Attention caches, another line of work moves static factual capacity out of FFN weights altogether into host-side lookup tables. That brings its own bus constraint: PCIe prefetching vs. training-time optimizer state.</p>
+<p>No single compression method simultaneously eliminates both long-context KV growth and Decode weight-bandwidth bounds; practical stacks combine structural reductions in $\kappa$ (GQA, MLA, YOCO), cross-step loop optimizations (PLT, FlashLoop), and lossless paged scheduling.</p>
 
 <hr>
 
@@ -585,7 +607,7 @@ O_{\text{exact}} &= \frac{e^{m_1} O_1 + e^{m_2} O_2}{e^{m_1} + e^{m_2}} = \sigma
 </main>
 <script>
   (function () {
-    var titles = { zh: '怎么把长上下文和循环推理的 KV Cache 压下来', en: 'Shrinking KV Cache for Long Contexts and Loops' };
+    var titles = { zh: '长上下文与循环推理中的 KV Cache 压缩', en: 'KV Cache Compression for Long-Context and Looped Inference' };
     var pills = { zh: 'LLM 架构（11）', en: 'LLM Architecture (11)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {

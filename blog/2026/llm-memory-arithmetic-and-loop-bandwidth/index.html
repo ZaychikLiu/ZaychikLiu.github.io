@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>LLM Memory Arithmetic and the Looped Bandwidth Trap / 大模型显存算术：权重缩成 1/R，推理为什么没变快 · Feiyang Liu</title>
-  <meta name="description" content="Counting exact bytes from 2T MoE sharding to KV-vs-weight crossover lengths—and why looping an R× smaller core still streams 100% of the weight bytes from HBM at batch 1.">
-  <meta property="og:title" content="LLM Memory Arithmetic and the Looped Bandwidth Trap / 大模型显存算术：权重缩成 1/R，推理为什么没变快">
-  <meta property="og:description" content="Counting exact bytes from 2T MoE sharding to KV-vs-weight crossover lengths—and why looping an R× smaller core still streams 100% of the weight bytes from HBM at batch 1.">
+  <title>LLM Memory Arithmetic and the Looped Decode Bandwidth Bound / 大模型显存算术与循环解码的带宽瓶颈 · Feiyang Liu</title>
+  <meta name="description" content="Accounting for SI/IEC capacity, 16–18 B/param training states, TP/EP sharding, BF16 vs. 4-bit KV crossover lengths, and why weight sharing leaves batch-1 Decode HBM traffic unchanged.">
+  <meta property="og:title" content="LLM Memory Arithmetic and the Looped Decode Bandwidth Bound / 大模型显存算术与循环解码的带宽瓶颈">
+  <meta property="og:description" content="Accounting for SI/IEC capacity, 16–18 B/param training states, TP/EP sharding, BF16 vs. 4-bit KV crossover lengths, and why weight sharing leaves batch-1 Decode HBM traffic unchanged.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/llm-memory-arithmetic-and-loop-bandwidth/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
 </head>
 <body>
 <main class="page">
@@ -29,7 +29,7 @@
 
   <header class="post-head">
     <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (8)</a>
-    <h1 id="post-title">LLM Memory Arithmetic and the Looped Bandwidth Trap</h1>
+    <h1 id="post-title">LLM Memory Arithmetic and the Looped Decode Bandwidth Bound</h1>
     <p class="post-meta"><time datetime="2026-11-28">28 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
       <button type="button" data-lang="en" aria-pressed="true">English</button>
@@ -39,17 +39,17 @@
 
   <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
-      <li><a href="#zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 静态体积</a></li>
-      <li><a href="#zh-s2">2. TP/EP 多卡分片与混合精度训练的静态状态</a></li>
-      <li><a href="#zh-s3">3. KV Cache 何时反超静态权重？</a></li>
-      <li><a href="#zh-s4">4. Loop Decode 的带宽困境：权重省了 $R$ 倍，为什么读写一点没少？</a></li>
+      <li><a href="#zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 的静态体积</a></li>
+      <li><a href="#zh-s2">2. 多卡 TP/EP 分片边界与混合精度训练态显存</a></li>
+      <li><a href="#zh-s3">3. KV Cache 在何时反超静态权重？</a></li>
+      <li><a href="#zh-s4">4. 循环解码的 HBM 带宽困境：权重缩成 $1/R$，为何读取一点没少？</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
   <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
-      <li><a href="#en-s1">1. SI vs. IEC Units and 2T MoE Weight Footprints</a></li>
-      <li><a href="#en-s2">2. TP/EP Sharding and 16–18 B/param Training States</a></li>
+      <li><a href="#en-s1">1. Decimal SI vs. Binary IEC Units and 2T MoE Footprint</a></li>
+      <li><a href="#en-s2">2. TP/EP Sharding Constraints and Training Optimizer States</a></li>
       <li><a href="#en-s3">3. When KV Cache Overtakes Static Weights</a></li>
       <li><a href="#en-s4">4. The Looped Decode HBM Bandwidth Bottleneck</a></li>
       <li><a href="#en-refs">References</a></li>
@@ -59,18 +59,18 @@
   <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
-      <li><a href="#zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 静态体积</a></li>
-      <li><a href="#zh-s2">2. TP/EP 多卡分片与混合精度训练的静态状态</a></li>
-      <li><a href="#zh-s3">3. KV Cache 何时反超静态权重？</a></li>
-      <li><a href="#zh-s4">4. Loop Decode 的带宽困境：权重省了 $R$ 倍，为什么读写一点没少？</a></li>
+      <li><a href="#zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 的静态体积</a></li>
+      <li><a href="#zh-s2">2. 多卡 TP/EP 分片边界与混合精度训练态显存</a></li>
+      <li><a href="#zh-s3">3. KV Cache 在何时反超静态权重？</a></li>
+      <li><a href="#zh-s4">4. 循环解码的 HBM 带宽困境：权重缩成 $1/R$，为何读取一点没少？</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
   <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
-      <li><a href="#en-s1">1. SI vs. IEC Units and 2T MoE Weight Footprints</a></li>
-      <li><a href="#en-s2">2. TP/EP Sharding and 16–18 B/param Training States</a></li>
+      <li><a href="#en-s1">1. Decimal SI vs. Binary IEC Units and 2T MoE Footprint</a></li>
+      <li><a href="#en-s2">2. TP/EP Sharding Constraints and Training Optimizer States</a></li>
       <li><a href="#en-s3">3. When KV Cache Overtakes Static Weights</a></li>
       <li><a href="#en-s4">4. The Looped Decode HBM Bandwidth Bottleneck</a></li>
       <li><a href="#en-refs">References</a></li>
@@ -78,79 +78,136 @@
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>估算大模型需要多少张 GPU，如果只按“总参数量 $\times$ 每参数字节 $\div$ 单卡显存”来除，通常都会低估不少：硬件厂商的 GB 与 CUDA 的 GiB 相差近一成，混合精度训练还要加上优化器状态，而在长文本和高并发下，KV Cache 的规模根本不按总参数量走。</p>
+<p>评估一个大语言模型需要多少张 GPU 才能装得下并跑得动时，如果仅仅用“总参数量 $\times$ 每参数字节数 $\div$ 单卡标称显存”做粗糙估算，得到的下限在真实集群部署中几乎必然偏低。原因出自三层叠加的硬件与系统现实：第一，存储规格表的十进制单位与显卡驱动上报的二进制单位存在接近一成的统计差；第二，多卡张量并行（TP）与专家并行（EP）受到注意头整除和系统运行底噪约束，KV Cache 与稠密层经常无法完美均摊；第三，长上下文与高并发把主导显存从静态权重推向动态 KV Cache。</p>
 
-<p>这里借用 Kipply（2022）和 <em>JAX Scaling Book</em> 里的纸巾算术方法，把集群分片、训练态静态显存、KV 交叉点以及 Loop Decode 容易被忽视的 HBM 带宽问题统一核对一遍。</p>
+<p>沿着 Kipply（2022）和 Google DeepMind <em>Scaling Book</em> 的纸巾算术（back-of-the-envelope arithmetic）框架，本文将集群静态容量、训练状态足迹、KV 交叉临界点，以及“循环模型压缩权重却未降低 Decode HBM 访存”这四组核心计算逐一核实清楚。</p>
 
 <hr>
 
-<h3 id="zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 静态体积</h3>
+<h3 id="zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 的静态体积</h3>
 
-<p>先对齐容易差出 $7\%\text{–}9\%$ 的单位定义：存储厂商习惯用十进制 SI 单位（$1\text{ GB}=10^9\text{ B}$），PyTorch 和 CUDA 报告的是二进制 IEC 单位（$1\text{ GiB}=2^{30}\text{ B}$）：</p>
+<p>做显存核算的第一步，是统一厂商硬件参数与框架实测输出之间的单位口径。磁盘与加速卡宣传手册惯用十进制 SI 单位（$1\text{ GB}=10^9\text{ B},\; 1\text{ TB}=10^{12}\text{ B}$），而 PyTorch CUDA 分配器与显存监控工具报告的是二进制 IEC 单位（$1\text{ GiB}=2^{30}\text{ B},\; 1\text{ TiB}=2^{40}\text{ B}$）：</p>
 
 <p>$$1\text{ GB} \approx \mathbf{0.9313\text{ GiB}}, \qquad 1\text{ TB} \approx \mathbf{0.9095\text{ TiB}}$$</p>
 
-<p>拿一个总参数量 $P = 2\times 10^{12}$（2T）的稀疏 MoE 模型估算：即使每个词元只激活几十 B 参数，为了避免毫秒级 PCIe/NVMe 读取阻塞，全量 2T 权重仍必须驻留在显存里。按 SI 口径计算，BF16（$2\text{ B/param}$）占 <strong>$4\text{ TB}$</strong>（$3.64\text{ TiB}$）；FP8 占 <strong>$2\text{ TB}$</strong>（$1.82\text{ TiB}$）；INT4/FP4 裸权重为 $1\text{ TB}$，叠加上按每 128 个元素一组分配的 FP16 缩放与零点开销（约 $+6\%\text{–}10\%$）后合计约 <strong>$1.1\text{ TB}$</strong>。</p>
+<p>看似微小的定义差异，在单卡 <code>80 GB</code>（实际约 $74.5\text{ GiB}$）或大规模参数量下会直接放大成数张乃至上十张卡的估算误差。例如一张标称 80 GB 的 H100 若以 8 卡整机计，标称总容量 $640\text{ GB}$ 折合真正可用的二进制显存空间仅 <strong>$596\text{ GiB}$</strong>，还没写任何张量就凭空缩水超过 $40\text{ GiB}$。</p>
+
+<p>拿一个总参数量 $P = 2\times 10^{12}$（2T）的稀疏混合专家（MoE）模型来做静态空间核算。尽管 MoE 在每个词元前向时只激活其中几十 B 参数，但为了避免触发毫秒级的跨 PCIe 主机内存或 NVMe 换页阻塞（单次同步读取即可彻底打破几毫秒每词的 Decode 延迟目标），全部 2T 权重原则上仍须常驻于高带宽显存（HBM）内。按照纯十进制 SI 口径计，全网权重体积分别为：</p>
+
+<ul>
+  <li><strong>BF16（$2\text{ B/param}$）</strong>：精确占据 <strong>$4\text{ TB}$</strong>（折合二进制 $3.64\text{ TiB}$）。</li>
+  <li><strong>FP8（$1\text{ B/param}$）</strong>：占据 <strong>$2\text{ TB}$</strong>（折合二进制 $1.82\text{ TiB}$）。</li>
+  <li><strong>INT4 / FP4 分组量化</strong>：裸权重数值部分占 $1\text{ TB}$，但实际部署需以每 64 或 128 个元素为一组额外存储 FP16 缩放因子（<code>scale</code>）与零点偏移（<code>zero-point</code>），这部分元数据及对齐填充通常会引入 $+6\%\text{–}10\%$ 开销，合计约 <strong>$1.1\text{ TB}$</strong>。</li>
+</ul>
 
 <hr>
 
-<h3 id="zh-s2">2. TP/EP 多卡分片与混合精度训练的静态状态</h3>
+<h3 id="zh-s2">2. 多卡 TP/EP 分片边界与混合精度训练态显存</h3>
 
-<p>做多机多卡部署时，稠密层按<strong>张量并行度 $T_p$</strong> 切分，MoE 路由专家进一步按<strong>专家并行度 $E_p$</strong> 分摊（如果 DP 与 EP 分离，稠密层会在多个 EP 节点之间重复持有）：</p>
+<p>把上百 GB 乃至数 TB 权重部署到多机多卡节点时，<strong>张量并行（TP，并行度 $T_p$）</strong> 负责在单机高速 NVLink 域内切分矩阵行/列维度，而稀疏 MoE 的路由专家可进一步跨越<strong>专家并行（EP，并行度 $E_p$）</strong> 分摊到多台机器。假设数据并行域与专家并行域未重叠切分稠密权重（即稠密 Attention、嵌入层和共享路由门控需在各 EP 节点独立持有副本），单卡分摊的静态权重与 KV 占用表达式为：</p>
 
 <p>$$M_{\text{weight/gpu}} = \frac{M_{\text{dense}}}{T_p} + \frac{M_{\text{MoE}}}{T_p \cdot E_p}, \qquad M_{\text{KV/gpu}} = \frac{M_{\text{KV, total}}}{T_p}$$</p>
 
-<p>这里有一条常被忽视的约束：<strong>$M_{\text{KV/gpu}}$ 按 $T_p$ 均匀切分的前提是 GQA 下满足 $T_p \le n_{\text{kv}}$</strong>。一旦切分数量超出 KV 头数（或者 MLA 没有转用按数据并行切分的注意头布局），超出的 TP 卡之间必须各自保存重复的 KV 副本。实际布机还需要再留出 10%–20% 的系统余量（每进程约 1–3 GB CUDA Context、CUDA Graph 缓冲、PagedAttention 页表与 NCCL 通信空间），并按 8 卡整机向上对齐：</p>
+<p>这里有一条在布机评估时极易忽略的结构约束：<strong>$M_{\text{KV/gpu}}$ 能严格随 $T_p$ 均匀除以 $1/T_p$，前提是 GQA 配置下的键值头数满足 $T_p \le n_{\text{kv}}$</strong>。现代主流模型为缩减 KV Cache，常把 $n_{\text{kv}}$ 设得很小（例如 $n_{\text{kv}}=8$ 或 $4$）。一旦节点内或跨节点强行将张量并行度拉高到 $T_p = 16 &gt; n_{\text{kv}} = 8$，超出的 TP 分组之间便无法再切分同一个键值头，只能被迫在两张卡上各复制一份相同的 KV 缓存，使单卡 KV 停止下降甚至拖累聚合容量。对于 MLA（Multi-head Latent Attention）架构，潜在压缩状态是单一低秩向量而非多头张量，若不切换为按数据并行（DP）切分注意力计算，直接在传统 TP 模式下同样会在 TP 组内产生重复拷贝。</p>
+
+<p>此外，真实集群不可能把 100% HBM 填满权重：每张卡需固定扣除 1–3 GB 用于 CUDA Context、NCCL 集合通信缓冲、CUDA Graph 静态图捕获缓冲区以及 PagedAttention 块表，同时还要预留 10%–20% 空间作为在线激活缓冲与动态 KV 池，并遵循 8 卡整机节点粒度向上对齐：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>2T MoE 精度与权重体积</th><th>仅放静态权重所需下限（H100 80G / H200 141G / B200 192G）</th><th>计入系统底噪与在线 KV 池的 8 卡整机参考</th></tr></thead>
+    <thead><tr><th>2T MoE 权重精度与体积</th><th>仅容纳静态权重所需理论卡数下限（H100 80G / H200 141G / B200 192G）</th><th>计入系统底噪、预留激活与在线 KV 池的 8 卡整机部署参考</th></tr></thead>
     <tbody>
-      <tr><td><strong>BF16 (~4.0 TB)</strong></td><td>50 / 29 / 21 卡</td><td>H100 <strong>64 卡（8 机）</strong>；H200 <strong>40–48 卡</strong>；B200 <strong>32 卡（4 机）</strong></td></tr>
-      <tr><td><strong>FP8 (~2.0 TB)</strong></td><td>25 / 15 / 11 卡</td><td>H100 <strong>32 卡起（4 机）</strong>；H200 <strong>24 卡</strong>；B200 <strong>16 卡</strong></td></tr>
-      <tr><td><strong>INT4/FP4 (~1.1 TB)</strong></td><td>14 / 8 / 6 卡</td><td>H100 <strong>24 卡（3 机）</strong>；H200 <strong>16 卡（2 机）</strong>；B200 <strong>8 卡（单机）</strong></td></tr>
+      <tr><td><strong>BF16（约 4.0 TB）</strong></td><td>50 / 29 / 21 卡</td><td>H100 <strong>64 卡（8 机）</strong>；H200 <strong>40–48 卡（5–6 机）</strong>；B200 <strong>32 卡（4 机）</strong></td></tr>
+      <tr><td><strong>FP8（约 2.0 TB）</strong></td><td>25 / 15 / 11 卡</td><td>H100 <strong>32 卡起（4 机）</strong>；H200 <strong>24 卡（3 机）</strong>；B200 <strong>16 卡（2 机）</strong></td></tr>
+      <tr><td><strong>INT4/FP4（约 1.1 TB）</strong></td><td>14 / 8 / 6 卡</td><td>H100 <strong>24 卡（3 机）</strong>；H200 <strong>16 卡（2 机）</strong>；B200 <strong>8 卡（单机）</strong></td></tr>
     </tbody>
   </table>
 </div>
 
-<p>如果是混合精度<strong>训练</strong>（在 ZeRO/FSDP 切分之前的单份总占用），每个可训练参数需要同时持有：$\mathbf{2\text{ B}}$ BF16 工作权重 $+ \mathbf{2\text{ B}}$ BF16 梯度 $+ \mathbf{4\text{ B}}$ FP32 主权重 $+ \mathbf{4\text{ B}}$ AdamW 一阶动量 $+ \mathbf{4\text{ B}}$ AdamW 二阶动量 $= \mathbf{16\text{ B/param}}$；若再开启独立的 FP32 梯度累加缓冲，则为 <strong>$\mathbf{18\text{ B/param}}$</strong>。对 2T 模型而言，仅静态训练状态就需要 <strong>$32\text{ TB}$–$36\text{ TB}$</strong> 显存空间。</p>
-
-<hr>
-
-<h3 id="zh-s3">3. KV Cache 何时反超静态权重？</h3>
-
-<p>单个 token 的 KV Cache 大小 $\kappa$ 不取决于模型总参数量 $P$，而只与层数 $L$、注意头数、头维和缓存位宽 $b_{\text{kv}}$ 有关：</p>
-
-<p>$$\kappa_{\text{GQA}} = 2 L n_{\text{kv}} d_{\text{head}} b_{\text{kv}}, \qquad \kappa_{\text{MLA}} = L (d_c + d_R) b_{\text{kv}}$$</p>
-
-<p>令总驻留 KV Cache 等于静态权重体积（$B \cdot S \cdot \kappa = P \cdot b_w$），就能直接算出两者相等的临界总上下文 token 数 $(B \cdot S)^*$：</p>
-
-<p>$$(B \cdot S)^* = \frac{P \cdot b_w}{\kappa}$$</p>
-
-<p>代入 <strong>LLaMA-3 8.03B</strong>（32 层 GQA-8、$d_{\text{head}}=128$）验证：BF16 权重精确占用 $16.06\text{ GB} \approx \mathbf{15.0\text{ GiB}}$（4-bit 裸权约 $\mathbf{4.0\text{ GiB}}$），单 token KV 为 $\kappa_{\text{GQA}} = 2\times 32\times 8\times 128\times 2 = \mathbf{128\text{ KiB/token}}$。代入交叉点公式，BF16 下的转折点在 <strong>$120\text{K}$ tokens</strong>，而切换到 4-bit 量化权重后仅在 <strong>$32\text{K}$ tokens</strong> 处 KV Cache 就追平了模型本身。在同一套口径下分别看两种场景的权重共享收益，差距一目了然：</p>
-
-<ul>
-  <li><strong>端侧单人短对话（$B=1, S=4\text{K}$，KV $= 0.5\text{ GiB}$）</strong>：BF16 下权重占 $15.0/15.5 = \mathbf{96.8\%}$，若把权重共享压成 $1/4$（省 $11.25\text{ GiB}$），总显存从 $15.5\text{ GiB}$ 降到 $4.25\text{ GiB}$（<strong>-72.6%</strong>）；即使在 <strong>4-bit</strong> 下权重仍占 $4.0/4.5 = \mathbf{88.9\%}$，将权重压成 $1/4$（$4.0 \to 1.0\text{ GiB}$）也能把总显存从 $4.5\text{ GiB}$ 压到 $1.5\text{ GiB}$，直接省下 <strong>66.7%</strong>。</li>
-  <li><strong>云端高并发服务（$B=64, S=16\text{K}$，总并发 1M tokens，KV $= \mathbf{128\text{ GiB}}$）</strong>：KV 体积立刻变成绝对主导。若 Loop 模型依然按等效层数存储同样多份 KV，权重压缩 $4\times$ 在 <strong>BF16</strong> 下总显存仅从 $143.0\text{ GiB}$ 降到 $131.75\text{ GiB}$（仅省 <strong>7.9%</strong>）；而在 <strong>4-bit</strong> 下 KV 占 $128/132 = \mathbf{97.0\%}$，即使把权重压成 $1/4$，总显存也只从 $132.0\text{ GiB}$ 降到 $129.0\text{ GiB}$（仅省 <strong>2.3%</strong>）！</li>
-</ul>
-
-<p>再换算一个二进制 $300\text{K} = 307{,}200$ tokens（$B=1$）的单用户超长输入对比（$d_{\text{head}}=128$、BF16 下单层单 KV 头约 $0.1465\text{ GiB}$，十进制 $300{,}000$ 约 $0.1536\text{ GB}$）：<strong>70B（80 层 GQA-8）</strong> 占 <strong>$93.8\text{ GiB}$</strong>（FP8 减半），<strong>100 层 GQA-8 的 2T MoE</strong> 占 <strong>$117.2\text{ GiB}$</strong>，而 <strong>100 层 MLA（576 潜维）</strong> 则降到 <strong>$33.0\text{ GiB}$</strong>，DeepSeek-V3（61 层 MLA）更是只有 <strong>$20.1\text{ GiB}$</strong>（FP8 仅 <strong>$10.1\text{ GiB}$</strong>）。</p>
-
-<hr>
-
-<h3 id="zh-s4">4. Loop Decode 的带宽困境：权重省了 $R$ 倍，为什么读写一点没少？</h3>
-
-<p>自回归逐词生成（尤其是单请求或极小 Batch）严格受限于 GPU HBM 显存带宽，每生成 1 个词元的时间大体正比于把全网权重从 HBM 流式读入计算单元一遍的耗时。</p>
-
-<p>表面上看，把 $M_W$ 的模型用 $R$ 轮共享权重写成 $M_W / R$ 的核心似乎减轻了访存压力；但实际运行里却存在一个硬件缓存容量约束：<strong>即使是经过压缩的共享核心 $M_W / R$（动辄几 GB），依然比 GPU 片上 L2 缓存大一两个数量级（NVIDIA H100 全卡 L2 仅 $50\text{ MB}$）</strong>。因此核心权重大概率无法常驻在 L2 里等待下一轮迭代——每推进一轮 $t = 1, \dots, R$，GPU 都不得不重新跨过 HBM 总线完整流式加载一遍核心权重。于是单请求 Decode 时读过的 HBM 总字节数还是：</p>
-
-<p>$$\text{Decode HBM Traffic} = R \times \frac{M_W}{R} = M_W$$</p>
-
-<p>单请求下 Loop 不仅没有比同等有效深度的常规模型更快，还多了轮间核启动和同步开销。想打破这个限制，只能在推理调度上设法把不同循环步拼到同一个 Batch 里同时处理（参见<a href="../kv-efficient-architectures-and-loop-cache/?lang=zh">第 11 篇</a> 的 Parallel Loop Transformer 跨轮批处理），让读进来的这一遍权重同时服务 $R$ 路计算。</p>
+<p>若视角从推理切换至<strong>混合精度训练</strong>，静态体积账单还会瞬间扩大近一个数量级。在不计激活值（随 micro-batch 和重计算策略动态变化）的前提下，系统在进入 ZeRO-1/2/3 或 FSDP 跨卡切分之前，每个可训练参数需要同时持有四类永久状态：$\mathbf{2\text{ B}}$ 的 BF16 前向工作权重、$\mathbf{2\text{ B}}$ 的 BF16 反向梯度、$\mathbf{4\text{ B}}$ 的 FP32 主权重（用于吸收微小梯度更新避免 BF16 舍入丢失），以及 AdamW 优化器的 $\mathbf{4\text{ B}}$ 一阶动量与 $\mathbf{4\text{ B}}$ 二阶动量，合计恰好 <strong>$\mathbf{16\text{ B/param}}$</strong>。工程实现中若为保证多微批数值累计精度而额外分配独立的 FP32 梯度累加缓冲区，则静态训练状态进一步升至 <strong>$\mathbf{18\text{ B/param}}$</strong>。按此核定，即使只保存单份非切分状态，一个 2T 模型在训练期也至少占用 <strong>$32\text{ TB}$ 至 $36\text{ TB}$</strong> 显存空间（不含激活值），必须依赖跨数百张卡的 ZeRO/FSDP 分片与激活重计算才能启动。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="静态权重 vs. KV 交叉点，以及 Loop Decode 的 HBM 带宽问题">
+    <svg class="tikz-svg" viewBox="0 0 800 240" role="img" aria-label="左：混合精度 AdamW 训练静态显存 (16 B/param)；右：300K 二进制长文 KV Cache 占用">
+      <defs>
+      <marker id="c1f0-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c1f0-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c1f0-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c1f0-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c1f0-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="216" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：混合精度 AdamW 训练静态显存 (16 B/param)；右：300K 二进制长文 KV Cache 占用</text>
+
+      <rect class="tz-inner" x="24" y="48" width="360" height="168" rx="12"/>
+      <text class="tz-label" x="204" y="68" text-anchor="middle" font-size="10.5" font-weight="600">① 16 B/param 训练期静态显存构成</text>
+      <rect class="tz-node" x="44" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="64.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="64.0" y="148" text-anchor="middle" font-size="8.8">BF16 W</text><rect class="tz-inner" x="84" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="104.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="104.0" y="166" text-anchor="middle" font-size="8.8">Grad</text><rect class="tz-op" x="124" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="164.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="164.0" y="148" text-anchor="middle" font-size="8.8">FP32</text><rect class="tz-warn" x="204" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="244.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="244.0" y="166" text-anchor="middle" font-size="8.8">Adam m</text><rect class="tz-node" x="284" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="324.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="324.0" y="148" text-anchor="middle" font-size="8.8">Adam v</text>
+      <text class="tz-sub" x="204" y="186" text-anchor="middle" font-size="9.5">MoE 场景加路由器与冗余副本可达 18 B/param</text>
+
+      <rect class="tz-inner" x="398" y="48" width="378" height="168" rx="12"/>
+      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.5" font-weight="600">② B=1, S=300K (307,200 tok) KV Cache (GiB)</text>
+      <text class="tz-label" x="412" y="94" font-size="9" font-weight="600">2T 100L GQA-8</text><rect class="tz-warn" x="520" y="80" width="188" height="18" rx="3"/><text class="tz-mono" x="716" y="93" font-size="9">117.2 GiB</text><text class="tz-label" x="412" y="120" font-size="9" font-weight="600">70B 80L GQA-8</text><rect class="tz-warn" x="520" y="106" width="150" height="18" rx="3"/><text class="tz-mono" x="678" y="119" font-size="9">93.8 GiB</text><text class="tz-label" x="412" y="146" font-size="9" font-weight="600">100L MLA (576)</text><rect class="tz-op" x="520" y="132" width="53" height="18" rx="3"/><text class="tz-mono" x="581" y="145" font-size="9">33.0 GiB</text><text class="tz-label" x="412" y="172" font-size="9" font-weight="600">DS-V3 61L MLA</text><rect class="tz-op" x="520" y="158" width="32" height="18" rx="3"/><text class="tz-mono" x="560" y="171" font-size="9">20.1 GiB</text><text class="tz-label" x="412" y="198" font-size="9" font-weight="600">DS-V3 FP8</text><rect class="tz-node" x="520" y="184" width="16" height="18" rx="3"/><text class="tz-mono" x="544" y="197" font-size="9">10.1 GiB</text>
+    </svg>
+  </div>
+  <figcaption>图 1：混合精度 AdamW 16 B/param 显存构成与 300K 二进制长文下各架构 KV Cache 对比。</figcaption>
+</figure>
+
+<hr>
+
+<h3 id="zh-s3">3. KV Cache 在何时反超静态权重？</h3>
+
+<p>当模型部署于长上下文或大批量并发推理场景时，最常令初学者意外的事实是：<strong>KV Cache 的显存消耗不取决于模型总参数量 $P$，而只取决于网络有效深度 $L$、每层键值特征维度和单元素位宽 $b_{\text{kv}}$</strong>。对于 GQA 和 MLA 架构，单个 token 在全网消耗的 KV Cache 字节数 $\kappa$ 分别由以下公式给出：</p>
+
+<p>$$\kappa_{\text{GQA}} = 2 L n_{\text{kv}} d_{\text{head}} b_{\text{kv}}, \qquad \kappa_{\text{MLA}} = L (d_c + d_R) b_{\text{kv}}$$</p>
+
+<p>令在显存中并发驻留的 KV Cache 总体积等于静态权重总体积（$B \cdot S \cdot \kappa = P \cdot b_w$），即可直接解出动态缓存反超静态模型权重的临界总上下文词元数 $(B \cdot S)^*$：</p>
+
+<p>$$(B \cdot S)^* = \frac{P \cdot b_w}{\kappa}$$</p>
+
+<p>以广为使用的 <strong>LLaMA-3 8.03B</strong>（32 层、GQA-8 即 $n_{\text{kv}}=8$、$d_{\text{head}}=128$）作完整核对：在 BF16 下，其静态权重体积为 $16.06\text{ GB} \approx \mathbf{15.0\text{ GiB}}$，量化至 4-bit（连同分组元数据）后约为 $\mathbf{4.0\text{ GiB}}$；与此同时，在 BF16 缓存精度（$b_{\text{kv}}=2$）下，单词元 KV 占用 $\kappa_{\text{GQA}} = 2\times 32\times 8\times 128\times 2 = \mathbf{131{,}072\text{ B}} = \mathbf{128\text{ KiB/token}}$。将其代入交叉点公式：</p>
+
+<ul>
+  <li>在 <strong>BF16 权重</strong>配置下，$(B\cdot S)^* = 15.0\text{ GiB} / 128\text{ KiB} = \mathbf{122{,}880 \approx 120\text{K}}$ <strong>总并发 tokens</strong>。</li>
+  <li>在 <strong>4-bit 量化权重</strong>配置下，模型体积缩减近四分之三而 KV 未压缩，交叉点直接下移至 <strong>$\mathbf{32\text{K}}$ tokens</strong>！这意味着只需单条 32K 上下文（或 4 条 8K 并发请求），动态 KV Cache 就已彻底反超权重体积。</li>
+</ul>
+
+<p>用这组交叉点数字来对比<a href="../are-loop-models-worth-it/?lang=zh">第 7 篇</a>讨论的权重循环共享策略（假设通过 $4\times$ 权重绑定把 8B 模型的静态权重缩为 $1/4$、但保留同样 32 等效层的全部 KV Cache），就能看出其在端侧与云端截然相反的显存收益：</p>
+
+<ul>
+  <li><strong>端侧单人短对话（$B=1, S=4\text{K}$，KV 仅 $0.5\text{ GiB}$）</strong>：此场景位于交叉点左侧极深处，权重占据绝对大头。在 <strong>BF16</strong> 下，权重占总显存 $15.0/15.5 = \mathbf{96.8\%}$，若权重压缩至 $1/4$（$15.0 \to 3.75\text{ GiB}$），总占用由 $15.5\text{ GiB}$ 骤降至 $4.25\text{ GiB}$（净节省 <strong>72.6%</strong>）；即便切换到 <strong>4-bit 量化</strong>，权重仍占 $4.0/4.5 = \mathbf{88.9\%}$（KV 占 $11.1\%$），把权重压缩 $4\times$ 后总显存依然能从 $4.5\text{ GiB}$ 降至 $1.5\text{ GiB}$（节省 <strong>66.7%</strong>），这正是轻量端侧芯片高度青睐权重共享的重要动因。</li>
+  <li><strong>云端高并发长服务（$B=64, S=16\text{K}$，总并发 1M tokens，KV 高达 $\mathbf{128\text{ GiB}}$）</strong>：此时系统远处于交叉点右侧，KV Cache 支配了全卡容量。如果循环模型仍按 32 个等效深度各自落盘存储 KV，在 <strong>BF16</strong> 下缩减 $4\times$ 权重只能让总显存从 $143.0\text{ GiB}$ 降到 $131.75\text{ GiB}$（仅省 <strong>7.9%</strong>）；而在 <strong>4-bit</strong> 下，KV 已占 $128/132 = \mathbf{97.0\%}$，即使把权重压至 $1/4$，总显存也仅从 $132.0\text{ GiB}$ 微降至 $129.0\text{ GiB}$（几乎无感的 <strong>2.3%</strong>）。</li>
+</ul>
+
+<p>当上下文继续拓展至二进制 <strong>$300\text{K} = 307{,}200\text{ tokens}$</strong>（$B=1$，BF16 精度）时，单层单个 KV 头（2 张张量，头维 128）体积为 $2\times 307{,}200\times 128\times 2 \approx \mathbf{0.1465\text{ GiB}}$（按十进制 $300{,}000$ 计约 $0.1536\text{ GB}$）。由此立刻能横向核出大模型的长上下文单并发 KV 开销：<strong>80 层 GQA-8 的 70B 模型</strong>单条请求就要占用 <strong>$93.8\text{ GiB}$</strong>（FP8 KV 减半至 $46.9\text{ GiB}$），一张 80 GB 显卡连单用户的 KV 都放不下；<strong>100 层 GQA-8 的 2T MoE</strong> 占 <strong>$117.2\text{ GiB}$</strong>；而换用潜空间低秩压缩的 <strong>100 层 MLA（576 维潜向量，相当于等效 $n_{\text{kv}}=2.25$ 头）</strong> 立即回落至 <strong>$33.0\text{ GiB}$</strong>，DeepSeek-V3（61 层 MLA）在 BF16 下更是仅需 <strong>$20.1\text{ GiB}$</strong>（FP8 仅 <strong>$10.1\text{ GiB}$</strong>）。这从算术上直接证明：在大规模云端部署中，压低 $\kappa$（GQA、MLA 与跨层压缩）的优先级远高于纯粹压缩权重文件尺寸。</p>
+
+<hr>
+
+<h3 id="zh-s4">4. 循环解码的 HBM 带宽困境：权重缩成 $1/R$，为何读取一点没少？</h3>
+
+<p>对于面向个人交互的低并发或单请求（$B = 1$）自回归生成，GPU 的算力（Tensor Core FLOPs）几乎处于长期闲置状态，真正卡住每个词生成速度的物理上限是 <strong>HBM 显存带宽</strong>。每输出 1 个词元的时间近似等于“把参与本次计算的权重字节从 HBM 完整流式读取进计算单元一遍”的总耗时。</p>
+
+<p>一个直觉误区在于认为“把 $M_W$ 的模型通过 $R$ 轮权重循环压缩成 $M_W / R$ 大小的物理核心后，解码时的权重访存也会同步降为 $1/R$”。这个假设在绝大多数现代大模型部署中并不成立，根源在于片上缓存的物理容量极小：<strong>即便经过 $R\times$ 压缩，一个常见大模型共享核心 $M_W / R$ 的字节体积依然以数 GB 计，而 NVIDIA H100 整张卡共享的 L2 缓存总共只有 $50\text{ MB}$</strong>。</p>
+
+<p>由于数 GB 的核心权重远超区区 $50\text{ MB}$ 的片上 L2 缓存，硬件根本无法把核心权重留在 L2 里等待下一轮循环复用。每当第 1 轮的核心权重刚读取并计算完毕，其早期层的权重早已在第 1 轮后半段的矩阵乘法中被后续数据从 L2 逐出（cache thrashing）。因此到了第 $2, 3, \dots, R$ 轮时，计算单元不得不重新跨过外部 HBM 总线将同一套核心权重从头完整流式加载一遍。在单请求 Decode 阶段，GPU 实际跨越 HBM 总线的权重总读取量恒定为：</p>
+
+<p>$$\text{Decode HBM Traffic} = R \times \frac{M_W}{R} = M_W$$</p>
+
+<p>不仅总权重访存字节数没有减少 1 个字节，循环模型还要额外付出轮间 kernel 启动、归一化边界调度以及同步障碍的微小延迟开销——使得单纯靠共享权重减容的模型在 $B=1$ 延迟上往往不降反增。</p>
+
+<p>要在硬件层面真正突破这堵墙，理论上只有两条出路：第一，把单卡模型极度裁剪到共享核尺寸能完全驻留于巨大片上 SRAM 内（例如专门配备数百 MB 乃至数十 GB 片上存储的定制架构 Cerebras WSE / Groq 芯片）；第二，在常规 GPU 上依靠调度器将同一个或相邻位置的不同循环轮次打包进同一次前向传播的批处理维度中共同消费读进来的权重——例如<a href="../kv-efficient-architectures-and-loop-cache/?lang=zh">第 11 篇</a>将详细分析的 <strong>Parallel Loop Transformer（PLT）</strong> 错位跨轮并发，让读取 1 遍核心权重 $M_W / R$ 的流式开销同时完成 $R$ 个步长的计算。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 242" role="img" aria-label="左：BF16 (120K) 与 4-bit (32K) 交叉点；右：Loop Decode 权重重读与 50 MB L2 瓶颈">
       <defs>
       <marker id="c1f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -168,41 +225,44 @@
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
       </marker>
     </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
-      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">静态权重 vs. KV 交叉点，以及 Loop Decode 的 HBM 带宽问题</text>
+      <rect class="tz-outer" x="12" y="12" width="776" height="218" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：BF16 (120K) 与 4-bit (32K) 交叉点；右：Loop Decode 权重重读与 50 MB L2 瓶颈</text>
 
-      <rect class="tz-inner" x="24" y="48" width="372" height="152" rx="12"/>
-      <text class="tz-label" x="210" y="70" text-anchor="middle" font-size="10.5" font-weight="600">① 显存容量交叉点 (LLaMA-3 8B, BF16)</text>
-      <line x1="58" y1="162" x2="366" y2="162" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="58" y1="84" x2="58" y2="162" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="58" y1="124" x2="360" y2="124" stroke="var(--tz-op-stroke)" stroke-width="2.2"/>
-      <line x1="58" y1="160" x2="352" y2="86" stroke="var(--tz-warn-stroke)" stroke-width="2.2"/>
-      <circle cx="204" cy="124" r="5" fill="var(--crimson)"/>
-      <line x1="204" y1="124" x2="204" y2="162" stroke="var(--crimson)" stroke-width="1.2" stroke-dasharray="3 3"/>
-      <text class="tz-op-text" x="116" y="116" text-anchor="middle" font-size="9">静态权重</text>
-      <text class="tz-warn-text" x="310" y="96" text-anchor="middle" font-size="9">KV Cache</text>
-      <text class="tz-sub" x="210" y="182" text-anchor="middle" font-size="9.5">静态权重 ≈ 15.0 GiB (不随上下文增长)</text>
-      <text class="tz-mono" x="210" y="195" text-anchor="middle" font-size="9">交叉点 (B·S)* ≈ 120K (4-bit 权重下约 32K)</text>
+      <rect class="tz-inner" x="24" y="48" width="372" height="168" rx="12"/>
+      <text class="tz-label" x="210" y="68" text-anchor="middle" font-size="10" font-weight="600">① 静态权重 vs. KV Cache 容量交叉点 (LLaMA-3 8B)</text>
+      <line x1="62" y1="168" x2="366" y2="168" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="62" y1="82" x2="62" y2="168" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="62" y1="105" x2="366" y2="105" stroke="var(--tz-op-stroke)" stroke-width="2"/>
+      <line x1="62" y1="151" x2="366" y2="151" stroke="var(--tz-edge)" stroke-width="2" stroke-dasharray="5 3"/>
+      <line x1="62" y1="168" x2="366" y2="84" stroke="var(--tz-warn-stroke)" stroke-width="2.2"/>
+      <circle cx="123" cy="151" r="4.5" fill="var(--crimson)"/>
+      <circle cx="290" cy="105" r="4.5" fill="var(--crimson)"/>
+      <text class="tz-op-text" x="124" y="98" font-size="8.5">BF16 (15 GiB)</text>
+      <text class="tz-sub" x="215" y="146" font-size="8.5">4-bit (4 GiB)</text>
+      <text class="tz-warn-text" x="348" y="80" text-anchor="end" font-size="8.5">KV</text>
+      <text class="tz-mono" x="123" y="182" text-anchor="middle" font-size="8.5">32K</text>
+      <text class="tz-mono" x="290" y="182" text-anchor="middle" font-size="8.5">120K</text>
+      <text class="tz-sub" x="210" y="204" text-anchor="middle" font-size="9">Total Context (B · S)</text>
 
-      <rect class="tz-inner" x="408" y="48" width="368" height="152" rx="12"/>
-      <text class="tz-label" x="592" y="70" text-anchor="middle" font-size="10.5" font-weight="600">② Loop Decode 权重 HBM 读取量 (Batch = 1)</text>
+      <rect class="tz-inner" x="408" y="48" width="368" height="168" rx="12"/>
+      <text class="tz-label" x="592" y="68" text-anchor="middle" font-size="10" font-weight="600">② 单请求 Loop Decode HBM 权重重读 (Batch=1)</text>
 
-      <rect class="tz-node" x="420" y="84" width="94" height="54" rx="8"/>
-      <text class="tz-label" x="467" y="106" text-anchor="middle" font-size="10" font-weight="600">HBM 权重</text>
-      <text class="tz-mono" x="467" y="124" text-anchor="middle" font-size="9">M_W / R (&gt;1 GB)</text>
+      <rect class="tz-node" x="422" y="90" width="106" height="54" rx="8"/>
+      <text class="tz-label" x="475" y="112" text-anchor="middle" font-size="9.5" font-weight="600">HBM 核心权重</text>
+      <text class="tz-mono" x="475" y="130" text-anchor="middle" font-size="9">M_W/R (&gt;1 GB)</text>
 
-      <path class="tz-edge-warn" d="M 514 111 L 560 111" marker-end="url(#c1f1-zh-arr-warn)"/>
-      <text class="tz-warn-text" x="537" y="102" text-anchor="middle" font-size="8.5">× R 轮</text>
+      <path class="tz-edge-warn" d="M 528 117 L 566 117" marker-end="url(#c1f1-zh-arr-warn)"/>
+      <text class="tz-warn-text" x="547" y="106" text-anchor="middle" font-size="8.5">× R 轮</text>
 
-      <rect class="tz-warn" x="560" y="84" width="204" height="54" rx="8"/>
-      <text class="tz-warn-text" x="662" y="106" text-anchor="middle" font-size="10">每轮从 HBM 重读全量权重</text>
-      <text class="tz-mono" x="662" y="124" text-anchor="middle" font-size="9">L2 = 50 MB (未命中)</text>
+      <rect class="tz-warn" x="566" y="90" width="196" height="54" rx="8"/>
+      <text class="tz-warn-text" x="664" y="112" text-anchor="middle" font-size="9.5">每轮均 L2 未命中并重读 HBM</text>
+      <text class="tz-mono" x="664" y="130" text-anchor="middle" font-size="9">50 MB L2 (溢出)</text>
 
-      <text class="tz-sub" x="592" y="162" text-anchor="middle" font-size="9.5">共享权重 M_W/R ≫ 50 MB H100 L2 缓存</text>
-      <text class="tz-mono" x="592" y="184" text-anchor="middle" font-size="9.5" font-weight="600">R 轮总读取 = R · (M_W/R) = M_W (未减半)</text>
+      <text class="tz-sub" x="592" y="168" text-anchor="middle" font-size="9.2">共享核心 M_W/R ≫ 50 MB H100 片上 L2 缓存</text>
+      <text class="tz-mono" x="592" y="192" text-anchor="middle" font-size="9.5" font-weight="600">总读取 = R · (M_W/R) = M_W（未减少）</text>
     </svg>
   </div>
-  <figcaption>图 1：BF16 静态权重与 KV Cache 容量随 (B·S) 交叉的位置，及单卡 Loop Decode 权重读取瓶颈。</figcaption>
+  <figcaption>图 2：LLaMA-3 8B 在 BF16 (120K) 与 4-bit (32K) 下的 KV 交叉点及 L2 溢出导致的 HBM 重读。</figcaption>
 </figure>
 
 <hr>
@@ -218,77 +278,132 @@
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>Estimating GPU requirements via <code>params × bytes ÷ GPU_VRAM</code> almost always breaks on real deployments: storage vendors quote base-10 gigabytes while CUDA reports base-2 gibibytes, mixed-precision training adds large optimizer states, and KV Cache memory scales independently of total weight count.</p>
+<p>Sizing GPU clusters by dividing total parameter bytes by vendor-advertised card memory routinely underestimates real deployment budgets. Three compounding systems effects separate naive capacity ratios from cluster reality: a nearly 10% unit divergence between decimal SI datasheets and binary IEC allocators, multi-GPU sharding constraints across Tensor Parallelism (TP) and Expert Parallelism (EP), and the growing dominance of persistent KV Cache at long contexts and large batch sizes.</p>
 
-<p>Following the back-of-the-envelope style of Kipply (2022) and Google DeepMind's <em>JAX Scaling Book</em>, this note checks cluster sharding, training state sizes, the KV-vs-weight crossover, and a common bandwidth trap in looped decoding.</p>
+<p>Using the back-of-the-envelope accounting framework popularized by Kipply (2022) and Google DeepMind's <em>Scaling Book</em>, this note walks through four core calculations: cluster-level weight capacity, optimizer residency during training, KV Cache crossover points across precisions, and why weight sharing fails to reduce HBM read traffic during single-request looped decoding.</p>
 
 <hr>
 
-<h3 id="en-s1">1. SI vs. IEC Units and 2T MoE Weight Footprints</h3>
+<h3 id="en-s1">1. Decimal SI vs. Binary IEC Units and 2T MoE Footprint</h3>
 
-<p>Start with the unit mismatch that skews naive math by 7%–9%: hardware spec sheets use base-10 SI (<code>1 GB = 10^9 B</code>), whereas PyTorch and CUDA allocate base-2 IEC (<code>1 GiB = 2^30 B</code>):</p>
+<p>Memory accounting starts with resolving unit conventions. Accelerator vendors specify HBM capacity in decimal SI units ($1\text{ GB}=10^9\text{ B},\; 1\text{ TB}=10^{12}\text{ B}$), whereas PyTorch, CUDA allocators, and runtime profilers report binary IEC units ($1\text{ GiB}=2^{30}\text{ B},\; 1\text{ TiB}=2^{40}\text{ B}$):</p>
 
 <p>$$1\text{ GB} \approx \mathbf{0.9313\text{ GiB}}, \qquad 1\text{ TB} \approx \mathbf{0.9095\text{ TiB}}$$</p>
 
-<p>For a $P = 2\times 10^{12}$ (2T) sparse MoE model, all weights still must sit in HBM to avoid millisecond host-bus stalls during routing. In SI units, weights take <strong>$4\text{ TB}$</strong> ($3.64\text{ TiB}$) in BF16, <strong>$2\text{ TB}$</strong> ($1.82\text{ TiB}$) in FP8, and <strong>$1.1\text{ TB}$</strong> in INT4/FP4 once 128-element group FP16 scales/zero-points (+6%–10%) are added.</p>
+<p>While a $6.9\%$–$9.1\%$ divergence looks modest per gigabyte, it scales quickly across multi-GPU nodes. An 8× H100 node advertised with $640\text{ GB}$ of aggregate HBM offers <strong>$596\text{ GiB}$</strong> of binary addressable memory before any tensor, runtime buffer, or allocator overhead is deducted.</p>
+
+<p>Take a sparse Mixture-of-Experts model with $P = 2\times 10^{12}$ (2T) total parameters as a sizing testbed. Even though each token activates only tens of billions of parameters per forward pass, keeping decoding latencies in the millisecond regime prohibits paging inactive experts over PCIe or NVMe; all 2T weights must stay resident in HBM. In decimal SI terms:</p>
+
+<ul>
+  <li><strong>BF16 ($2\text{ B/param}$)</strong> weights occupy <strong>$4\text{ TB}$</strong> ($3.64\text{ TiB}$).</li>
+  <li><strong>FP8 ($1\text{ B/param}$)</strong> weights occupy <strong>$2\text{ TB}$</strong> ($1.82\text{ TiB}$).</li>
+  <li><strong>INT4/FP4 group quantization</strong> reduces raw payload to $1\text{ TB}$, while per-group FP16 scale and zero-point metadata (typically every 64 or 128 elements) add roughly $+6\%\text{–}10\%$, bringing total static weights near <strong>$1.1\text{ TB}$</strong>.</li>
+</ul>
 
 <hr>
 
-<h3 id="en-s2">2. TP/EP Sharding and 16–18 B/param Training States</h3>
+<h3 id="en-s2">2. TP/EP Sharding Constraints and Training Optimizer States</h3>
 
-<p>Across a multi-node cluster with Tensor Parallelism $T_p$ and Expert Parallelism $E_p$, dense weights and KV Cache shard across $T_p$, while routed experts shard across $T_p \cdot E_p$:</p>
+<p>Across multi-node clusters, <strong>Tensor Parallelism (TP degree $T_p$)</strong> partitions matrix columns and rows within high-bandwidth intra-node NVLink domains, while <strong>Expert Parallelism (EP degree $E_p$)</strong> spreads routed MoE experts across machines. When Data Parallelism (DP) and EP groups do not overlap for dense weights (so dense Attention blocks, embeddings, and router gates replicate across EP ranks), per-GPU static weight and KV capacity become:</p>
 
 <p>$$M_{\text{weight/gpu}} = \frac{M_{\text{dense}}}{T_p} + \frac{M_{\text{MoE}}}{T_p \cdot E_p}, \qquad M_{\text{KV/gpu}} = \frac{M_{\text{KV, total}}}{T_p}$$</p>
 
-<p>One easy-to-miss rule: <strong><code>M_KV/gpu</code> divides by $T_p$ only when $T_p \le n_{\text{kv}}$ under GQA</strong>. If $T_p$ exceeds the KV head count (or MLA uses replicated attention heads), KV heads must be duplicated across excess TP ranks. Adding ~10%–20% runtime overhead (CUDA contexts, graphs, PagedAttention tables, NCCL buffers) and rounding to 8-GPU nodes gives:</p>
+<p>An important constraint hides in the second equation: <strong>dividing $M_{\text{KV, total}}$ cleanly by $T_p$ under GQA assumes $T_p \le n_{\text{kv}}$</strong>. Once tensor parallelism exceeds the number of key-value heads (for instance, pushing $T_p = 16$ on a model with $n_{\text{kv}} = 8$), ranks beyond head boundaries must duplicate the same KV heads, stalling KV-per-GPU scaling unless attention parallelism is reorganized along sequence or data-parallel axes (similarly, MLA requires data-parallel head layouts to avoid replicating shared latent KV vectors across TP ranks).</p>
+
+<p>Practical provisioning also reserves 1–3 GB per GPU for CUDA context, NCCL communication buffers, CUDA Graph capture pools, and PagedAttention page tables, plus 10%–20% headroom for activation workspaces and dynamic KV allocation, quantized in 8-GPU server nodes:</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>2T MoE Weight Format</th><th>Raw Weight Floor (H100 80G / H200 141G / B200 192G)</th><th>Practical 8-GPU Node Sizing (Incl. Runtime &amp; KV)</th></tr></thead>
+    <thead><tr><th>2T MoE Weight Precision</th><th>Theoretical Weight-Only Floor (H100 80G / H200 141G / B200 192G)</th><th>Practical 8-GPU Server Provisioning (incl. System Overhead &amp; KV Pool)</th></tr></thead>
     <tbody>
-      <tr><td><strong>BF16 (~4.0 TB)</strong></td><td>50 / 29 / 21 GPUs</td><td>H100 <strong>64 GPUs (8 nodes)</strong>; H200 <strong>40–48</strong>; B200 <strong>32 (4 nodes)</strong></td></tr>
-      <tr><td><strong>FP8 (~2.0 TB)</strong></td><td>25 / 15 / 11 GPUs</td><td>H100 <strong>32+ GPUs (4 nodes)</strong>; H200 <strong>24</strong>; B200 <strong>16</strong></td></tr>
-      <tr><td><strong>INT4/FP4 (~1.1 TB)</strong></td><td>14 / 8 / 6 GPUs</td><td>H100 <strong>24 GPUs (3 nodes)</strong>; H200 <strong>16 (2 nodes)</strong>; B200 <strong>8 (1 node)</strong></td></tr>
+      <tr><td><strong>BF16 (~4.0 TB)</strong></td><td>50 / 29 / 21 GPUs</td><td>H100 <strong>64 GPUs (8 nodes)</strong>; H200 <strong>40–48 GPUs (5–6 nodes)</strong>; B200 <strong>32 GPUs (4 nodes)</strong></td></tr>
+      <tr><td><strong>FP8 (~2.0 TB)</strong></td><td>25 / 15 / 11 GPUs</td><td>H100 <strong>32+ GPUs (4 nodes)</strong>; H200 <strong>24 GPUs (3 nodes)</strong>; B200 <strong>16 GPUs (2 nodes)</strong></td></tr>
+      <tr><td><strong>INT4/FP4 (~1.1 TB)</strong></td><td>14 / 8 / 6 GPUs</td><td>H100 <strong>24 GPUs (3 nodes)</strong>; H200 <strong>16 GPUs (2 nodes)</strong>; B200 <strong>8 GPUs (1 node)</strong></td></tr>
     </tbody>
   </table>
 </div>
 
-<p>During mixed-precision <strong>training</strong> (before ZeRO/FSDP partitioning), static states consume <strong>16 B/param</strong>: <code>2 B</code> BF16 weights + <code>2 B</code> BF16 grads + <code>4 B</code> FP32 master copy + <code>8 B</code> AdamW first/second moments (<code>18 B/param</code> with FP32 gradient accumulation). For 2T parameters, static states total <strong>32–36 TB</strong>.</p>
+<p>Switching from inference to <strong>mixed-precision training</strong> multiplies static memory nearly tenfold before accounting for activations. Prior to ZeRO/FSDP partitioning across GPUs, each trainable parameter simultaneously occupies <strong>2 B</strong> (BF16 forward weight) + <strong>2 B</strong> (BF16 gradient) + <strong>4 B</strong> (FP32 master weight copy) + <strong>4 B</strong> (AdamW first moment) + <strong>4 B</strong> (AdamW second moment) = <strong>16 B/param</strong>—or <strong>18 B/param</strong> when maintaining a separate FP32 gradient accumulation buffer across micro-batches. For a 2T model, static training states alone require <strong>$32\text{ TB}$ to $36\text{ TB}$</strong> of HBM before storing a single activation tensor.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 240" role="img" aria-label="Left: 16 B/param Training State Breakdown; Right: 300K Binary Context KV Cache (GiB)">
+      <defs>
+      <marker id="c1f0-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c1f0-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c1f0-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c1f0-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c1f0-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="216" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: 16 B/param Training State Breakdown; Right: 300K Binary Context KV Cache (GiB)</text>
+
+      <rect class="tz-inner" x="24" y="48" width="360" height="168" rx="12"/>
+      <text class="tz-label" x="204" y="68" text-anchor="middle" font-size="10.5" font-weight="600">1. Mixed-Precision AdamW (16 B/param)</text>
+      <rect class="tz-node" x="44" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="64.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="64.0" y="148" text-anchor="middle" font-size="8.8">BF16 W</text><rect class="tz-inner" x="84" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="104.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="104.0" y="166" text-anchor="middle" font-size="8.8">Grad</text><rect class="tz-op" x="124" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="164.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="164.0" y="148" text-anchor="middle" font-size="8.8">FP32</text><rect class="tz-warn" x="204" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="244.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="244.0" y="166" text-anchor="middle" font-size="8.8">Adam m</text><rect class="tz-node" x="284" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="324.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="324.0" y="148" text-anchor="middle" font-size="8.8">Adam v</text>
+      <text class="tz-sub" x="204" y="186" text-anchor="middle" font-size="9.5">Plus router/replicas in MoE ≈ 18 B/param</text>
+
+      <rect class="tz-inner" x="398" y="48" width="378" height="168" rx="12"/>
+      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.5" font-weight="600">2. B=1, S=300K KV Footprint (GiB)</text>
+      <text class="tz-label" x="412" y="94" font-size="9" font-weight="600">2T 100L GQA-8</text><rect class="tz-warn" x="520" y="80" width="188" height="18" rx="3"/><text class="tz-mono" x="716" y="93" font-size="9">117.2 GiB</text><text class="tz-label" x="412" y="120" font-size="9" font-weight="600">70B 80L GQA-8</text><rect class="tz-warn" x="520" y="106" width="150" height="18" rx="3"/><text class="tz-mono" x="678" y="119" font-size="9">93.8 GiB</text><text class="tz-label" x="412" y="146" font-size="9" font-weight="600">100L MLA (576)</text><rect class="tz-op" x="520" y="132" width="53" height="18" rx="3"/><text class="tz-mono" x="581" y="145" font-size="9">33.0 GiB</text><text class="tz-label" x="412" y="172" font-size="9" font-weight="600">DS-V3 61L MLA</text><rect class="tz-op" x="520" y="158" width="32" height="18" rx="3"/><text class="tz-mono" x="560" y="171" font-size="9">20.1 GiB</text><text class="tz-label" x="412" y="198" font-size="9" font-weight="600">DS-V3 FP8</text><rect class="tz-node" x="520" y="184" width="16" height="18" rx="3"/><text class="tz-mono" x="544" y="197" font-size="9">10.1 GiB</text>
+    </svg>
+  </div>
+  <figcaption>Figure 1: 16 B/param AdamW training state breakdown and 300K binary context KV Cache footprints.</figcaption>
+</figure>
 
 <hr>
 
 <h3 id="en-s3">3. When KV Cache Overtakes Static Weights</h3>
 
-<p>KV memory per token $\kappa$ depends solely on depth $L$, attention layout, and precision $b_{\text{kv}}$—not total parameter count $P$:</p>
+<p>In long-context and high-concurrency serving, dynamic KV Cache growth obeys a rule decoupled from parameter count: <strong>per-token KV memory $\kappa$ depends not on total model parameters $P$, but strictly on effective layer count $L$, KV state dimension, and cache bit-width $b_{\text{kv}}$</strong>:</p>
 
 <p>$$\kappa_{\text{GQA}} = 2 L n_{\text{kv}} d_{\text{head}} b_{\text{kv}}, \qquad \kappa_{\text{MLA}} = L (d_c + d_R) b_{\text{kv}}$$</p>
 
-<p>Setting total KV bytes equal to static weight bytes ($B \cdot S \cdot \kappa = P \cdot b_w$) yields the exact crossover token volume:</p>
+<p>Setting total resident KV bytes equal to static model weight bytes ($B \cdot S \cdot \kappa = P \cdot b_w$) gives the exact crossover concurrency-length product $(B \cdot S)^*$ where KV Cache equals model weights:</p>
 
 <p>$$(B \cdot S)^* = \frac{P \cdot b_w}{\kappa}$$</p>
 
-<p>For <strong>LLaMA-3 8.03B</strong> (32L, GQA-8, $d_{\text{head}}=128$), BF16 weights take $16.06\text{ GB} \approx \mathbf{15.0\text{ GiB}}$ ($\sim\mathbf{4.0\text{ GiB}}$ at 4-bit) while $\kappa_{\text{GQA}} = \mathbf{128\text{ KiB/token}}$. KV Cache breaks even with weights at <strong>$120\text{K}$ total tokens</strong> in BF16—and just <strong>$32\text{K}$ tokens</strong> at 4-bit! Keeping both precision regimes explicit shows why looped weight sharing pays off very differently across workloads:</p>
+<p>Evaluating <strong>LLaMA-3 8.03B</strong> ($L=32$, GQA-8, $d_{\text{head}}=128$) illustrates how steeply precision shifts this threshold. In BF16, static weights occupy $16.06\text{ GB} \approx \mathbf{15.0\text{ GiB}}$ ($\sim\mathbf{4.0\text{ GiB}}$ quantized to 4-bit), while BF16 KV cost is $\kappa_{\text{GQA}} = 2\times 32\times 8\times 128\times 2 = \mathbf{128\text{ KiB/token}}$. Applying the formula:</p>
 
 <ul>
-  <li><strong>Edge single-user chat</strong> ($B=1, S=4\text{K}$, KV $= 0.5\text{ GiB}$): In <strong>BF16</strong>, weights are $15.0/15.5 = \mathbf{96.8\%}$ of memory, so $4\times$ weight sharing cuts total VRAM from $15.5$ to $4.25\text{ GiB}$ (<strong>−72.6%</strong>). Even at <strong>4-bit</strong> ($4.0/4.5 = \mathbf{88.9\%}$ weights, $11.1\%$ KV), cutting weights $4\times$ drops total memory from $4.5\text{ GiB}$ to $1.5\text{ GiB}$ (<strong>−66.7%</strong>).</li>
-  <li><strong>High-concurrency serving</strong> ($B=64, S=16\text{K}$, 1M tokens, KV $= \mathbf{128\text{ GiB}}$): KV dominates VRAM. Without per-loop KV compression, $4\times$ weight sharing reduces <strong>BF16</strong> total VRAM from $143.0$ to $131.75\text{ GiB}$ (just <strong>−7.9%</strong>), and in <strong>4-bit</strong>—where KV already takes $128/132 = \mathbf{97.0\%}$—it shrinks $132.0$ to $129.0\text{ GiB}$ (<strong>−2.3%</strong>).</li>
+  <li>With <strong>BF16 weights</strong>, KV Cache reaches parity with model weights at <strong>$120\text{K}$ total tokens</strong>.</li>
+  <li>With <strong>4-bit quantized weights</strong>, because weights shrink roughly fourfold while KV stays in BF16, the crossover drops to just <strong>$32\text{K}$ total tokens</strong>—meaning a single 32K prompt or four concurrent 8K sessions already matches the weight footprint.</li>
 </ul>
 
-<p>At $300\text{K}$ binary context ($307{,}200$ tokens, $B=1$, BF16), single-layer single-KV-head cost is $0.1465\text{ GiB}$: a <strong>70B (80L GQA-8)</strong> model takes <strong>$93.8\text{ GiB}$</strong> in KV alone, <strong>100L 2T GQA-8</strong> takes <strong>$117.2\text{ GiB}$</strong>, whereas <strong>100L MLA (576 dim)</strong> drops to <strong>$33.0\text{ GiB}$</strong> (and DeepSeek-V3's 61L MLA uses <strong>$20.1\text{ GiB}$</strong>, or <strong>$10.1\text{ GiB}$</strong> in FP8).</p>
+<p>This precision-explicit crossover explains why weight-tied looping (which shrinks static weights to $1/4$ while still materializing all 32 effective KV layers unless paired with cross-loop compression) produces sharply different VRAM savings on edge devices versus cloud servers:</p>
+
+<ul>
+  <li><strong>Edge single-user chat ($B=1, S=4\text{K}$, KV $= 0.5\text{ GiB}$)</strong>: Operating far left of the crossover, weights dominate total VRAM. In <strong>BF16</strong>, weights comprise $15.0/15.5 = \mathbf{96.8\%}$ of memory, so $4\times$ weight sharing cuts total footprint from $15.5$ to $4.25\text{ GiB}$ (<strong>−72.6%</strong>). Even at <strong>4-bit</strong> ($4.0/4.5 = \mathbf{88.9\%}$ weights and $11.1\%$ KV), $4\times$ weight tying reduces total footprint from $4.5\text{ GiB}$ to $1.5\text{ GiB}$ (<strong>−66.7%</strong>), making parameter reuse highly effective on memory-starved edge hardware.</li>
+  <li><strong>High-concurrency cloud serving ($B=64, S=16\text{K}$, 1M tokens, KV $= \mathbf{128\text{ GiB}}$)</strong>: Far past the crossover, KV dictates provisioning. Without per-pass KV compression, $4\times$ weight tying cuts <strong>BF16</strong> cluster VRAM only from $143.0$ to $131.75\text{ GiB}$ (<strong>−7.9%</strong>); at <strong>4-bit</strong>, where KV already consumes $128/132 = \mathbf{97.0\%}$ of memory, tying weights $4\times$ reduces total footprint from $132.0$ to $129.0\text{ GiB}$ (just <strong>−2.3%</strong>).</li>
+</ul>
+
+<p>At binary <strong>$300\text{K} = 307{,}200$ tokens</strong> ($B=1$, BF16), a single KV head in one layer costs $2\times 307{,}200\times 128\times 2 \approx \mathbf{0.1465\text{ GiB}}$ ($0.1536\text{ GB}$ decimal). Even for a single request, KV Cache alone reaches <strong>$93.8\text{ GiB}$</strong> on a 70B 80L GQA-8 model ($46.9\text{ GiB}$ in FP8) and <strong>$117.2\text{ GiB}$</strong> on a 100L 2T GQA-8 MoE. By compressing per-token state via low-rank projection, a <strong>100L MLA (576 latent dim)</strong> architecture cuts that footprint to <strong>$33.0\text{ GiB}$</strong>, and DeepSeek-V3 (61L MLA) requires <strong>$20.1\text{ GiB}$</strong> in BF16 (or <strong>$10.1\text{ GiB}$</strong> in FP8). In large-scale serving, shrinking $\kappa$ via GQA, MLA, or cross-layer KV sharing yields far greater memory leverage than shrinking static weights alone.</p>
 
 <hr>
 
 <h3 id="en-s4">4. The Looped Decode HBM Bandwidth Bottleneck</h3>
 
-<p>At $B=1$, autoregressive generation is strictly HBM-bandwidth bound: step latency tracks the time needed to stream all weights from HBM into compute cores. Looping an $R\times$ smaller core ($M_W / R$) cuts capacity, <strong>but a shared core of a few gigabytes still vastly exceeds GPU on-chip L2 cache (only $50\text{ MB}$ on H100)</strong>. Consequently, every pass $t = 1, \dots, R$ misses L2 and re-streams the core from HBM:</p>
+<p>During low-batch or single-request ($B = 1$) autoregressive decoding, GPU tensor cores spend most of their cycle waiting on HBM data transfers rather than executing multiply-accumulates. Latency per output token is governed closely by the total bytes of weights streamed out of HBM into compute units.</p>
+
+<p>It is tempting to assume that compressing a model of weight size $M_W$ by $R\times$ via an $R$-pass shared core of size $M_W / R$ cuts Decode weight transfers proportionally. That assumption fails on standard GPUs because of on-chip cache capacity constraints: <strong>even a $4\times$ compressed shared core of several gigabytes vastly exceeds GPU on-chip L2 cache (just $50\text{ MB}$ across an entire NVIDIA H100)</strong>. Because the core cannot stay pinned in L2 across iterations, weights streamed during pass 1 are evicted long before pass 1 finishes. On pass $2, 3, \dots, R$, the memory controller must re-stream the exact same shared weights across the HBM bus from scratch:</p>
 
 <p>$$\text{Decode HBM Traffic} = R \times \frac{M_W}{R} = M_W$$</p>
 
-<p>Single-request looped decode transfers just as many weight bytes from HBM as a full untied model of equivalent depth, plus synchronization overhead. Reducing HBM weight reads requires either tiny edge cores that stay on-chip or batching different loop steps together in parallel (such as Parallel Loop Transformer in <a href="../kv-efficient-architectures-and-loop-cache/">Part 11</a>).</p>
+<p>Single-request looped decoding therefore transfers the exact same number of weight bytes over HBM as an untied model of equivalent depth, while incurring additional loop-boundary kernel launch and normalization overhead. Breaking this bandwidth wall requires either specialized wafer-scale or SRAM-heavy hardware where the entire shared core fits on-chip, or inference scheduling techniques such as <strong>Parallel Loop Transformer (PLT)</strong>—examined in <a href="../kv-efficient-architectures-and-loop-cache/">Part 11</a>—that batch different loop iterations across consecutive sequence positions together so one HBM pass of size $M_W / R$ feeds $R$ iterations simultaneously.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="Static Weight vs. KV Memory Crossover, and the Loop Decode Bandwidth Bottleneck">
+    <svg class="tikz-svg" viewBox="0 0 800 242" role="img" aria-label="Left: BF16 (120K) &amp; 4-Bit (32K) Crossover; Right: Loop Decode HBM Traffic Bound">
       <defs>
       <marker id="c1f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -306,41 +421,44 @@
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
       </marker>
     </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
-      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">Static Weight vs. KV Memory Crossover, and the Loop Decode Bandwidth Bottleneck</text>
+      <rect class="tz-outer" x="12" y="12" width="776" height="218" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: BF16 (120K) &amp; 4-Bit (32K) Crossover; Right: Loop Decode HBM Traffic Bound</text>
 
-      <rect class="tz-inner" x="24" y="48" width="372" height="152" rx="12"/>
-      <text class="tz-label" x="210" y="70" text-anchor="middle" font-size="10.5" font-weight="600">1. Capacity Crossover (LLaMA-3 8B, BF16)</text>
-      <line x1="58" y1="162" x2="366" y2="162" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="58" y1="84" x2="58" y2="162" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="58" y1="124" x2="360" y2="124" stroke="var(--tz-op-stroke)" stroke-width="2.2"/>
-      <line x1="58" y1="160" x2="352" y2="86" stroke="var(--tz-warn-stroke)" stroke-width="2.2"/>
-      <circle cx="204" cy="124" r="5" fill="var(--crimson)"/>
-      <line x1="204" y1="124" x2="204" y2="162" stroke="var(--crimson)" stroke-width="1.2" stroke-dasharray="3 3"/>
-      <text class="tz-op-text" x="116" y="116" text-anchor="middle" font-size="9">Weights</text>
-      <text class="tz-warn-text" x="310" y="96" text-anchor="middle" font-size="9">KV Cache</text>
-      <text class="tz-sub" x="210" y="182" text-anchor="middle" font-size="9.5">Static weights ≈ 15.0 GiB (constant in N)</text>
-      <text class="tz-mono" x="210" y="195" text-anchor="middle" font-size="9">Crossover (B·S)* ≈ 120K (32K at 4-bit)</text>
+      <rect class="tz-inner" x="24" y="48" width="372" height="168" rx="12"/>
+      <text class="tz-label" x="210" y="68" text-anchor="middle" font-size="10" font-weight="600">1. Static Weight vs. KV Crossover (LLaMA-3 8B)</text>
+      <line x1="62" y1="168" x2="366" y2="168" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="62" y1="82" x2="62" y2="168" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="62" y1="105" x2="366" y2="105" stroke="var(--tz-op-stroke)" stroke-width="2"/>
+      <line x1="62" y1="151" x2="366" y2="151" stroke="var(--tz-edge)" stroke-width="2" stroke-dasharray="5 3"/>
+      <line x1="62" y1="168" x2="366" y2="84" stroke="var(--tz-warn-stroke)" stroke-width="2.2"/>
+      <circle cx="123" cy="151" r="4.5" fill="var(--crimson)"/>
+      <circle cx="290" cy="105" r="4.5" fill="var(--crimson)"/>
+      <text class="tz-op-text" x="124" y="98" font-size="8.5">BF16 (15 GiB)</text>
+      <text class="tz-sub" x="215" y="146" font-size="8.5">4-bit (4 GiB)</text>
+      <text class="tz-warn-text" x="348" y="80" text-anchor="end" font-size="8.5">KV</text>
+      <text class="tz-mono" x="123" y="182" text-anchor="middle" font-size="8.5">32K</text>
+      <text class="tz-mono" x="290" y="182" text-anchor="middle" font-size="8.5">120K</text>
+      <text class="tz-sub" x="210" y="204" text-anchor="middle" font-size="9">Total Context (B · S)</text>
 
-      <rect class="tz-inner" x="408" y="48" width="368" height="152" rx="12"/>
-      <text class="tz-label" x="592" y="70" text-anchor="middle" font-size="10.5" font-weight="600">2. Loop Decode Weight Traffic (Batch = 1)</text>
+      <rect class="tz-inner" x="408" y="48" width="368" height="168" rx="12"/>
+      <text class="tz-label" x="592" y="68" text-anchor="middle" font-size="10" font-weight="600">2. Loop Decode Weight Traffic (Batch=1)</text>
 
-      <rect class="tz-node" x="420" y="84" width="94" height="54" rx="8"/>
-      <text class="tz-label" x="467" y="106" text-anchor="middle" font-size="10" font-weight="600">HBM Weight</text>
-      <text class="tz-mono" x="467" y="124" text-anchor="middle" font-size="9">M_W / R (&gt;1 GB)</text>
+      <rect class="tz-node" x="422" y="90" width="106" height="54" rx="8"/>
+      <text class="tz-label" x="475" y="112" text-anchor="middle" font-size="9.5" font-weight="600">HBM Core Weight</text>
+      <text class="tz-mono" x="475" y="130" text-anchor="middle" font-size="9">M_W/R (&gt;1 GB)</text>
 
-      <path class="tz-edge-warn" d="M 514 111 L 560 111" marker-end="url(#c1f1-en-arr-warn)"/>
-      <text class="tz-warn-text" x="537" y="102" text-anchor="middle" font-size="8.5">× R</text>
+      <path class="tz-edge-warn" d="M 528 117 L 566 117" marker-end="url(#c1f1-en-arr-warn)"/>
+      <text class="tz-warn-text" x="547" y="106" text-anchor="middle" font-size="8.5">× R</text>
 
-      <rect class="tz-warn" x="560" y="84" width="204" height="54" rx="8"/>
-      <text class="tz-warn-text" x="662" y="106" text-anchor="middle" font-size="10">Each round streams core from HBM</text>
-      <text class="tz-mono" x="662" y="124" text-anchor="middle" font-size="9">L2 = 50 MB (Miss)</text>
+      <rect class="tz-warn" x="566" y="90" width="196" height="54" rx="8"/>
+      <text class="tz-warn-text" x="664" y="112" text-anchor="middle" font-size="9.5">Every pass misses L2 and streams HBM</text>
+      <text class="tz-mono" x="664" y="130" text-anchor="middle" font-size="9">50 MB L2 (Miss)</text>
 
-      <text class="tz-sub" x="592" y="162" text-anchor="middle" font-size="9.5">Shared core M_W/R ≫ 50 MB H100 L2</text>
-      <text class="tz-mono" x="592" y="184" text-anchor="middle" font-size="9.5" font-weight="600">Total read = R · (M_W/R) = M_W (no speedup)</text>
+      <text class="tz-sub" x="592" y="168" text-anchor="middle" font-size="9.2">Shared core M_W/R ≫ 50 MB H100 L2 cache</text>
+      <text class="tz-mono" x="592" y="192" text-anchor="middle" font-size="9.5" font-weight="600">Total read = R · (M_W/R) = M_W (no savings)</text>
     </svg>
   </div>
-  <figcaption>Figure 1: Static weights vs. KV Cache crossover in (B·S) and Loop Decode HBM bandwidth limits.</figcaption>
+  <figcaption>Figure 2: BF16 (120K) vs. 4-bit (32K) KV crossover curves and Loop Decode HBM traffic bound.</figcaption>
 </figure>
 
 <hr>
@@ -361,7 +479,7 @@
 </main>
 <script>
   (function () {
-    var titles = { zh: '大模型显存算术：权重缩成 1/R，推理为什么没变快', en: 'LLM Memory Arithmetic and the Looped Bandwidth Trap' };
+    var titles = { zh: '大模型显存算术与循环解码的带宽瓶颈', en: 'LLM Memory Arithmetic and the Looped Decode Bandwidth Bound' };
     var pills = { zh: 'LLM 架构（8）', en: 'LLM Architecture (8)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {

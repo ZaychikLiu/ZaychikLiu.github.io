@@ -1302,106 +1302,106 @@
         group: 'Writing',
         title: 'Anatomy of a Modern Transformer Layer',
         hint: 'Nov 2026 · LLM Architecture (1)',
-        keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture 现代 Transformer 单层拆解',
+        keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture 现代 Transformer 解码层结构拆解',
         run: function () {
           location.href = 'blog/2026/modern-decoder-block/';
         }
       },
       {
         group: 'Writing',
-        title: 'RoPE from Scratch, and Where It Breaks',
+        title: 'Rotary Position Embeddings: Derivation and Long-Context Limits',
         hint: 'Nov 2026 · LLM Architecture (2)',
-        keywords: 'rope rotary embedding pi ntk yarn attention sink mla decoupling 从零推 RoPE，以及它在长文本下的四个麻烦',
+        keywords: 'rope rotary embedding pi ntk yarn attention sink mla decoupling RoPE 旋转位置编码的推导与长上下文边界',
         run: function () {
           location.href = 'blog/2026/rope-math-and-long-context/';
         }
       },
       {
         group: 'Writing',
-        title: 'Attention Without Positional Encodings',
+        title: 'Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA',
         hint: 'Nov 2026 · LLM Architecture (3)',
-        keywords: 'nope conv1d kda deltanet gdn linear attention dplr 512 拿掉位置编码之后：NoPE 与线性注意力的门控擦写',
+        keywords: 'nope conv1d kda deltanet gdn linear attention dplr 512 无显式位置编码的注意力：NoPE、因果短卷积与 KDA',
         run: function () {
           location.href = 'blog/2026/beyond-rope-nope-conv-kda/';
         }
       },
       {
         group: 'Writing',
-        title: 'Why the Same Weights Can Run Twice',
+        title: 'Residual Streams and Circuit Depth in Looped Transformers',
         hint: 'Nov 2026 · LLM Architecture (4)',
-        keywords: 'loop residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck 同一组权重为什么能反复跑',
+        keywords: 'loop residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck 循环 Transformer 的残差流机制与电路深度边界',
         run: function () {
           location.href = 'blog/2026/why-transformers-can-loop/';
         }
       },
       {
         group: 'Writing',
-        title: 'Why Early-Exit Halting Breaks Backprop',
+        title: 'Adaptive Halting in Neural Networks: From ACT to PonderNet',
         hint: 'Nov 2026 · LLM Architecture (5)',
-        keywords: 'universal transformer act pondernet halting jensen elbo kl 自适应停机为什么总训不好',
+        keywords: 'universal transformer act pondernet halting jensen elbo kl 自适应停机机制：从 ACT 梯度缺陷到 PonderNet',
         run: function () {
           location.href = 'blog/2026/adaptive-halting-act-to-pondernet/';
         }
       },
       {
         group: 'Writing',
-        title: 'Keeping a 32-Step Transformer Loop From Blowing Up',
+        title: 'Stabilizing Deep Looped Transformers',
         hint: 'Nov 2026 · LLM Architecture (6)',
-        keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 循环展开几十步，模型为什么会训炸',
+        keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 深层循环 Transformer 的训练稳定性',
         run: function () {
           location.href = 'blog/2026/training-stable-loop-models/';
         }
       },
       {
         group: 'Writing',
-        title: 'Do Looped Transformers Actually Win at Equal Compute?',
+        title: 'Compute-Matched Evaluation of Looped Transformers',
         hint: 'Nov 2026 · LLM Architecture (7)',
-        keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency 锁死算力和参数后，循环模型还赢不赢？',
+        keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency 等算力与等参数视角下的循环 Transformer 评测',
         run: function () {
           location.href = 'blog/2026/are-loop-models-worth-it/';
         }
       },
       {
         group: 'Writing',
-        title: 'LLM Memory Arithmetic and the Looped Bandwidth Trap',
+        title: 'LLM Memory Arithmetic and the Looped Decode Bandwidth Bound',
         hint: 'Nov 2026 · LLM Architecture (8)',
-        keywords: 'vram si iec tp ep 2t moe kv crossover 300k loop bandwidth 大模型显存算术：权重缩成 1/R，推理为什么没变快',
+        keywords: 'vram si iec tp ep 2t moe kv crossover 300k loop bandwidth 大模型显存算术与循环解码的带宽瓶颈',
         run: function () {
           location.href = 'blog/2026/llm-memory-arithmetic-and-loop-bandwidth/';
         }
       },
       {
         group: 'Writing',
-        title: 'Inside a 32K Prefill Memory Spike',
+        title: 'Prefill Activation Memory and Chunked Prefill I/O',
         hint: 'Nov 2026 · LLM Architecture (9)',
-        keywords: 'prefill swiglu 32k activations flashattention chunked sarathi io 32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价',
+        keywords: 'prefill swiglu 32k activations flashattention chunked sarathi io 长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价',
         run: function () {
           location.href = 'blog/2026/prefill-activations-and-chunked-io/';
         }
       },
       {
         group: 'Writing',
-        title: 'Why Skipping Half the Layers Still Makes GPUs Slower',
+        title: 'Dynamic Compute Under GPU Roofline Bounds',
         hint: 'Nov 2026 · LLM Architecture (10)',
-        keywords: 'roofline b_crit nonzero mod token compaction cdb longcat null experts 跳过一半计算，GPU 为什么反而变慢了',
+        keywords: 'roofline b_crit nonzero mod token compaction cdb longcat null experts GPU Roofline 约束下的动态计算调度',
         run: function () {
           location.href = 'blog/2026/dynamic-compute-roofline-scheduling/';
         }
       },
       {
         group: 'Writing',
-        title: 'Shrinking KV Cache for Long Contexts and Loops',
+        title: 'KV Cache Compression for Long-Context and Looped Inference',
         hint: 'Nov 2026 · LLM Architecture (11)',
-        keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention 怎么把长上下文和循环推理的 KV Cache 压下来',
+        keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention 长上下文与循环推理中的 KV Cache 压缩',
         run: function () {
           location.href = 'blog/2026/kv-efficient-architectures-and-loop-cache/';
         }
       },
       {
         group: 'Writing',
-        title: 'Replacing FFN Memorization with Lookup Tables',
+        title: 'Offloading Memorization to Static Lookup Tables',
         hint: 'Nov 2026 · LLM Architecture (12)',
-        keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw 把 FFN 死记的知识搬进哈希查表',
+        keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw 将静态记忆卸载至外部查表：PLE、STEM 与 Engram',
         run: function () {
           location.href = 'blog/2026/external-lookup-memory-ple-engram/';
         }

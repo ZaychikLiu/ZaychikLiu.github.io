@@ -122,74 +122,74 @@
       {
           "slug": "modern-decoder-block",
           "series": "llm-arch",
-          "zh": "现代 Transformer 单层拆解",
+          "zh": "现代 Transformer 解码层结构拆解",
           "en": "Anatomy of a Modern Transformer Layer"
       },
       {
           "slug": "rope-math-and-long-context",
           "series": "llm-arch",
-          "zh": "从零推 RoPE，以及它在长文本下的四个麻烦",
-          "en": "RoPE from Scratch, and Where It Breaks"
+          "zh": "RoPE 旋转位置编码的推导与长上下文边界",
+          "en": "Rotary Position Embeddings: Derivation and Long-Context Limits"
       },
       {
           "slug": "beyond-rope-nope-conv-kda",
           "series": "llm-arch",
-          "zh": "拿掉位置编码之后：NoPE 与线性注意力的门控擦写",
-          "en": "Attention Without Positional Encodings"
+          "zh": "无显式位置编码的注意力：NoPE、因果短卷积与 KDA",
+          "en": "Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA"
       },
       {
           "slug": "why-transformers-can-loop",
           "series": "llm-arch",
-          "zh": "同一组权重为什么能反复跑",
-          "en": "Why the Same Weights Can Run Twice"
+          "zh": "循环 Transformer 的残差流机制与电路深度边界",
+          "en": "Residual Streams and Circuit Depth in Looped Transformers"
       },
       {
           "slug": "adaptive-halting-act-to-pondernet",
           "series": "llm-arch",
-          "zh": "自适应停机为什么总训不好",
-          "en": "Why Early-Exit Halting Breaks Backprop"
+          "zh": "自适应停机机制：从 ACT 梯度缺陷到 PonderNet",
+          "en": "Adaptive Halting in Neural Networks: From ACT to PonderNet"
       },
       {
           "slug": "training-stable-loop-models",
           "series": "llm-arch",
-          "zh": "循环展开几十步，模型为什么会训炸",
-          "en": "Keeping a 32-Step Transformer Loop From Blowing Up"
+          "zh": "深层循环 Transformer 的训练稳定性",
+          "en": "Stabilizing Deep Looped Transformers"
       },
       {
           "slug": "are-loop-models-worth-it",
           "series": "llm-arch",
-          "zh": "锁死算力和参数后，循环模型还赢不赢？",
-          "en": "Do Looped Transformers Actually Win at Equal Compute?"
+          "zh": "等算力与等参数视角下的循环 Transformer 评测",
+          "en": "Compute-Matched Evaluation of Looped Transformers"
       },
       {
           "slug": "llm-memory-arithmetic-and-loop-bandwidth",
           "series": "llm-arch",
-          "zh": "大模型显存算术：权重缩成 1/R，推理为什么没变快",
-          "en": "LLM Memory Arithmetic and the Looped Bandwidth Trap"
+          "zh": "大模型显存算术与循环解码的带宽瓶颈",
+          "en": "LLM Memory Arithmetic and the Looped Decode Bandwidth Bound"
       },
       {
           "slug": "prefill-activations-and-chunked-io",
           "series": "llm-arch",
-          "zh": "32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价",
-          "en": "Inside a 32K Prefill Memory Spike"
+          "zh": "长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价",
+          "en": "Prefill Activation Memory and Chunked Prefill I/O"
       },
       {
           "slug": "dynamic-compute-roofline-scheduling",
           "series": "llm-arch",
-          "zh": "跳过一半计算，GPU 为什么反而变慢了",
-          "en": "Why Skipping Half the Layers Still Makes GPUs Slower"
+          "zh": "GPU Roofline 约束下的动态计算调度",
+          "en": "Dynamic Compute Under GPU Roofline Bounds"
       },
       {
           "slug": "kv-efficient-architectures-and-loop-cache",
           "series": "llm-arch",
-          "zh": "怎么把长上下文和循环推理的 KV Cache 压下来",
-          "en": "Shrinking KV Cache for Long Contexts and Loops"
+          "zh": "长上下文与循环推理中的 KV Cache 压缩",
+          "en": "KV Cache Compression for Long-Context and Looped Inference"
       },
       {
           "slug": "external-lookup-memory-ple-engram",
           "series": "llm-arch",
-          "zh": "把 FFN 死记的知识搬进哈希查表",
-          "en": "Replacing FFN Memorization with Lookup Tables"
+          "zh": "将静态记忆卸载至外部查表：PLE、STEM 与 Engram",
+          "en": "Offloading Memorization to Static Lookup Tables"
       }
   ];
 

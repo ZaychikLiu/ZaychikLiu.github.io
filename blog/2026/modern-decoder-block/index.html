@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>Anatomy of a Modern Transformer Layer / 现代 Transformer 单层拆解 · Feiyang Liu</title>
-  <meta name="description" content="Why every open-weight LLM quietly converged on Pre-Norm, RMSNorm, SwiGLU, and GQA—and why the textbook 12d² rule now undercounts parameters.">
-  <meta property="og:title" content="Anatomy of a Modern Transformer Layer / 现代 Transformer 单层拆解">
-  <meta property="og:description" content="Why every open-weight LLM quietly converged on Pre-Norm, RMSNorm, SwiGLU, and GQA—and why the textbook 12d² rule now undercounts parameters.">
+  <title>Anatomy of a Modern Transformer Layer / 现代 Transformer 解码层结构拆解 · Feiyang Liu</title>
+  <meta name="description" content="Why mainstream LLMs converged on Decoder-only, Pre-Norm, RMSNorm, SwiGLU, and GQA—and how modern aspect ratios revise the textbook 12d² parameter estimate.">
+  <meta property="og:title" content="Anatomy of a Modern Transformer Layer / 现代 Transformer 解码层结构拆解">
+  <meta property="og:description" content="Why mainstream LLMs converged on Decoder-only, Pre-Norm, RMSNorm, SwiGLU, and GQA—and how modern aspect ratios revise the textbook 12d² parameter estimate.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/modern-decoder-block/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
 </head>
 <body>
 <main class="page">
@@ -39,18 +39,18 @@
 
   <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
-      <li><a href="#zh-s1">1. 序列维度的并行：为什么训练能整句一起算，而生成必须逐词走？</a></li>
-      <li><a href="#zh-s2">2. 为什么通用底座普遍只留了 Decoder-only？</a></li>
-      <li><a href="#zh-s3">3. Attention 与 FFN 的分工，以及为什么单层 $12d^2$ 不再准确</a></li>
-      <li><a href="#zh-s4">4. RMSNorm、SwiGLU 与 GQA 各自改了什么？</a></li>
+      <li><a href="#zh-s1">1. 序列维度的并行与自回归边界</a></li>
+      <li><a href="#zh-s2">2. 为什么通用底座普遍收敛至 Decoder-only？</a></li>
+      <li><a href="#zh-s3">3. Attention 与 FFN 的分工，以及为什么 $12d^2$ 不再适用</a></li>
+      <li><a href="#zh-s4">4. RMSNorm、SwiGLU 与 GQA 的算术与硬件动机</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
   <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
-      <li><a href="#en-s1">1. Sequence Parallelism: Why Prefill Runs in Parallel While Decode Steps One Token at a Time</a></li>
+      <li><a href="#en-s1">1. Sequence Parallelism and the Autoregressive Boundary</a></li>
       <li><a href="#en-s2">2. Why Foundation Models Settled on Decoder-Only</a></li>
-      <li><a href="#en-s3">3. Attention vs. FFN Roles, and Why $12d^2$ No Longer Applies</a></li>
+      <li><a href="#en-s3">3. Attention vs. FFN Roles, Gradient Flow, and Revising $12d^2$</a></li>
       <li><a href="#en-s4">4. The Arithmetic Behind RMSNorm, SwiGLU, and GQA</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
@@ -59,41 +59,45 @@
   <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
-      <li><a href="#zh-s1">1. 序列维度的并行：为什么训练能整句一起算，而生成必须逐词走？</a></li>
-      <li><a href="#zh-s2">2. 为什么通用底座普遍只留了 Decoder-only？</a></li>
-      <li><a href="#zh-s3">3. Attention 与 FFN 的分工，以及为什么单层 $12d^2$ 不再准确</a></li>
-      <li><a href="#zh-s4">4. RMSNorm、SwiGLU 与 GQA 各自改了什么？</a></li>
+      <li><a href="#zh-s1">1. 序列维度的并行与自回归边界</a></li>
+      <li><a href="#zh-s2">2. 为什么通用底座普遍收敛至 Decoder-only？</a></li>
+      <li><a href="#zh-s3">3. Attention 与 FFN 的分工，以及为什么 $12d^2$ 不再适用</a></li>
+      <li><a href="#zh-s4">4. RMSNorm、SwiGLU 与 GQA 的算术与硬件动机</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
   <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
-      <li><a href="#en-s1">1. Sequence Parallelism: Why Prefill Runs in Parallel While Decode Steps One Token at a Time</a></li>
+      <li><a href="#en-s1">1. Sequence Parallelism and the Autoregressive Boundary</a></li>
       <li><a href="#en-s2">2. Why Foundation Models Settled on Decoder-Only</a></li>
-      <li><a href="#en-s3">3. Attention vs. FFN Roles, and Why $12d^2$ No Longer Applies</a></li>
+      <li><a href="#en-s3">3. Attention vs. FFN Roles, Gradient Flow, and Revising $12d^2$</a></li>
       <li><a href="#en-s4">4. The Arithmetic Behind RMSNorm, SwiGLU, and GQA</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>对比 2017 年原始 Transformer 论文和今天常见的开源权重配置，单层结构几乎完全换了一套写法：当年的 <code>Encoder-Decoder + Post-LN + ReLU + MHA</code>，在主流语言模型里大多演变成了 <strong>Decoder-only + Pre-Norm + RMSNorm + SwiGLU + GQA</strong>。</p>
+<p>翻开今天几乎任何主流开源语言模型的配置文件，单层结构的写法都高度一致：<strong>Decoder-only + Pre-Norm + RMSNorm + SwiGLU + GQA</strong>。如果把它和 2017 年原始 Transformer 论文里的 <code>Encoder-Decoder + Post-LN + ReLU + MHA</code> 并排放在一起，会发现从归一化摆放位置、激活函数到注意力头映射几乎全部换了一轮。</p>
 
-<p>这些改动很少源于单一的理论突破，更多是对四件事的折中：序列训练能并行到什么程度、深层梯度会不会漂、推理时 KV Cache 要读多少字节，以及参数量主要应该堆在 Attention 还是 FFN。这一篇按计算图顺序，把这些变化逐个算清楚。</p>
+<p>这些替换很少源自某一次孤立的数学发现，绝大多数是大规模训练稳定性与推理显存带宽共同约束下的选择。沿计算图从输入走到输出，可以把每一处演化的算术和理由逐个核对清楚。</p>
 
 <hr>
 
-<h3 id="zh-s1">1. 序列维度的并行：为什么训练能整句一起算，而生成必须逐词走？</h3>
+<h3 id="zh-s1">1. 序列维度的并行与自回归边界</h3>
 
-<p>先拿一段长度为 $m$ 的输入序列（以 $m = 4$ 时的 $X = [x_1, x_2, x_3, x_4] \in \mathbb{R}^{4\times d}$ 为例）来对照。在 RNN 里，隐藏状态 $h_t = f(h_{t-1}, x_t)$ 依赖上一步的结果，整段序列的串行步数始终是 $O(m)$。Transformer 把词向量按行排成矩阵，将跨位置交互写进全局矩阵乘和 Softmax：</p>
+<p>讨论并行性时，先明确训练前向与自回归生成之间的分工。取一段长度为 $m$ 的输入序列（例如 $m = 4$ 时的嵌入矩阵 $X = [x_1, x_2, x_3, x_4] \in \mathbb{R}^{4\times d}$）。在传统循环神经网络中，第 $t$ 步隐状态 $h_t = f(h_{t-1}, x_t)$ 显式依赖前一步结果，因此哪怕整句文本在训练开始前就已经完整给定，沿序列维度的串行依赖步数依然是 $O(m)$。</p>
+
+<p>Transformer 的改变在于把所有词元按行拼入输入矩阵 $X$，直接通过全局线性投影与注意力得分矩阵完成跨位置交互：</p>
 
 <p>$$\begin{aligned}
 Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
 \mathrm{Out} &= \mathrm{Softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}} + M_{\text{causal}}\right)V
 \end{aligned}$$</p>
 
-<p>只要整段输入已经给定（预训练前向传播，或推理时的 <strong>Prefill</strong> 阶段），$QK^\top$ 就能一次算出所有 token 对的相关性得分，再由上三角因果掩码 $M_{\text{causal}}$ 屏蔽右侧未来位置。此时沿着序列长度方向的串行依赖只有 $O(1)$ 步。到了自回归 <strong>Decode</strong> 阶段，模型每生成一个词才能把它喂回下一步，但得益于历史 $K, V$ 缓存，每一步只需要用新词元的 Query 去检索缓存过的历史前缀，而不必像无 KV Cache 的自回归推理那样每步重算整段前缀的注意力投影。</p>
+<p>其中上三角因果掩码 $M_{\text{causal}}$ 在对角线上方填 $-\infty$，在严格屏蔽右侧未来词元的同时，允许下三角区域内全部 $m$ 个位置在一次大矩阵乘中同步更新状态，从而将序列方向的串行计算深度压到 $O(1)$。这一性质同时支撑了预训练的前向计算以及推理服务里的 <strong>Prefill</strong> 阶段。</p>
+
+<p>到了自回归 <strong>Decode</strong> 阶段，第 $t+1$ 个词元的输入嵌入取决于第 $t$ 步实际采样出的词表编号，生成本身必然还是逐词推进。区别在于，凭借先前已经写好的历史 $K, V$ 缓存，每一步只需拿新词元的单个查询向量 $q_t$ 去扫描历史前缀，而无需像不带 KV Cache 的朴素自回归解码那样在每步把整段前缀重新投影并重算全部注意力矩阵。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -146,18 +150,15 @@ Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
 
 <hr>
 
-<h3 id="zh-s2">2. 为什么通用底座普遍只留了 Decoder-only？</h3>
+<h3 id="zh-s2">2. 为什么通用底座普遍收敛至 Decoder-only？</h3>
 
-<p>从计算图来看，Encoder 的双向注意力也能并行，而且不需要因果掩码。但如果把一个 $10\text{B}$ 模型拆成 $5\text{B}$ Encoder 加 $5\text{B}$ Decoder，在通用任务和推理服务上会立刻碰到几个不划算的地方：</p>
+<p>从纯粹的计算表达能力来看，Encoder 的双向注意力也能在整句输入上全并行执行，而且不受因果掩码限制。把一个 $10\text{B}$ 参数预算平拆为 $5\text{B}$ Encoder 与 $5\text{B}$ Decoder，在某些有界输入输出的机器翻译任务上显得十分均衡；可一旦面向开放式的通用语言建模和在线对话推理，这种拆分会在四个具体环节暴露效率短板。</p>
 
-<ol>
-  <li><strong>参数利用率经常劈半</strong>：遇到“长文摘要”这类输入很长、输出很短的任务，Encoder 忙完后 Decoder 只工作几步；遇到“短提示写长代码”时反过来。Decoder-only 让同一套权重同时承担理解和生成。</li>
-  <li><strong>多轮对话无法直接接续 Prefix Cache</strong>：在 Decoder-only 架构下，上一轮回复和下一轮追问拼成一条连续序列，之前缓存的 KV 可以直接复用；Encoder-Decoder 进入下一轮往往得把历史文本重新送回 Encoder 计算一遍双向表示。</li>
-  <li><strong>预训练样本梯度更密</strong>：Next-Token Prediction 让同一批输入里的每个位置都产生交叉熵损失；许多早期 span-corruption Encoder 目标只对被掩码的一小部分词计算梯度。</li>
-  <li><strong>集群切分和算子融合更简单</strong>：全网由同一类 Block 堆叠而成，做张量并行（TP）、流水线并行（PP）以及编译优化时不需要维护两套异构层。</li>
-</ol>
+<p>首先是<strong>参数利用率随任务形态剧烈倾斜</strong>。面对“十万字长文提取十个字结论”的任务，Encoder 承载了绝大部分计算而 Decoder 只运行几步；换成“十个词的提示词写几百行代码”时，又变成占据一半参数的 Encoder 计算一次后整场闲置。Decoder-only 结构则由同一组权重承担前缀理解与后续生成，无论输入短还是输出长，全网参数始终处于 100% 活跃利用状态。</p>
 
-<p>当然，这不意味着 Encoder 没有价值。双向建模依然适合<strong>向量检索表征（Embedding）</strong>以及需要压缩连续信号的多模态前端，只是不再作为通用自回归语言模型的主干。</p>
+<p>其次是<strong>多轮对话中的 Prefix Cache 兼容性</strong>。在 Decoder-only 模型下，第一轮的提示词、模型回复以及用户追加的新问题拼成一条单调增长的因果序列，前置历史对应的 KV Cache 可以原封不动地复用。而在 Encoder-Decoder 架构里，第二轮对话往往需要把上一轮的 Decoder 生成文本并入新一轮条件输入，重新经过编码器做一遍双向特征提取，天然割裂了多轮前缀缓存。</p>
+
+<p>第三是<strong>预训练单位样本的监督密度</strong>。基于 Next-Token Prediction 的因果语言模型在一次前向传播中对整批输入的几乎每个词元都施加交叉熵梯度；相比之下，许多早期基于 Masked Span Corruption 的 Encoder 目标只对被掩蔽的 15% 左右片段回传有效梯度。最后在工程部署侧，全网结构统一的单向块也大幅简化了张量并行（TP）、流水线并行（PP）以及算子融合的调度复杂度。如今双向编码器并没有退出舞台，而是退回至稠密向量检索和连续视觉/语音特征编码等更适合它的前端场景。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -239,66 +240,100 @@ Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
 
 <hr>
 
-<h3 id="zh-s3">3. Attention 与 FFN 的分工，以及为什么单层 $12d^2$ 不再准确</h3>
+<h3 id="zh-s3">3. Attention 与 FFN 的分工，以及为什么 $12d^2$ 不再适用</h3>
 
-<p>把归一化从残差加法外部移到子层输入端（Pre-Norm），一个现代 Decoder Block 就是两次“读取总线 → 算出增量 → 写回总线”：</p>
+<p>把注意力与前馈网络放回单个解码层内，另一个决定性的演化是归一化层的位置调整：从早年的 Post-LN 转向 <strong>Pre-Norm</strong>。在 Post-LN（$H^{(l)} = \mathrm{Norm}(H^{(l-1)} + F(H^{(l-1)}))$）下，每次残差相加后的输出都被归一化重置尺度，反向传播梯度穿过十几层后在靠近输入端容易剧烈放大或失稳，往往必须依赖精细的学习率 Warmup 才能启动训练。Pre-Norm 将归一化移到每个子层入口，把更新结果直接加回一条无阻挡的恒等残差总线：</p>
 
 <p>$$\begin{aligned}
 A^{(l)} &= H^{(l-1)} + \mathrm{GQA}^{(l)}\big(\mathrm{RMSNorm}(H^{(l-1)})\big), \\
 H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
 \end{aligned}$$</p>
 
-<p>两个子层承担着很不同的计算角色：<strong>Attention 负责跨位置搬运信息（Token Mixing）</strong>，但它的核心仍是对历史 Value 做凸组合加权求和，没有非线性逐通道变换很容易发生表示退化；<strong>FFN 负责逐位置非线性变换（Channel Mixing）</strong>，先将特征投影到更宽的中间维度 $d_{\text{ff}}$，过滤组合后再压缩回主干维度 $d_{\text{model}}$。一个常被忽视的工程性质是：<strong>调大 $d_{\text{ff}}$ 完全不增加推理时的 KV Cache</strong>，而调大 $d_{\text{model}}$ 会同时推高权重、激活和 KV 显存。</p>
+<p>这一改变保住了初始化阶段顺畅的梯度直通路径，代价则是随着有效层数不断增加，未受约束的主干向量范数会逐步累积放大——这也是后续深层循环架构不得不引入 Sandwich Norm 的直接诱因（第 6 篇会专门展开推导）。</p>
+
+<p>在同一个 Pre-Norm 块内，两个子层各自承担着完全正交的运算职能：<strong>Attention 负责沿序列维度的 Token Mixing</strong>，本质上是用动态生成的权重矩阵对历史 Value 向量做凸组合（若没有非线性门控或后接 FFN，连续多层纯线性加权平均容易引发隐空间秩坍缩）；<strong>FFN（SwiGLU）则负责单位置特征维度的 Channel Mixing</strong>，在每个 token 内部独立将 $d_{\text{model}}$ 维特征升维至宽广的中间维度 $d_{\text{ff}}$ 完成非线性变换再投回残差总线。尤为关键的系统差异在于：<strong>加宽 $d_{\text{ff}}$ 会线性放大静态权重容量，但对推理期的 KV Cache 显存占用贡献为零</strong>；而盲目加宽 $d_{\text{model}}$ 则会同步撑大 Attention、FFN、激活张量与每一层的 KV 体积。</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>模型</th><th>物理层数 $L$</th><th>主干维度 $d_{\text{model}}$</th><th>Q 头 / KV 头</th><th>FFN 宽度 $d_{\text{ff}}$</th><th>单层参数构成特点</th></tr></thead>
+    <thead><tr><th>代表模型架构</th><th>物理层数 $L$</th><th>隐状态维度 $d_{\text{model}}$</th><th>Q / KV 注意力头数</th><th>FFN 中间维 $d_{\text{ff}}$</th><th>单层参数分布口径</th></tr></thead>
     <tbody>
-      <tr><td><strong>Transformer Base</strong> (2017)</td><td>6 Enc + 6 Dec</td><td>512</td><td>8 / 8 (MHA)</td><td>2048 ($4\times$)</td><td>经典 $4d^2 + 8d^2 = 12d^2$</td></tr>
-      <tr><td><strong>LLaMA-3.2 1B</strong></td><td>16</td><td>2048</td><td>32 / 8 (GQA)</td><td>8192 ($4\times$)</td><td>小模型维持较高 FFN 宽比</td></tr>
-      <tr><td><strong>LLaMA-3 8B</strong></td><td>32</td><td>4096</td><td>32 / 8 (GQA)</td><td>14336 ($3.5\times$)</td><td>注意力省下的参数让渡给 FFN</td></tr>
-      <tr><td><strong>Qwen2.5-32B</strong></td><td>64</td><td>5120</td><td>40 / 8 (GQA)</td><td>27648 ($5.4\times$)</td><td>加深层数并大幅拉宽 FFN（$d_{\text{head}}=128$）</td></tr>
-      <tr><td><strong>LLaMA-3 70B / 405B</strong></td><td>80 / 126</td><td>8192 / 16384</td><td>64/8, 128/8</td><td>28672 / 53248</td><td>高分组比 GQA（8 组 / 16 组共享）</td></tr>
+      <tr><td><strong>原始 Transformer Base</strong> (2017)</td><td>6 Enc + 6 Dec</td><td>512</td><td>8 / 8 (MHA)</td><td>2048 ($4\times$)</td><td>经典 $4d^2 + 8d^2 = 12d^2$ 口径</td></tr>
+      <tr><td><strong>LLaMA-3.2 1B</strong></td><td>16</td><td>2048</td><td>32 / 8 (GQA)</td><td>8192 ($4\times$)</td><td>小参数模型仍保持高 FFN 比例</td></tr>
+      <tr><td><strong>LLaMA-3 8B</strong></td><td>32</td><td>4096</td><td>32 / 8 (GQA)</td><td>14336 ($3.5\times$)</td><td>GQA 省下的参数全数补给 $10.5d^2$ FFN</td></tr>
+      <tr><td><strong>Qwen2.5-32B</strong></td><td>64</td><td>5120</td><td>40 / 8 (GQA)</td><td>27648 ($5.4\times$)</td><td>深层叠加更宽 FFN 强化静态知识容量</td></tr>
+      <tr><td><strong>LLaMA-3 70B / 405B</strong></td><td>80 / 126</td><td>8192 / 16384</td><td>64/8, 128/8</td><td>28672 / 53248</td><td>极高头共享比（8× 与 16×）压缩 KV</td></tr>
     </tbody>
   </table>
 </div>
 
-<div class="tb-callout is-calc">
-  <span class="tb-callout-label">数值验证</span>
-  <p><strong>数值核对</strong>：教科书里常见的“单层参数量 $\approx 12 d^2$”只在 <strong>MHA（$4d^2$）加两矩阵 $4\times$ FFN（$8d^2$）</strong> 时成立。按 LLaMA-3 8B 算一笔：$W_Q, W_O$ 各占 $d^2$，因为采用 GQA-8（32 个 Q 头配 8 个 KV 头），$W_K, W_V$ 各自缩到 $0.25 d^2$，整个 Attention 只有 <strong>$2.5 d^2$</strong>；而三矩阵 SwiGLU 在 $d_{\text{ff}}=3.5 d$ 下占 <strong>$3 \times 3.5 d^2 = 10.5 d^2$</strong>。单层总参数实际在 <strong>$13 d^2$ 左右</strong>，超过八成集中在 FFN。</p>
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>单层参数核算（为什么 $12d^2$ 只属于 2017 年）</strong>：教材常写的“单层约 $12d^2$ 参数”只在标准 MHA（$W_Q, W_K, W_V, W_O$ 各 $d^2$，合计 $4d^2$）搭配双矩阵 $4d$ ReLU FFN（升维与降维共 $8d^2$）时成立。换算到 <strong>LLaMA-3 8B</strong>（$d=4096$，GQA-8 令 Q 与 KV 头数比为 $4:1$）：$W_Q$ 和 $W_O$ 依然各占 $d^2$，但 $W_K, W_V$ 各自收缩为 $0.25d^2$，整块 Attention 降至 <strong>$2.5d^2$</strong>；与此同时，采用三矩阵 SwiGLU 且 $d_{\text{ff}} = 3.5d$ 的 FFN 消耗 <strong>$3 \times 3.5d^2 = 10.5d^2$</strong>。单层总量来到 <strong>$13.0d^2$</strong>，其中超过 <strong>80.8%</strong> 的权重集中在 FFN 之中；到了 <strong>Qwen2.5-32B</strong>（$40$ 个 Q 头共享 $8$ 个 KV 头，$d_{\text{ff}} = 5.4d$），Attention 占比进一步压缩至 $2.4d^2$（<strong>12.9%</strong>），FFN 升至 $16.2d^2$（<strong>87.1%</strong>），单层总参数达 <strong>$18.6d^2$</strong>。</p>
 </div>
-
-<hr>
-
-<h3 id="zh-s4">4. RMSNorm、SwiGLU 与 GQA 各自改了什么？</h3>
-
-<h4 id="zh-s4-1">4.1 RMSNorm：省掉减均值与平移项</h4>
-
-<p>LayerNorm 要对每个 token 向量做两次统计归约：先求均值 $\mu$，再算减去均值后的方差 $\sigma^2$，最后接缩放 $g$ 和偏置 $\beta$。RMSNorm（Zhang &amp; Sennrich, 2019）观察到稳定深层训练起主要作用的是尺度归一化（re-scaling invariance），于是直接去掉均值中心化和偏置 $\beta$：</p>
-
-<p>$$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \qquad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$</p>
-
-<p>拿一个 2 维向量 $x = [3, 4],\; g=[1, 1]$ 验算：LayerNorm 先中心化为 $[-0.5, +0.5]$ 再除标准差 $0.5$ 得到 $[-1, +1]$；RMSNorm 直接计算 $\sqrt{(9+16)/2} \approx 3.536$，输出 $[0.849, 1.131]$。由于归一化操作本身计算密度极低，属于显存带宽受限算子，删去一次归约与 $\beta$ 的读写在深层网络中能给 Norm 阶段带来 10%–40% 的实测加速。</p>
-
-<h4 id="zh-s4-2">4.2 SwiGLU：三张矩阵怎么做到不超预算？</h4>
-
-<p>传统 FFN 只有升维和降维两张矩阵；SwiGLU（Shazeer, 2020）拆出一条门控分支，用平滑的 SiLU 激活控制信息通过比例：</p>
-
-<p>$$\mathrm{SwiGLU}(x) = \Big(\mathrm{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\Big) W_{\text{down}}, \qquad \mathrm{SiLU}(z) = \frac{z}{1 + e^{-z}}$$</p>
-
-<p>如果保持 $d_{\text{ff}} = 4d$ 不变，三张矩阵的参数会从 $8d^2$ 涨到 $12d^2$。为了对齐参数预算，通常把 SwiGLU 的宽度乘以 $\frac{2}{3}$，从 $4d$ 缩成 $\frac{8}{3}d \approx 2.67d$（此时 $3 \times \frac{8}{3} d^2 = 8 d^2$；例如 $d=3072$ 时，ReLU 宽 $12288$ 与 SwiGLU 宽 $8192$ 单层 FFN 参数同为 $75.5\text{M}$）。像 LLaMA-3 8B 把宽度再放到 $3.5d$，则是主动把 GQA 省出的参数名额补给了 FFN。</p>
-
-<p>取 $d_{\text{model}}=2,\; d_{\text{ff}}=3$ 算一个简单例子：设线性支路 $x W_{\text{up}} = [1, 2, 4]$，门控支路 $x W_{\text{gate}} = [2, -2, 2]$。经过 $\mathrm{SiLU}$ 后，负值通道大幅衰减、正值近似保留，门控向量约为 $[1.76, -0.24, 1.76]$；逐元素相乘得到 $[1.76, -0.48, 7.04]$，第 2 通道被压暗、第 3 通道被放大，而且不像 ReLU 在负半轴出现完全导数为零的死区。</p>
-
-<h4 id="zh-s4-3">4.3 GQA：在 MHA 质量和 MQA 带宽之间找折中</h4>
-
-<p>自回归生成时，瓶颈经常在于每生成一个新词都要从 HBM 读取之前所有层的历史 Key 和 Value。拿 32 个 Query 头、假设单头全长 KV Cache 占 $100\text{ MB}$ 来比：标准 <strong>MHA</strong> 每层存 32 套 KV，总计 <strong>3200 MB</strong>；极端的 <strong>MQA</strong> 让 32 个 Q 头共享 1 套 KV，降到 <strong>100 MB（省 97%）</strong>，但在复杂回忆任务上容易掉点；<strong>GQA-8</strong>（Ainslie et al., 2023）把每 4 个 Q 头编成一组共享 1 套 KV，单层 KV 降为 <strong>800 MB（直接省掉 75% 空间与访存）</strong>，同时模型质量基本能追平 MHA。</p>
-
-<p>回过头看，这套结构组合里真正不可替代的其实就三件事：因果并行训练、残差流保护数值尺度，以及把大部分知识容量堆在不涨 KV 的 FFN 里。至于位置编码本身怎么处理，则是后面长上下文最容易出问题的地方。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 220" role="img" aria-label="MHA、GQA 与 MQA 的头映射与单层 KV 显存对比（32 个 Q 头基线）">
+    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="单层参数占比演化：经典 12d² 基线 vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)">
+      <defs>
+      <marker id="a1f4-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f4-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f4-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f4-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f4-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">单层参数占比演化：经典 12d² 基线 vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)</text>
+      <rect class="tz-op" x="200" y="48" width="14" height="14" rx="3"/>
+      <text class="tz-sub" x="220" y="59" font-size="9.5">Attention (Q,K,V,O)</text>
+      <rect class="tz-warn" x="390" y="48" width="14" height="14" rx="3"/>
+      <text class="tz-sub" x="410" y="59" font-size="9.5">FFN (2-mat / SwiGLU)</text>
+      <text class="tz-label" x="28" y="94" font-size="10.5" font-weight="600">2017 基线 (12d²)</text><rect class="tz-op" x="200" y="76" width="157" height="28" rx="4"/><text class="tz-op-text" x="278.5" y="94" text-anchor="middle" font-size="9.5">33%</text><rect class="tz-warn" x="357" y="76" width="313" height="28" rx="4"/><text class="tz-warn-text" x="513.5" y="94" text-anchor="middle" font-size="10">67% (2×4d)</text><text class="tz-mono" x="684" y="94" font-size="10.5" font-weight="600">12.0d²</text><text class="tz-label" x="28" y="140" font-size="10.5" font-weight="600">LLaMA-3 8B (GQA-8)</text><rect class="tz-op" x="200" y="122" width="90" height="28" rx="4"/><text class="tz-op-text" x="245.0" y="140" text-anchor="middle" font-size="9.5">19%</text><rect class="tz-warn" x="290" y="122" width="380" height="28" rx="4"/><text class="tz-warn-text" x="480.0" y="140" text-anchor="middle" font-size="10">81% (3.5×3)</text><text class="tz-mono" x="684" y="140" font-size="10.5" font-weight="600">13.0d²</text><text class="tz-label" x="28" y="186" font-size="10.5" font-weight="600">Qwen2.5-32B (GQA-8)</text><rect class="tz-op" x="200" y="168" width="61" height="28" rx="4"/><text class="tz-op-text" x="230.5" y="186" text-anchor="middle" font-size="9.5">13%</text><rect class="tz-warn" x="261" y="168" width="409" height="28" rx="4"/><text class="tz-warn-text" x="465.5" y="186" text-anchor="middle" font-size="10">87% (5.4×3)</text><text class="tz-mono" x="684" y="186" font-size="10.5" font-weight="600">18.6d²</text>
+    </svg>
+  </div>
+  <figcaption>图 3：从经典 12d² 基线到 LLaMA-3 8B (13.0d²) 与 Qwen2.5-32B (18.6d²) 的单层参数占比演化。</figcaption>
+</figure>
+
+<hr>
+
+<h3 id="zh-s4">4. RMSNorm、SwiGLU 与 GQA 的算术与硬件动机</h3>
+
+<h4 id="zh-s4-1">4.1 RMSNorm：省掉一次归约求均值为什么重要？</h4>
+
+<p>传统 LayerNorm 在向量维度上必须扫描两次：第一次遍历算出均值 $\mu$ 并执行去中心化，第二次再统计方差 $\sigma^2$ 并做缩放，还附带可学习的偏置项 $\beta$。<strong>RMSNorm</strong>（Zhang &amp; Sennrich, 2019）指出，真正决定深层残差网络训练稳定性的是梯度的<strong>缩放不变性（Scale Invariance）</strong>而非平移不变性，因而直接取消减均值操作与偏置参数 $\beta$：</p>
+
+<p>$$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \qquad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$</p>
+
+<p>拿一个最简单的二维向量 $x = [3, 4],\; g = [1, 1]$ 手算对照：LayerNorm 会先减均值 $3.5$ 得到 $[-0.5, +0.5]$，再除以标准差 $\sigma = 0.5$，输出 $[-1, +1]$；而 RMSNorm 直接以均方根 $\sqrt{(9 + 16)/2} \approx 3.536$ 做缩放，得到 $[0.849, 1.131]$。在浮点计算量上，省去一次减均值似乎微不足道；然而归一化层算术强度极低、在 GPU 上严格受限于 HBM 带宽，减少一次向量全局归约与偏置读取通常能在实测中把 Norm 算子的墙钟耗时压低 10%–40%。</p>
+
+<h4 id="zh-s4-2">4.2 SwiGLU：三矩阵为什么不比双矩阵更费参数？</h4>
+
+<p><strong>SwiGLU</strong>（Shazeer, 2020）将原来单一的升维线性层拆成两条并行投影——一条经过平滑门控激活函数 $\mathrm{SiLU}(z) = z \cdot \sigma(z)$，另一条保持线性通道，再由逐元素乘积送入降维投影 $W_{\text{down}}$：</p>
+
+<p>$$\mathrm{SwiGLU}(x) = \Big(\mathrm{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\Big) W_{\text{down}}, \qquad \mathrm{SiLU}(z) = \frac{z}{1 + e^{-z}}$$</p>
+
+<p>如果保持传统 $d_{\text{ff}} = 4d$ 不变，三张矩阵自然会使 FFN 参数量膨胀 50%；工程上的标准对齐方式是把 $d_{\text{ff}}$ 等比例缩放到 $\frac{8}{3}d \approx 2.67d$，从而令总参数维持在 $3 \times \frac{8}{3}d^2 = 8d^2$ 不变（以 $d = 3072$ 为例，宽度 $12288$ 的双矩阵 ReLU FFN 与宽度 $8192$ 的三矩阵 SwiGLU 精确同为 75.5M 参数）。像 LLaMA-3 8B 将宽度提升至 $3.5d$，则是主动将 GQA 释放出的注意力参数额度再投资于更高容量的特征通道。</p>
+
+<p>以 $d_{\text{model}} = 2, d_{\text{ff}} = 3$ 的数值代入验证内部门控行为：设线性路输出 $x W_{\text{up}} = [1, 2, 4]$，门控路输入 $x W_{\text{gate}} = [2, -2, 2]$。经 $\mathrm{SiLU}$ 映射后，门控系数约为 $[1.76, -0.24, 1.76]$，逐元素相乘给出 $[1.76, -0.48, 7.04]$。第 2 通道的负门控输入受到平滑抑制同时保留微小负梯度，避免出现 ReLU 负半轴的硬截断“死神经元”，而第 3 通道则被明显放大。</p>
+
+<h4 id="zh-s4-3">4.3 GQA：在精度和 HBM 访存带宽之间找平衡</h4>
+
+<p>推理进入 Decode 阶段后，系统每生成一个新词元都必须把过去全部上下文对应的每一层 $K$、$V$ 缓存从显存重读一遍。以拥有 32 个查询头、单头 KV 在整段上下文下占 100 MB 的单层为例：标准 <strong>MHA</strong> 需要保存并读取 32 份独立 KV（<strong>3200 MB/层</strong>）；极端的 <strong>MQA</strong> 让全部 32 个查询头共用 1 份 KV（仅 <strong>100 MB/层</strong>，下降 97%，但在大参数与多任务下往往伴随着表达精细度损失）；而 <strong>GQA-8</strong>（Ainslie et al., 2023）采用分组共享策略，每 4 个查询头复用 1 组 KV 头，将每层 KV Cache 压缩至 <strong>800 MB</strong>（节省 75% 的显存空间与 Decode 带宽），同时实测质量几乎追平 MHA。</p>
+
+<p>回看这一系列从 2017 年延续至今的改动，现代 Decoder Block 的设计核心始终围绕三个不变量展开：保持 Prefill 与训练的 $O(1)$ 序列并行深度、用恒等残差总线稳住深层梯度、以及尽量把需要参数容量的知识存储装进不产生 KV Cache 的 FFN 层中。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 220" role="img" aria-label="MHA、GQA 与 MQA 的头映射与等比例单层 KV 显存对比（32 个 Q 头基线）">
       <defs>
       <marker id="a1f3-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -317,7 +352,7 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
       </marker>
     </defs>
       <rect class="tz-outer" x="12" y="12" width="776" height="196" rx="16"/>
-      <text class="tz-label" x="30" y="38" font-size="12" font-weight="600">MHA、GQA 与 MQA 的头映射与单层 KV 显存对比（32 个 Q 头基线）</text>
+      <text class="tz-label" x="30" y="38" font-size="11.5" font-weight="600">MHA、GQA 与 MQA 的头映射与等比例单层 KV 显存对比（32 个 Q 头基线）</text>
 
       <rect class="tz-inner" x="24" y="52" width="160" height="142" rx="12"/>
       <rect class="tz-node" x="40" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="52" y="87" text-anchor="middle" font-size="9">Q1</text><path class="tz-edge" d="M 52 94 L 100 132" marker-end="url(#a1f3-zh-arr)"/><rect class="tz-node" x="72" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="84" y="87" text-anchor="middle" font-size="9">Q2</text><path class="tz-edge" d="M 84 94 L 100 132" marker-end="url(#a1f3-zh-arr)"/><rect class="tz-node" x="104" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="116" y="87" text-anchor="middle" font-size="9">Q3</text><path class="tz-edge" d="M 116 94 L 100 132" marker-end="url(#a1f3-zh-arr)"/><rect class="tz-node" x="136" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="148" y="87" text-anchor="middle" font-size="9">Q4</text><path class="tz-edge" d="M 148 94 L 100 132" marker-end="url(#a1f3-zh-arr)"/>
@@ -327,20 +362,20 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
 
       <rect class="tz-inner" x="200" y="52" width="576" height="142" rx="12"/>
 
-      <text class="tz-label" x="220" y="83" font-size="12" font-weight="600">MHA</text>
-      <rect class="tz-warn" x="278" y="67" width="460" height="22" rx="5"/>
-      <text class="tz-warn-text" x="292" y="82" font-size="10.5">1 对 1：3200 MB (100%)</text>
+      <text class="tz-label" x="218" y="83" font-size="11.5" font-weight="600">MHA</text>
+      <rect class="tz-warn" x="282" y="67" width="448" height="22" rx="5"/>
+      <text class="tz-warn-text" x="296" y="82" font-size="10">3200 MB (100%)</text>
 
-      <text class="tz-label" x="220" y="127" font-size="12" font-weight="600">GQA-8</text>
-      <rect class="tz-op" x="278" y="111" width="230" height="22" rx="5"/>
-      <text class="tz-op-text" x="292" y="126" font-size="10.5">每 4 Q 共享 1 KV：800 MB (-75%)</text>
+      <text class="tz-label" x="218" y="127" font-size="11.5" font-weight="600">GQA-8</text>
+      <rect class="tz-op" x="282" y="111" width="112" height="22" rx="5"/>
+      <text class="tz-op-text" x="404" y="126" font-size="10">800 MB (-75%, exact 25% bar)</text>
 
-      <text class="tz-label" x="220" y="171" font-size="12" font-weight="600">MQA</text>
-      <rect class="tz-node" x="278" y="155" width="42" height="22" rx="5"/>
-      <text class="tz-sub" x="330" y="170" font-size="10.5">32 Q 全共享 1 KV：100 MB (-97%)</text>
+      <text class="tz-label" x="218" y="171" font-size="11.5" font-weight="600">MQA</text>
+      <rect class="tz-node" x="282" y="155" width="14" height="22" rx="4"/>
+      <text class="tz-sub" x="306" y="170" font-size="10">100 MB (-97%, 3.1% bar)</text>
     </svg>
   </div>
-  <figcaption>图 3：MHA、GQA-8 与 MQA 在 32 个 Q 头下的组内连接与单层 KV 显存对比。</figcaption>
+  <figcaption>图 4：MHA、GQA-8 与 MQA 在 32 个 Q 头下的组内连接与严格等比例 KV 显存对比。</figcaption>
 </figure>
 
 <hr>
@@ -357,22 +392,24 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>If you open the config of almost any modern open-weight language model, the layer topology looks remarkably uniform: <strong>Decoder-only + Pre-Norm + RMSNorm + SwiGLU + GQA</strong>. Compare that to the 2017 Transformer paper (<code>Encoder-Decoder + Post-LN + ReLU + MHA</code>), and nearly every building block has been replaced or moved.</p>
+<p>Open the model configuration JSON of almost any open-weight language model released over the past two years and the repeating block looks remarkably uniform: <strong>Decoder-only + Pre-Norm + RMSNorm + SwiGLU + GQA</strong>. Placing that template alongside the original 2017 Transformer (<code>Encoder-Decoder + Post-LN + ReLU + MHA</code>) reveals that nearly every sublayer, normalization site, activation function, and head wiring pattern has been replaced.</p>
 
-<p>None of these choices happened by chance. Each edit resolves a specific bottleneck across training parallelism, gradient scaling, KV Cache bandwidth, or where parameters actually buy capacity. Walking through the block from input to output makes the logic straightforward.</p>
+<p>Very few of these revisions came from a single theoretical breakthrough. Nearly all of them are structural compromises shaped by three systems constraints: keeping sequence computation parallel during training and prefill, preserving clean gradient flow across dozens of layers, and cutting how many bytes each generated token must stream from HBM during autoregressive decoding. Walking through the block in computation order makes each change straightforward to verify by hand.</p>
 
 <hr>
 
-<h3 id="en-s1">1. Sequence Parallelism: Why Prefill Runs in Parallel While Decode Steps One Token at a Time</h3>
+<h3 id="en-s1">1. Sequence Parallelism and the Autoregressive Boundary</h3>
 
-<p>Take a sequence of length $m$ (say $m=4$, $X = [x_1, x_2, x_3, x_4] \in \mathbb{R}^{4\times d}$). In an RNN, each hidden state $h_t = f(h_{t-1}, x_t)$ waits on $h_{t-1}$, forcing $O(m)$ sequential steps across training and prefill. A Transformer packs all token embeddings into rows of $X$ and replaces recurrence with matrix multiplications:</p>
+<p>The split between training and inference starts with sequence dependencies. Take an input sequence of length $m$—for instance, $m = 4$ tokens stacked as row vectors $X = [x_1, x_2, x_3, x_4] \in \mathbb{R}^{4\times d}$. In a recurrent neural network, hidden state $h_t = f(h_{t-1}, x_t)$ explicitly depends on the previous step, so even when the entire sentence is already known at training time, sequential depth along the sequence axis remains $O(m)$.</p>
+
+<p>A Transformer stacks all token embeddings into rows of $X$ and expresses cross-token interaction through dense matrix multiplications followed by Softmax:</p>
 
 <p>$$\begin{aligned}
 Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
 \mathrm{Out} &= \mathrm{Softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}} + M_{\text{causal}}\right)V
 \end{aligned}$$</p>
 
-<p>Whenever the full sequence is known up front (during pretraining or prompt <strong>Prefill</strong>), $QK^\top$ computes every token-to-token score at once, and the upper-triangular mask $M_{\text{causal}}$ zeros out future positions. Serial depth along the sequence drops to $O(1)$. Autoregressive <strong>Decode</strong> still steps one token at a time because token $t+1$ depends on sampled token $t$, though caching historical $K$ and $V$ avoids recomputing prior prefix projections at every step as naive uncached Transformer decoding would.</p>
+<p>Setting the upper triangle of $M_{\text{causal}}$ to $-\infty$ blocks future tokens while updating all $m$ token positions simultaneously inside one batched matrix multiply. Serial depth across sequence length drops from $O(m)$ to $O(1)$ during both pretraining and prompt <strong>Prefill</strong>. During autoregressive <strong>Decode</strong>, token $t+1$ still cannot run until token $t$ is sampled, so generation stays inherently step-by-step; however, caching prior $(K, V)$ projections ensures each decode step multiplies only the newest query vector $q_t$ against stored prefix keys rather than recomputing the entire prefix at every step as naive uncached decoding would.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -427,16 +464,16 @@ Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
 
 <h3 id="en-s2">2. Why Foundation Models Settled on Decoder-Only</h3>
 
-<p>Bidirectional encoders also compute token interactions in parallel—and without causal masking. Splitting a 10B budget into a 5B Encoder plus a 5B Decoder sounds balanced on paper, yet causes four practical headaches on mixed LLM workloads:</p>
+<p>Bidirectional encoders also run in $O(1)$ serial depth without causal masking. Splitting a $10\text{B}$ budget evenly into a $5\text{B}$ Encoder and a $5\text{B}$ Decoder looks balanced on fixed translation pairs, yet creates four practical inefficiencies on general-purpose LLM workloads:</p>
 
 <ol>
-  <li><strong>Skewed parameter utilization</strong>: On long-document extraction ("100k input, 10-token answer"), the Decoder barely runs; on code synthesis from a short prompt, half the weights sitting in the Encoder finish immediately and stay idle. Decoder-only keeps 100% of parameters active across both reading and generation.</li>
-  <li><strong>Prefix caching breaks across multi-turn chat</strong>: Concatenating user turns and assistant replies in a Decoder-only chat preserves the exact prefix KV Cache. An Encoder-Decoder model must re-encode prior Decoder outputs bidirectionally whenever a new turn arrives.</li>
-  <li><strong>Higher loss density during pretraining</strong>: Next-Token Prediction places a cross-entropy loss on every token in the batch rather than only a masked subset.</li>
-  <li><strong>Uniform parallel sharding</strong>: A single repeating block simplifies Tensor Parallelism (TP), Pipeline Parallelism (PP), and fused kernels across large clusters.</li>
+  <li><strong>Task-skewed parameter utilization</strong>: On long-context extraction ("100k document, 10-token summary"), the Decoder sits largely idle after the Encoder finishes; on open-ended code synthesis from a short prompt, half of the model's weights reside inside an Encoder that executes once and never contributes to generation. A Decoder-only stack keeps 100% of weights active across reading and generation.</li>
+  <li><strong>Broken multi-turn prefix caching</strong>: Concatenating user turns and assistant responses in a Decoder-only conversation leaves earlier prefix KV tensors completely valid for the next turn. In an Encoder-Decoder architecture, appending prior Decoder outputs to a new prompt typically forces bidirectional re-encoding across conversation history.</li>
+  <li><strong>Higher supervision density during pretraining</strong>: Next-Token Prediction computes a cross-entropy loss at nearly every token position in a batch, whereas classical span-corruption Encoder objectives backpropagate gradients primarily through a masked subset (often around 15%).</li>
+  <li><strong>Uniform distributed sharding</strong>: Repeating one homogeneous causal block simplifies Tensor Parallelism (TP), Pipeline Parallelism (PP), and kernel fusion across large multi-node clusters.</li>
 </ol>
 
-<p>Encoders did not vanish—they simply moved to roles where bidirectional pooling excels, such as dense text retrieval embeddings and continuous vision or audio frontends.</p>
+<p>Encoders did not disappear; rather, they specialized into dense retrieval embeddings and continuous vision or audio frontends where bidirectional pooling is essential.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -518,16 +555,18 @@ Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
 
 <hr>
 
-<h3 id="en-s3">3. Attention vs. FFN Roles, and Why $12d^2$ No Longer Applies</h3>
+<h3 id="en-s3">3. Attention vs. FFN Roles, Gradient Flow, and Revising $12d^2$</h3>
 
-<p>Under Pre-Norm, normalization sits at the entrance of each sublayer so both updates add directly into a shared residual stream:</p>
+<p>Inside a single Decoder block, shifting normalization from Post-LN ($H^{(l)} = \mathrm{Norm}(H^{(l-1)} + F(H^{(l-1)}))$) to <strong>Pre-Norm</strong> prevents gradient instability at initialization. In Post-LN, re-normalizing the summed residual stream after every layer attenuates gradients near the top or amplifies sensitivity near early layers unless guarded by fragile learning-rate warmups. Pre-Norm moves normalization to the sublayer entrance so updates add directly onto an unobstructed identity highway:</p>
 
 <p>$$\begin{aligned}
 A^{(l)} &= H^{(l-1)} + \mathrm{GQA}^{(l)}\big(\mathrm{RMSNorm}(H^{(l-1)})\big), \\
 H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
 \end{aligned}$$</p>
 
-<p>The two sublayers play orthogonal roles. <strong>Attention handles token mixing</strong> across positions via a convex weighted average of historical Values; without pointwise nonlinearity afterwards, repeated linear convex combinations risk rank collapse. <strong>FFN (SwiGLU) handles channel mixing</strong> at each position independently, lifting features to a wider workspace $d_{\text{ff}}$ and projecting back to $d_{\text{model}}$. Crucially, widening $d_{\text{ff}}$ <strong>adds zero bytes to the KV Cache</strong>, whereas widening $d_{\text{model}}$ inflates Attention weights, FFN weights, activations, and KV storage together.</p>
+<p>This layout makes optimization well-conditioned from step zero, at the expense of slow residual-norm accumulation in very deep or weight-tied networks (the exact instability examined in <a href="../training-stable-loop-models/">Part 6</a>).</p>
+
+<p>Within each Pre-Norm layer, the two sublayers perform complementary work. <strong>Attention performs token mixing</strong> across positions via data-dependent convex combinations of Value vectors—without intervening nonlinearities, stacking pure linear averaging would risk representation rank collapse. <strong>FFN (SwiGLU) performs channel mixing</strong> independently at every token, lifting features into a wide intermediate space $d_{\text{ff}}$ and projecting back down. Critically from an inference systems perspective, <strong>widening $d_{\text{ff}}$ adds zero bytes to the KV Cache</strong>, whereas widening $d_{\text{model}}$ inflates Attention matrices, FFN weights, activations, and persistent KV storage simultaneously.</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
@@ -542,40 +581,74 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
   </table>
 </div>
 
-<div class="tb-callout is-calc">
-  <span class="tb-callout-label">Calculation</span>
-  <p><strong>Calculation</strong>: The classic rule of thumb—about $12d^2$ parameters per layer—only holds for MHA ($4d^2$) paired with a standard two-matrix $4\times$ FFN ($8d^2$). In <strong>LLaMA-3 8B</strong>, $W_Q$ and $W_O$ still take $d^2$ each, while GQA-8 shrinks $W_K$ and $W_V$ to $0.25d^2$ each, cutting Attention to <strong>$2.5d^2$</strong>. Meanwhile, the three-matrix SwiGLU at $d_{\text{ff}} = 3.5d$ uses <strong>$3 \times 3.5d^2 = 10.5d^2$</strong>. Each layer totals roughly <strong>$13d^2$</strong>, with more than 80% of weights residing inside the FFN.</p>
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>Counting Parameters Beyond $12d^2$</strong>: The classic textbook formula—roughly $12d^2$ parameters per layer—only holds for MHA ($4d^2$ across $W_Q, W_K, W_V, W_O$) paired with a two-matrix $4d$ ReLU FFN ($8d^2$). In <strong>LLaMA-3 8B</strong> ($d=4096$, GQA-8 with a $4:1$ Q-to-KV ratio), $W_Q$ and $W_O$ keep $d^2$ each while $W_K$ and $W_V$ shrink to $0.25d^2$ each, cutting Attention to <strong>$2.5d^2$</strong>. Meanwhile, three-matrix SwiGLU at $d_{\text{ff}} = 3.5d$ consumes <strong>$3 \times 3.5d^2 = 10.5d^2$</strong>, bringing the layer total to <strong>$13.0d^2$</strong> with <strong>80.8%</strong> of parameters residing in FFN. In <strong>Qwen2.5-32B</strong> (40 Q heads sharing 8 KV heads, $d_{\text{ff}} = 5.4d$), Attention drops further to $2.4d^2$ (<strong>12.9%</strong>) while FFN rises to $16.2d^2$ (<strong>87.1%</strong>), totaling <strong>$18.6d^2$</strong> per layer.</p>
 </div>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="Per-Layer Parameter Budget Shift: Classic 12d² vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)">
+      <defs>
+      <marker id="a1f4-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f4-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f4-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f4-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f4-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">Per-Layer Parameter Budget Shift: Classic 12d² vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)</text>
+      <rect class="tz-op" x="200" y="48" width="14" height="14" rx="3"/>
+      <text class="tz-sub" x="220" y="59" font-size="9.5">Attention (Q,K,V,O)</text>
+      <rect class="tz-warn" x="390" y="48" width="14" height="14" rx="3"/>
+      <text class="tz-sub" x="410" y="59" font-size="9.5">FFN (2-mat / SwiGLU)</text>
+      <text class="tz-label" x="28" y="94" font-size="10.5" font-weight="600">2017 Baseline (12d²)</text><rect class="tz-op" x="200" y="76" width="157" height="28" rx="4"/><text class="tz-op-text" x="278.5" y="94" text-anchor="middle" font-size="9.5">33%</text><rect class="tz-warn" x="357" y="76" width="313" height="28" rx="4"/><text class="tz-warn-text" x="513.5" y="94" text-anchor="middle" font-size="10">67% (2×4d)</text><text class="tz-mono" x="684" y="94" font-size="10.5" font-weight="600">12.0d²</text><text class="tz-label" x="28" y="140" font-size="10.5" font-weight="600">LLaMA-3 8B (GQA-8)</text><rect class="tz-op" x="200" y="122" width="90" height="28" rx="4"/><text class="tz-op-text" x="245.0" y="140" text-anchor="middle" font-size="9.5">19%</text><rect class="tz-warn" x="290" y="122" width="380" height="28" rx="4"/><text class="tz-warn-text" x="480.0" y="140" text-anchor="middle" font-size="10">81% (3.5×3)</text><text class="tz-mono" x="684" y="140" font-size="10.5" font-weight="600">13.0d²</text><text class="tz-label" x="28" y="186" font-size="10.5" font-weight="600">Qwen2.5-32B (GQA-8)</text><rect class="tz-op" x="200" y="168" width="61" height="28" rx="4"/><text class="tz-op-text" x="230.5" y="186" text-anchor="middle" font-size="9.5">13%</text><rect class="tz-warn" x="261" y="168" width="409" height="28" rx="4"/><text class="tz-warn-text" x="465.5" y="186" text-anchor="middle" font-size="10">87% (5.4×3)</text><text class="tz-mono" x="684" y="186" font-size="10.5" font-weight="600">18.6d²</text>
+    </svg>
+  </div>
+  <figcaption>Figure 3: Per-layer parameter share shift from classic 12d² to LLaMA-3 8B (13.0d²) and Qwen2.5-32B (18.6d²).</figcaption>
+</figure>
 
 <hr>
 
 <h3 id="en-s4">4. The Arithmetic Behind RMSNorm, SwiGLU, and GQA</h3>
 
-<h4 id="en-s4-1">4.1 RMSNorm: Dropping Mean Subtraction</h4>
+<h4 id="en-s4-1">4.1 RMSNorm: Eliminating Mean Subtraction</h4>
 
-<p>LayerNorm runs two reductions per vector to compute the mean $\mu$ and variance $\sigma^2$, plus a bias $\beta$. RMSNorm (Zhang &amp; Sennrich, 2019) drops both mean centering and the bias term because scale invariance already provides the optimization stability needed in deep residual stacks:</p>
+<p>LayerNorm requires two reductions across the hidden vector to compute its mean $\mu$ and variance $\sigma^2$, plus a learnable additive bias $\beta$. <strong>RMSNorm</strong> (Zhang &amp; Sennrich, 2019) drops both mean centering and the bias term after showing that re-scaling invariance captures virtually all optimization stability in residual architectures:</p>
 
 <p>$$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \qquad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$</p>
 
-<p>Testing $x = [3, 4],\; g=[1, 1]$ by hand: LayerNorm centers to $[-0.5, +0.5]$ and divides by $\sigma = 0.5$ to give $[-1, +1]$; RMSNorm divides directly by $\sqrt{(9+16)/2} \approx 3.536$ to yield $[0.849, 1.131]$. Because normalization kernels have low arithmetic intensity and are HBM-bandwidth bound, cutting one global reduction and bias memory traffic commonly speeds up Norm layers by 10%–40%.</p>
+<p>Testing $x = [3, 4],\; g = [1, 1]$ by hand: LayerNorm subtracts $\mu = 3.5$ to obtain $[-0.5, +0.5]$ and divides by $\sigma = 0.5$ to return $[-1, +1]$; RMSNorm divides straight by $\sqrt{(9 + 16)/2} \approx 3.536$, yielding $[0.849, 1.131]$. Although dropping mean subtraction looks tiny in FLOPs, normalization layers have low arithmetic intensity and are strictly memory-bandwidth bound on GPUs—cutting one global reduction and bias load typically yields 10%–40% faster normalization kernels.</p>
 
 <h4 id="en-s4-2">4.2 SwiGLU: Matching Parameter Count With Three Matrices</h4>
 
-<p>SwiGLU (Shazeer, 2020) splits the FFN input projection into two parallel linear paths—a smooth SiLU gate multiplied elementwise against a linear value path—before projecting down:</p>
+<p><strong>SwiGLU</strong> (Shazeer, 2020) splits the FFN input projection into two parallel linear maps—a smooth $\mathrm{SiLU}(z) = z \cdot \sigma(z)$ gate multiplied elementwise against a linear value stream—before projecting back down:</p>
 
 <p>$$\mathrm{SwiGLU}(x) = \Big(\mathrm{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\Big) W_{\text{down}}, \qquad \mathrm{SiLU}(z) = \frac{z}{1 + e^{-z}}$$</p>
 
-<p>Keeping $d_{\text{ff}} = 4d$ with three matrices would raise FFN parameters by $+50\%$. Shrinking width by $\frac{2}{3}$ to $\frac{8}{3}d \approx 2.67d$ keeps total weights identical ($3 \times \frac{8}{3}d^2 = 8d^2$; at $d=3072$, a $12288$-wide ReLU FFN and an $8192$-wide SwiGLU both use 75.5M parameters). Expanding to $3.5d$ in LLaMA-3 8B intentionally reinvests the parameters saved by GQA.</p>
+<p>Keeping $d_{\text{ff}} = 4d$ across three matrices would inflate FFN parameters by $+50\%$. Reducing width by $\frac{2}{3}$ to $\frac{8}{3}d \approx 2.67d$ matches parameter count exactly ($3 \times \frac{8}{3}d^2 = 8d^2$; at $d = 3072$, a $12288$-wide ReLU FFN and an $8192$-wide SwiGLU both contain 75.5M weights). Pushing $d_{\text{ff}}$ back up to $3.5d$ in LLaMA-3 8B deliberately reinvests the parameters freed by GQA.</p>
 
-<p>As a quick numerical check ($d_{\text{model}}=2, d_{\text{ff}}=3$), let $x W_{\text{up}} = [1, 2, 4]$ and $x W_{\text{gate}} = [2, -2, 2]$. Applying $\mathrm{SiLU}$ gives approximately $[1.76, -0.24, 1.76]$, and elementwise multiplication produces $[1.76, -0.48, 7.04]$: channel 2 is smoothly damped while channel 3 is amplified, avoiding hard zero-gradient dead zones on negative inputs.</p>
+<p>For a quick numerical trace ($d_{\text{model}}=2, d_{\text{ff}}=3$), take $x W_{\text{up}} = [1, 2, 4]$ and $x W_{\text{gate}} = [2, -2, 2]$. Applying $\mathrm{SiLU}$ gives approximately $[1.76, -0.24, 1.76]$, and elementwise multiplication produces $[1.76, -0.48, 7.04]$: channel 2 is smoothly attenuated without hard zero-gradient dead zones, while channel 3 is selectively amplified.</p>
 
 <h4 id="en-s4-3">4.3 GQA: Balancing MHA Quality Against MQA Bandwidth</h4>
 
-<p>Decoding is usually memory-bandwidth bound because every generated token must read cached $K$ and $V$ tensors back from HBM. With 32 query heads at 100 MB per head across a full context: standard <strong>MHA</strong> stores 32 KV sets (<strong>3200 MB/layer</strong>); <strong>MQA</strong> shares one set across all queries (<strong>100 MB</strong>, a 97% cut, at some cost to fine-grained recall); and <strong>GQA-8</strong> (Ainslie et al., 2023) assigns one KV head per four query heads (<strong>800 MB</strong>, saving 75% of KV traffic and memory) while preserving nearly full MHA accuracy. Stepping back, almost every piece in this block boils down to keeping sequence parallelism intact, bounding residual scales, and placing parametric knowledge inside FFN layers that add zero bytes to decoding KV traffic.</p>
+<p>At decode time, every generated token streams cached $K$ and $V$ tensors back from HBM across all layers. For a 32-query-head layer where one head's KV cache occupies 100 MB across a full prompt: standard <strong>MHA</strong> stores 32 distinct KV heads (<strong>3200 MB/layer</strong>); <strong>MQA</strong> shares a single KV head across all 32 queries (<strong>100 MB/layer</strong>, a 97% cut, occasionally trading away fine-grained multi-fact recall); and <strong>GQA-8</strong> (Ainslie et al., 2023) binds groups of four query heads to each KV head, reducing KV footprint and HBM traffic to <strong>800 MB/layer</strong> (-75%) while matching nearly full MHA quality.</p>
+
+<p>Viewed together, almost every modification in the modern Decoder block serves three goals: preserving $O(1)$ sequence parallelism during prefill, protecting gradient conditioning along an identity residual stream, and packing factual capacity inside FFN weights that add zero bytes to decode-time KV traffic.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 220" role="img" aria-label="Head-Group Wiring &amp; KV Cache Footprint for MHA, GQA, and MQA (32 Q Heads)">
+    <svg class="tikz-svg" viewBox="0 0 800 220" role="img" aria-label="Head-Group Wiring &amp; Exact Proportional KV Cache Sizes (32 Q Heads)">
       <defs>
       <marker id="a1f3-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -594,7 +667,7 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
       </marker>
     </defs>
       <rect class="tz-outer" x="12" y="12" width="776" height="196" rx="16"/>
-      <text class="tz-label" x="30" y="38" font-size="12" font-weight="600">Head-Group Wiring &amp; KV Cache Footprint for MHA, GQA, and MQA (32 Q Heads)</text>
+      <text class="tz-label" x="30" y="38" font-size="11.5" font-weight="600">Head-Group Wiring &amp; Exact Proportional KV Cache Sizes (32 Q Heads)</text>
 
       <rect class="tz-inner" x="24" y="52" width="160" height="142" rx="12"/>
       <rect class="tz-node" x="40" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="52" y="87" text-anchor="middle" font-size="9">Q1</text><path class="tz-edge" d="M 52 94 L 100 132" marker-end="url(#a1f3-en-arr)"/><rect class="tz-node" x="72" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="84" y="87" text-anchor="middle" font-size="9">Q2</text><path class="tz-edge" d="M 84 94 L 100 132" marker-end="url(#a1f3-en-arr)"/><rect class="tz-node" x="104" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="116" y="87" text-anchor="middle" font-size="9">Q3</text><path class="tz-edge" d="M 116 94 L 100 132" marker-end="url(#a1f3-en-arr)"/><rect class="tz-node" x="136" y="72" width="24" height="22" rx="4"/><text class="tz-mono" x="148" y="87" text-anchor="middle" font-size="9">Q4</text><path class="tz-edge" d="M 148 94 L 100 132" marker-end="url(#a1f3-en-arr)"/>
@@ -604,20 +677,20 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
 
       <rect class="tz-inner" x="200" y="52" width="576" height="142" rx="12"/>
 
-      <text class="tz-label" x="220" y="83" font-size="12" font-weight="600">MHA</text>
-      <rect class="tz-warn" x="278" y="67" width="460" height="22" rx="5"/>
-      <text class="tz-warn-text" x="292" y="82" font-size="10.5">1-to-1: 3200 MB (100%)</text>
+      <text class="tz-label" x="218" y="83" font-size="11.5" font-weight="600">MHA</text>
+      <rect class="tz-warn" x="282" y="67" width="448" height="22" rx="5"/>
+      <text class="tz-warn-text" x="296" y="82" font-size="10">3200 MB (100%)</text>
 
-      <text class="tz-label" x="220" y="127" font-size="12" font-weight="600">GQA-8</text>
-      <rect class="tz-op" x="278" y="111" width="230" height="22" rx="5"/>
-      <text class="tz-op-text" x="292" y="126" font-size="10.5">4 Q per KV group: 800 MB (-75%)</text>
+      <text class="tz-label" x="218" y="127" font-size="11.5" font-weight="600">GQA-8</text>
+      <rect class="tz-op" x="282" y="111" width="112" height="22" rx="5"/>
+      <text class="tz-op-text" x="404" y="126" font-size="10">800 MB (-75%, exact 25% bar)</text>
 
-      <text class="tz-label" x="220" y="171" font-size="12" font-weight="600">MQA</text>
-      <rect class="tz-node" x="278" y="155" width="42" height="22" rx="5"/>
-      <text class="tz-sub" x="330" y="170" font-size="10.5">32 Q share 1 KV: 100 MB (-97%)</text>
+      <text class="tz-label" x="218" y="171" font-size="11.5" font-weight="600">MQA</text>
+      <rect class="tz-node" x="282" y="155" width="14" height="22" rx="4"/>
+      <text class="tz-sub" x="306" y="170" font-size="10">100 MB (-97%, 3.1% bar)</text>
     </svg>
   </div>
-  <figcaption>Figure 3: MHA, GQA-8, and MQA head grouping and per-layer KV cache sizes (32 Q heads).</figcaption>
+  <figcaption>Figure 4: MHA, GQA-8, and MQA head wiring and proportional per-layer KV cache sizes (32 Q heads).</figcaption>
 </figure>
 
 <hr>
@@ -639,7 +712,7 @@ H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
 </main>
 <script>
   (function () {
-    var titles = { zh: '现代 Transformer 单层拆解', en: 'Anatomy of a Modern Transformer Layer' };
+    var titles = { zh: '现代 Transformer 解码层结构拆解', en: 'Anatomy of a Modern Transformer Layer' };
     var pills = { zh: 'LLM 架构（1）', en: 'LLM Architecture (1)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {

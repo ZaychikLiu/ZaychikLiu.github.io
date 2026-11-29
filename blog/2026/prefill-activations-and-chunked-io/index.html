@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>Inside a 32K Prefill Memory Spike / 32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价 · Feiyang Liu</title>
-  <meta name="description" content="Tracing temporary SwiGLU workspaces versus persistent KV Cache in a 70B prefill—and why slicing prompts into chunks trades VRAM peaks for quadratic KV rereads.">
-  <meta property="og:title" content="Inside a 32K Prefill Memory Spike / 32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价">
-  <meta property="og:description" content="Tracing temporary SwiGLU workspaces versus persistent KV Cache in a 70B prefill—and why slicing prompts into chunks trades VRAM peaks for quadratic KV rereads.">
+  <title>Prefill Activation Memory and Chunked Prefill I/O / 长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价 · Feiyang Liu</title>
+  <meta name="description" content="Tracing operator lifetimes in a 70B 32K prefill, FlashAttention&#x27;s O(N²) memory elimination, and the exact quadratic history-KV reread cost introduced by Chunked Prefill.">
+  <meta property="og:title" content="Prefill Activation Memory and Chunked Prefill I/O / 长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价">
+  <meta property="og:description" content="Tracing operator lifetimes in a 70B 32K prefill, FlashAttention&#x27;s O(N²) memory elimination, and the exact quadratic history-KV reread cost introduced by Chunked Prefill.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
 </head>
 <body>
 <main class="page">
@@ -29,7 +29,7 @@
 
   <header class="post-head">
     <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (9)</a>
-    <h1 id="post-title">Inside a 32K Prefill Memory Spike</h1>
+    <h1 id="post-title">Prefill Activation Memory and Chunked Prefill I/O</h1>
     <p class="post-meta"><time datetime="2026-11-29">29 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
       <button type="button" data-lang="en" aria-pressed="true">English</button>
@@ -39,17 +39,17 @@
 
   <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
-      <li><a href="#zh-s1">1. 70B 模型 32K Prefill 逐算子显存占用</a></li>
-      <li><a href="#zh-s2">2. 瞬时激活复用与 FlashAttention 的角色</a></li>
-      <li><a href="#zh-s3">3. Chunked Prefill 削平峰值之后，历史 KV 要读多少次？</a></li>
+      <li><a href="#zh-s1">1. 70B 模型 32K Prefill 的逐算子显存核算</a></li>
+      <li><a href="#zh-s2">2. 瞬时张量复用机制与 FlashAttention 消除 $O(N^2)$ 分配</a></li>
+      <li><a href="#zh-s3">3. Chunked Prefill 削平峰值后的历史 KV 二次方重读成本</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
   <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
-      <li><a href="#en-s1">1. Operator-by-Operator 32K Prefill Breakdown (70B, GQA-8)</a></li>
-      <li><a href="#en-s2">2. Why Transient Peaks Reuse Memory While KV Cache Accumulates</a></li>
-      <li><a href="#en-s3">3. Chunked Prefill: Smaller Activation Peaks vs. Quadratic History Rereads</a></li>
+      <li><a href="#en-s1">1. Operator-Level Memory Breakdown for a 70B 32K Prefill</a></li>
+      <li><a href="#en-s2">2. Transient Buffer Reuse and Eliminating $O(N^2)$ Attention Materialization</a></li>
+      <li><a href="#en-s3">3. Chunked Prefill: Peak Flattening vs. Quadratic History-KV Rereads</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </nav>
@@ -57,60 +57,65 @@
   <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
-      <li><a href="#zh-s1">1. 70B 模型 32K Prefill 逐算子显存占用</a></li>
-      <li><a href="#zh-s2">2. 瞬时激活复用与 FlashAttention 的角色</a></li>
-      <li><a href="#zh-s3">3. Chunked Prefill 削平峰值之后，历史 KV 要读多少次？</a></li>
+      <li><a href="#zh-s1">1. 70B 模型 32K Prefill 的逐算子显存核算</a></li>
+      <li><a href="#zh-s2">2. 瞬时张量复用机制与 FlashAttention 消除 $O(N^2)$ 分配</a></li>
+      <li><a href="#zh-s3">3. Chunked Prefill 削平峰值后的历史 KV 二次方重读成本</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
   <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
-      <li><a href="#en-s1">1. Operator-by-Operator 32K Prefill Breakdown (70B, GQA-8)</a></li>
-      <li><a href="#en-s2">2. Why Transient Peaks Reuse Memory While KV Cache Accumulates</a></li>
-      <li><a href="#en-s3">3. Chunked Prefill: Smaller Activation Peaks vs. Quadratic History Rereads</a></li>
+      <li><a href="#en-s1">1. Operator-Level Memory Breakdown for a 70B 32K Prefill</a></li>
+      <li><a href="#en-s2">2. Transient Buffer Reuse and Eliminating $O(N^2)$ Attention Materialization</a></li>
+      <li><a href="#en-s3">3. Chunked Prefill: Peak Flattening vs. Quadratic History-KV Rereads</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>只算权重加上 10 GiB KV Cache，一台 8 卡 H100 节点完全装得下 70B 模型；可一旦真正发进一条 32K 长输入或者几条并发 Prefill 请求，服务还是会半路 OOM。</p>
+<p>在前一篇中，我们基于静态权重和持久 KV Cache 核算了集群显存容量。然而在真实服务部署里，即便单卡或 8 卡节点上已经为 70B 模型权重和 32K 上下文 KV 留出了充足空间，一旦突然接收一条 32K 长输入或同时调度多条并发长提示词的 <strong>Prefill</strong>（首字预填充）阶段，推理进程依然时常发生显存溢出（OOM）。</p>
 
-<p>原因出在推理显存里有两套生命周期完全不同的张量：算完当前层就会释放的<strong>瞬时激活</strong>（尤其在 SwiGLU 升维和注意力打分矩阵处产生很高的峰值），以及随上下文和层数一直累积到会话结束的<strong>持久 KV Cache</strong>。而工程上用来压低瞬时峰值的 <strong>Chunked Prefill</strong>，本质上是拿显存带宽里的多次历史 KV 重读来换显存空间。</p>
+<p>这类 OOM 并非来自 KV Cache 本身，而是源自系统运行时里生命周期完全分离的两类显存占用：一类是在单个变换层前向计算完毕后即可立即释放归还分配器的<strong>瞬时激活张量（transient activations）</strong>，其峰值集中爆发在宽维度线性升维与注意分数中间缓冲区；另一类则是必须随提示词逐层累加并长期驻留至会话结束的<strong>持久 KV Cache</strong>。工业界为压低瞬时峰值广泛启用的 <strong>Chunked Prefill（分块预填充）</strong>，本质上是一笔以额外 HBM 访存带宽换取工作显存峰值的结构交换——把瞬时工作区缩成 $1/M$ 的代价，是让历史 KV 遭受二次方级别的重读。</p>
 
 <hr>
 
-<h3 id="zh-s1">1. 70B 模型 32K Prefill 逐算子显存占用</h3>
+<h3 id="zh-s1">1. 70B 模型 32K Prefill 的逐算子显存核算</h3>
 
-<p>以 <strong>80 层 70B GQA-8</strong>（$d=8192$、64 个 Q 头、8 个 KV 头、$d_{\text{ffn}}=28672$、BF16 精度）输入一条 $N = 32{,}768$ tokens 的请求为例。因为 70B BF16 权重约 $140\text{ GB}$，通常按张量并行度 $T_p$（如 $4$ 或 $8$）分摊到多卡上，列切分张量的单卡占用同比例除以 $T_p$：</p>
+<p>为了把每一个中间张量核对到精确字节，以标准的 <strong>80 层 70B GQA-8</strong> 模型在 <strong>BF16</strong> 精度下处理一条长度 $N = 32{,}768$ tokens 的单条 Prefill 请求为例（隐藏维 $d = 8192$、查询头 $n_q = 64$、键值头 $n_{\text{kv}} = 8$、头维 $d_{\text{head}} = 128$、SwiGLU 中间维 $d_{\text{ffn}} = 28672$）。全网 70B BF16 静态权重约 $140\text{ GB}$，通常以张量并行度 $T_p$（如 $T_p = 4$ 或 $8$）跨卡切分；下表同时给出全局聚合字节数与单卡分片比例：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>算子阶段（第 $\ell$ 层，$N=32{,}768$）</th><th>张量形状（总聚合）</th><th>生命周期特性</th><th>总聚合占用 / 单卡分片（TP=$T_p$）</th></tr></thead>
+    <thead><tr><th>算子阶段（第 $\ell$ 层，$N=32{,}768$，BF16）</th><th>张量形状（全局聚合）</th><th>生命周期属性</th><th>聚合显存体积 / 单卡分片比例</th></tr></thead>
     <tbody>
-      <tr><td><strong>输入残差 $X$ 与 $Q$ 投影</strong></td><td>$[N, 8192]$</td><td>瞬时激活（算完即释放）</td><td>各 $512\text{ MiB}$（$Q$ 按 $1/T_p$ 分片）</td></tr>
-      <tr><td><strong>KV 投影写入</strong></td><td>$2\times [N, 1024]$</td><td><strong>持久驻留至请求结束</strong></td><td>$128\text{ MiB/层}$（80 层合计 <strong>$10\text{ GiB}$</strong>；单卡 $10/T_p\text{ GiB}$）</td></tr>
-      <tr><td><strong>FlashAttention（SRAM 分块）</strong></td><td>片上 $[B_r, B_c]$</td><td>规避完整 $[64, N, N]$ 分数阵（BF16 $128\text{ GiB}$）</td><td>输出 $512\text{ MiB}$；无 $O(N^2)$ 全局显存分配</td></tr>
-      <tr><td><strong>SwiGLU Gate + Up 升维</strong></td><td>$2\times [N, 28672]$</td><td><strong>单层瞬时激活峰值所在</strong></td><td>Gate $1.75\text{ GiB}$ + Up $1.75\text{ GiB}$；叠加残差（$0.5\text{ GiB}$）与未融合时的 $\mathrm{SiLU}(\text{Gate})\odot\text{Up}$ 乘积缓冲后约 <strong>$4.5\text{--}5.25\text{ GiB}$</strong>（$\div T_p$）</td></tr>
-      <tr><td><strong>LM Head 末位切片</strong></td><td>$[1, 8192]\times V_{128\text{K}}$</td><td>Prefill 仅需最后一个位置输出</td><td>仅 <strong>$256\text{ KiB}$</strong>（全量算需 BF16 $8\text{ GiB}$ / FP32 $16\text{ GiB}$）</td></tr>
+      <tr><td><strong>输入残差 $X$ 与 $Q$ 投影输出</strong></td><td>$[N, 8192]$</td><td>瞬时激活（层算完即释放）</td><td>各 $512\text{ MiB}$（$Q$ 按 $1/T_p$ 分片）</td></tr>
+      <tr><td><strong>KV 投影写入 Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>持久驻留至会话结束</strong></td><td>$128\text{ MiB/层}$（80 层共 <strong>$10\text{ GiB}$</strong>；单卡 $10/T_p\text{ GiB}$）</td></tr>
+      <tr><td><strong>FlashAttention 分块计算</strong></td><td>SRAM 块 $[B_r, B_c]$</td><td>规避 $[64, N, N]$ 分数阵落地</td><td>写回输出 $512\text{ MiB}$，规避了 <strong>$128\text{ GiB}$</strong> 全局分数表</td></tr>
+      <tr><td><strong>SwiGLU Gate + Up 升维</strong></td><td>$2\times [N, 28672]$</td><td><strong>全层瞬时激活峰值所在</strong></td><td>Gate $1.75\text{ GiB}$ + Up $1.75\text{ GiB}$；叠残差与未融合乘积缓冲约 <strong>$4.5\text{–}5.25\text{ GiB}$</strong>（$\div T_p$）</td></tr>
+      <tr><td><strong>LM Head 末位词元切片</strong></td><td>$[1, 8192]\times V_{128\text{K}}$</td><td>Prefill 仅需末尾位置 logits</td><td>仅 <strong>$256\text{ KiB}$</strong>（若未切片全算，logits 另占 $8\text{ GiB}$ / FP32 $16\text{ GiB}$）</td></tr>
     </tbody>
   </table>
 </div>
 
-<p>若切换为 <strong>Top-$k$ MoE</strong> 结构，token 分发缓冲会按路由并发倍增——例如 Top-8 路由下的激活副本会把有效行数扩至 $8N = 262{,}144$ 行，使这一层临时缓冲进一步放大。</p>
+<p>对关键行算一笔手算验证：</p>
+
+<ul>
+  <li><strong>KV Cache 持久累积</strong>：单层同时存储 Key 与 Value，各占 $32{,}768 \times 1024 \times 2\text{ B} = 64\text{ MiB}$，合并为 $128\text{ MiB/层}$；堆叠 $80$ 层共计 $80 \times 128\text{ MiB} = 10{,}240\text{ MiB} = \mathbf{10\text{ GiB}}$（即每 token 全网占 $\kappa = 10\text{ GiB} / 32{,}768 = \mathbf{320\text{ KiB/token}}$）。</li>
+  <li><strong>SwiGLU 升维张量</strong>：单个 <code>gate_proj</code> 或 <code>up_proj</code> 输出形状为 $[32{,}768, 28{,}672]$，在 BF16（2 B）下精准占 $32{,}768 \times 28{,}672 \times 2\text{ B} = \mathbf{1.75\text{ GiB}}$。当算子尚未深度融合为单一内核时，显存里需要同时存活输入残差（$0.5\text{ GiB}$）、<code>Gate</code> 输出（$1.75\text{ GiB}$）、<code>Up</code> 输出（$1.75\text{ GiB}$）以及逐元素门控乘积 $\mathrm{SiLU}(\text{Gate})\odot \text{Up}$ 的暂存缓冲（若按局部缓冲或完整张量分配，合算瞬时峰值落于 <strong>$4.5\text{–}5.25\text{ GiB}$</strong> 区间）。</li>
+  <li><strong>MoE 路由并发放大效应</strong>：如果底座从稠密 70B 换为 <strong>Top-$k$ 稀疏 MoE</strong>，即便最终激活参数量相近，分发（dispatch）阶段的激活副本也会按路由选中次数成倍扩增——例如在 Top-8 路由配置下，进入专家计算前的有效词元行数会从 $N$ 增至 $8N = 262{,}144$ 行，进一步撑大该层临时缓冲区的分配峰值。</li>
+</ul>
 
 <hr>
 
-<h3 id="zh-s2">2. 瞬时激活复用与 FlashAttention 的角色</h3>
+<h3 id="zh-s2">2. 瞬时张量复用机制与 FlashAttention 消除 $O(N^2)$ 分配</h3>
 
-<p>上面这张表里有两条很容易被误算的边界：</p>
+<p>阅读前一张算子表时，最容易混淆的一点是把所有瞬时激活按层数 $L = 80$ 相乘（误算出 $5\text{ GiB} \times 80 = 400\text{ GiB}$）。这一乘法只适用于反向传播需要保留中间结果的<strong>训练阶段</strong>（且未开启梯度检查点）。在纯粹前向执行的<strong>推理 Prefill</strong> 中，由于无需为反向求导保存任何层间历史状态，显存分配器会采用就地缓冲区复用机制：</p>
 
 <ol>
-  <li><strong>瞬时激活不会随层数 $L$ 相乘</strong>：推理阶段不保留反向传播所需的中间状态。第 1 层算完 SwiGLU 并加回残差后，那一块约 4.5–5.25 GiB 的临时缓冲区立刻退还给显存分配器供第 2 层复用。整张网络的瞬时激活上限由“单层最宽张量（通常是 SwiGLU 升维）”决定，只有持久 KV Cache 才会按层数 $L$ 线性累加到 $10\text{ GiB}$。</li>
-  <li><strong>FlashAttention（Dao et al., 2022）省下的是 $O(N^2)$ 矩阵落地</strong>：如果不做在线 Softmax 分块，仅仅 64 个头在 32K 长度下存一张 $[64, 32768, 32768]$ 的注意力打分矩阵就要吃掉 <strong>$128\text{ GiB}$（BF16）或 $256\text{ GiB}$（FP32）</strong>——单靠这一张表就能把单卡撑爆。把分块矩阵乘和在线 Softmax 放进 GPU SRAM 后，这一步从显存里几乎完全消失。</li>
+  <li><strong>瞬时激活上限由单层最宽算子决定，与 $L$ 无关</strong>：当第 1 层完成 FFN 下投影并把输出加回残差流后，那块 $4.5\text{–}5.25\text{ GiB}$ 的 SwiGLU 缓冲立刻交还给分配池，紧接着被第 2 层完全复用。整张网络的瞬时工作区上限由单层“高水位线（high-water mark）”——通常是未融合时的 SwiGLU 升维或注意力输出投影——封顶，只有 KV Cache 真正沿着 $L = 80$ 层线性累加至 $10\text{ GiB}$。</li>
+  <li><strong>FlashAttention（Dao et al., 2022）的核心显存价值在于消除中间 $S \in \mathbb{R}^{n_q \times N \times N}$ 落地</strong>：在传统朴素实现里，为了计算 $\mathrm{Softmax}(QK^\top / \sqrt{d_k})$，必须把 64 个头的全长注意力打分矩阵完整写入 HBM。在 $N = 32{,}768$ 下，这单独一张张量的大小即高达 $64 \times 32{,}768^2 \times 2\text{ B} = \mathbf{128\text{ GiB}}$（若为提高 Softmax 数值稳定而先转成 FP32，更是惊人的 <strong>$256\text{ GiB}$</strong>），足以在第一层就直接耗尽任何单卡显存。FlashAttention 借助分块加载（tiling）和<strong>在线 Softmax 重归一化（online Softmax rescaling）</strong>，将局部小块分数矩阵完全锁定在 GPU 片上极高速 SRAM 内消费完毕，永远不把 $O(N^2)$ 矩阵写回全局 HBM，从而把注意力层的全局激活足迹压回线性 $O(N \cdot d)$ 的 $512\text{ MiB}$ 输出。</li>
+  <li><strong>LM Head 末位切片防呆设计</strong>：推理 Prefill 的唯一产出是紧接着提示词末尾的第 $N+1$ 个词元的概率分布，第 $1$ 至 $N-1$ 位的输出 logits 在生成阶段毫无用途。因此现代推理框架会在进入 <code>lm_head</code> 前显式切出末尾一行隐状态 $[1, 8192]$ 乘以词表权重，开销仅 <strong>$256\text{ KiB}$</strong>（$128{,}000 \times 2\text{ B}$）；若误传整个 $[32{,}768, 8192]$ 张量去投影 $128\text{K}$ 词表，末端瞬间会冒出 $8\text{ GiB}$（BF16）乃至 $16\text{ GiB}$（FP32）的无效 logits 峰值。</li>
 </ol>
-
-<p>此外，<code>lm_head</code> 在 Prefill 结束时只需要最后一个词元来预测下一个词；如果直接对全长 32K 做 <code>[32768, 8192] × [8192, 128000]</code> 投影，单张输出 logits 就会平白多占 8–16 GiB。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -138,59 +143,59 @@
       <rect class="tz-inner" x="24" y="48" width="548" height="146" rx="12" stroke-dasharray="5 3"/>
       <text class="tz-sub" x="298" y="68" text-anchor="middle" font-size="9.5">单层瞬时激活池（逐层覆盖复用，不随层数 L 累乘）</text>
 
-      <rect class="tz-node" x="38" y="88" width="128" height="58" rx="8"/>
-      <text class="tz-label" x="102" y="110" text-anchor="middle" font-size="10.5" font-weight="600">Q, K, V 投影</text>
-      <text class="tz-mono" x="102" y="128" text-anchor="middle" font-size="9">K,V: 128M/层 (÷T_p)</text>
+      <rect class="tz-node" x="36" y="88" width="124" height="58" rx="8"/>
+      <text class="tz-label" x="98" y="110" text-anchor="middle" font-size="10.5" font-weight="600">Q, K, V 投影</text>
+      <text class="tz-mono" x="98" y="128" text-anchor="middle" font-size="9">K,V: 128M/层 (÷T_p)</text>
 
-      <path class="tz-edge" d="M 166 117 L 194 117" marker-end="url(#c2f1-zh-arr)"/>
+      <path class="tz-edge" d="M 160 117 L 186 117" marker-end="url(#c2f1-zh-arr)"/>
 
-      <rect class="tz-op" x="194" y="88" width="144" height="58" rx="9"/>
-      <text class="tz-op-text" x="266" y="110" text-anchor="middle" font-size="11">FlashAttention</text>
-      <text class="tz-sub" x="266" y="128" text-anchor="middle" font-size="9">SRAM 分块避 O(N²)</text>
+      <rect class="tz-op" x="186" y="88" width="142" height="58" rx="9"/>
+      <text class="tz-op-text" x="257" y="110" text-anchor="middle" font-size="11">FlashAttention</text>
+      <text class="tz-sub" x="257" y="128" text-anchor="middle" font-size="9">SRAM 分块避 O(N²)</text>
 
-      <path class="tz-edge" d="M 338 117 L 366 117" marker-end="url(#c2f1-zh-arr)"/>
+      <path class="tz-edge" d="M 328 117 L 354 117" marker-end="url(#c2f1-zh-arr)"/>
 
-      <rect class="tz-warn" x="366" y="84" width="190" height="66" rx="9"/>
-      <text class="tz-warn-text" x="461" y="108" text-anchor="middle" font-size="10.5">SwiGLU FFN 峰值</text>
-      <text class="tz-mono" x="461" y="128" text-anchor="middle" font-size="9">Gate+Up ~4.5–5 GiB (÷T_p)</text>
+      <rect class="tz-warn" x="354" y="84" width="206" height="66" rx="9"/>
+      <text class="tz-warn-text" x="457" y="108" text-anchor="middle" font-size="10.5">SwiGLU FFN 峰值</text>
+      <text class="tz-mono" x="457" y="128" text-anchor="middle" font-size="8.8">Gate+Up ~4.5–5.25 GiB (÷T_p)</text>
 
-      <path class="tz-edge-muted" d="M 461 150 L 461 174 L 266 174 L 266 150" marker-end="url(#c2f1-zh-arr-muted)"/>
-      <text class="tz-sub" x="364" y="186" text-anchor="middle" font-size="8.5">逐层释放并复用</text>
+      <path class="tz-edge-muted" d="M 457 150 L 457 174 L 257 174 L 257 150" marker-end="url(#c2f1-zh-arr-muted)"/>
+      <text class="tz-sub" x="357" y="186" text-anchor="middle" font-size="8.5">逐层释放并复用</text>
 
-      <path class="tz-edge" stroke-width="2" d="M 556 117 L 596 117" marker-end="url(#c2f1-zh-arr)"/>
+      <path class="tz-edge" stroke-width="2" d="M 560 117 L 596 117" marker-end="url(#c2f1-zh-arr)"/>
 
       <rect class="tz-node" x="596" y="82" width="178" height="70" rx="9"/>
       <text class="tz-label" x="685" y="103" text-anchor="middle" font-size="10.5" font-weight="600">LM Head 末位切片</text>
       <text class="tz-mono" x="685" y="121" text-anchor="middle" font-size="9.5">[1, 8192] × V_128K</text>
-      <text class="tz-sub" x="685" y="139" text-anchor="middle" font-size="9">仅 256 KiB (避全量 8-16G)</text>
+      <text class="tz-sub" x="685" y="139" text-anchor="middle" font-size="9">仅 256 KiB (避 8-16G)</text>
 
-      <path class="tz-edge-op" stroke-width="2" d="M 102 146 L 102 224 L 136 224" marker-end="url(#c2f1-zh-arr-op)"/>
+      <path class="tz-edge-op" stroke-width="2" d="M 98 146 L 98 224 L 136 224" marker-end="url(#c2f1-zh-arr-op)"/>
       <rect class="tz-op" x="136" y="206" width="638" height="44" rx="9"/>
       <text class="tz-op-text" x="455" y="232" text-anchor="middle" font-size="10.5">持久 HBM KV Cache 池：Σ K,V = 80 × 128 MiB = 10 GiB (单卡 10/T_p GiB)</text>
     </svg>
   </div>
-  <figcaption>图 1：70B 模型 32K Prefill 中逐层复用的瞬时激活池，与逐层累加的持久 KV Cache。</figcaption>
+  <figcaption>图 1：70B 模型 32K Prefill 的逐层复用瞬时激活池与持久累积 KV Cache。</figcaption>
 </figure>
 
 <hr>
 
-<h3 id="zh-s3">3. Chunked Prefill 削平峰值之后，历史 KV 要读多少次？</h3>
+<h3 id="zh-s3">3. Chunked Prefill 削平峰值后的历史 KV 二次方重读成本</h3>
 
-<p>当并发量升到 8 条 32K 请求（单步总 token 256K）或者单句来到 256K 时，单层 SwiGLU 激活峰值同比例涨到 $40\text{ GiB}$ 以上，同样会 OOM。</p>
+<p>当服务队列把并发量升至 8 条 32K 请求（总聚合词元 $N_{\text{tot}} = 256\text{K}$），或单用户直接输入 256K–1M 超长文档时，单层 SwiGLU 瞬时激活峰值会同步放大 $8\times$ 至 $40\text{ GiB}$ 以上，同样迅速触碰 OOM 红线；同时，一条耗时数百毫秒甚至数秒的长 Prefill 独占 GPU，也会导致同卡上正在进行的在线 Decode 请求出现严重的字间延迟抖动（ITL stall）。</p>
 
-<p><strong>Chunked Prefill</strong>（如 Sarathi-Serve，Agrawal et al., 2024）的做法是把长度 $N$ 的序列切成 $M = N / C$ 个等长分块顺次计算（比如把 32,768 拆成 16 块 $\times C=2048$）。这样做有两个很直接的收益：单块激活峰值立刻缩成原来的 $1/M$（从 $\sim 5\text{ GiB}$ 压到 <strong>$\sim 300\text{ MiB}$</strong>）；同时调度器可以把在线排队的 Decode token 拼进每一块里一起算，避免一条长 Prefill 长期霸占 GPU 拖高其余请求的字间延迟（ITL）。</p>
+<p>工业界针对这一问题普遍采用 <strong>Chunked Prefill</strong>（以 <strong>Sarathi-Serve, Agrawal et al., 2024</strong> 为代表）：调度器不再一次把长度为 $N$ 的整句压进全网，而是切分成 $M = N / C$ 个等长分块（例如把 $N = 32{,}768$ 切为 $M = 16$ 块、每块 $C = 2{,}048$ tokens）依次走完所有 $80$ 层；同时，每个块的前向批处理里都可以安全混入当前正在排队的 Decode 请求 token（Piggyback Batching），从而消除超长首字处理对实时吐词的停顿干扰，并把单层瞬时 SwiGLU 峰值等比削减至原来的 $1/M$（从约 $5\text{ GiB}$ 压平到约 <strong>$300\text{ MiB}$</strong> 级别）。</p>
 
-<p>不过，按 IO 开销算清楚，就能看到削平峰值付出的明显代价：</p>
+<p>然而把时间线展开仔细核算 HBM 总读写字节数后，就会看到这项工作显存节省背后隐藏着三项不可忽视的带宽代价：</p>
 
 <ol>
-  <li><strong>持久 KV 总容量没有任何减少</strong>：16 块全部算完，驻留在显存里的依然是完整的 $10\text{ GiB}$。</li>
-  <li><strong>历史 KV 产生了二次方级总读取量</strong>：处理第 $m$ 块时，Attention 算子必须从 HBM 把前 $m-1$ 块已经落盘的历史 KV 重新完整读一遍。累加起来的历史 KV 读取总量像三角形一样随分块数膨胀： $$\text{Total KV Read Bytes} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$ 代入刚才的 70B 32K 数字（$M=16,\; C=2048,\; \text{整块 KV }\kappa C = 2048 \times 320\text{ KiB} \approx 0.625\text{ GiB}$）：相比整句一次 Prefill，16 块累加多读了 $\frac{16\times 15}{2} = 120$ 份块大小的历史 KV，约 <strong>$75\text{ GiB}$</strong> 额外历史 KV 读取；如果切得太碎（例如 $C=256$，$M=128$），额外 KV 读取量会进一步飙升 8 倍。</li>
-  <li><strong>块大小必须守住硬件计算阈值 $C \ge B_{\text{crit}}$</strong>：每推进一个 Chunk 还要重读一遍全网模型权重（共读 $M \cdot M_W$）。在 H100 BF16 下，批大小低于 $B_{\text{crit}} \approx 295$ 就会落入权重带宽受限区、拉慢首字时间（TTFT），因此线上 Chunk 通常设为 $512\text{–}2048$。把内存省出来之后，最终还是在激活峰值、历史 KV 二次重读与权重重复扫描三者之间挑一个刚好不卡死系统的块长。</li>
+  <li><strong>持久 KV 总占内存一比特不少</strong>：全部 $M = 16$ 块先后计算结束时，写入并留存在显存中的 KV Cache 总额依然精准等于 $10\text{ GiB}$。</li>
+  <li><strong>历史 KV 被迫经历二次方级别的重复读取</strong>：由于自回归因果注意力的需要，当执行第 $m$ 个分块的前向计算时，当前块的 $C$ 个查询必须回溯访问前 $m - 1$ 个分块已经生成并落盘进 HBM 的全部历史键值（若一并计入当前块自身的 KV 扫描，则读取前 $m$ 块总量）。将全部 $M$ 块累加下来，整个 Prefill 过程从 HBM 额外重读历史 KV（不含本块自身单次写入后消耗）与全量 KV 总读取量分别呈现清晰的三角形级数增长： $$\text{Extra KV Reread Bytes} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$ $$\text{Total KV Read Bytes} = \sum_{m=1}^{M} m\, C\, \kappa = \frac{M(M+1)}{2}\, C\, \kappa$$ 代入我们一直沿用的 <strong>70B 32K</strong> 算例检验：$M = 16,\; C = 2{,}048,\; \kappa = 320\text{ KiB/token}$，每一块对应的全网 KV 体积为 $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$（16 块完整相加恰好 $16 \times 0.625 = 10\text{ GiB}$）。在不切块一次算完的整句 Prefill 中，Attention 对这批 KV 只需读入 $1\times$（$10\text{ GiB}$）；而拆成 16 块顺次执行后，全网额外多发生了 $\frac{16 \times 15}{2} = 120$ 份整块大小的<strong>纯冗余历史重读</strong>（$120 \times 0.625 = \mathbf{75\text{ GiB}}$），加上本块自身扫描总共引发 $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$（整整 <strong>$8.5\times$</strong>）的全局 HBM KV 读取量。倘若为了极端省显存把块长切得过小（例如降至 $C = 256$ 即 $M = 128$ 块），重读倍率将直接呈 $1/C$ 关系增加 8 倍（历史重读跃升至约 $635\text{ GiB}$）。</li>
+  <li><strong>块大小 $C$ 必须高于硬件 Roofline 拐点 $B_{\text{crit}}$</strong>：每推进一个 Chunk，全网 80 层权重都必须再次从 HBM 流式加载一遍（累计读取 $M \cdot M_W$ 权重字节，在 70B BF16 下 16 块意味着总权重读取从 $140\text{ GB}$ 膨胀为 $2.24\text{ TB}$）。正如<a href="../dynamic-compute-roofline-scheduling/?lang=zh">第 10 篇</a>将精确推导的那样，在 H100 BF16 上如果单块 token 数 $C$ 低于临界阈值 $B_{\text{crit}} \approx 295$，算子会瞬间滑入权重带宽受限区，显著拉低算力利用率与首字延迟（TTFT）。这也是主流推理系统（如 vLLM 与 Sarathi-Serve）几乎统一将 <code>max_num_batched_tokens</code> 或 chunk 粒度定在 $512\text{–}2048$ 区间的原因——在消除激活 OOM、平抑 ITL 延迟毛刺与遏制二次方 KV/权重重复读取三者之间，只有落在这个窄带内才能把系统吞吐维持在计算受限区。</li>
 </ol>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 246" role="img" aria-label="Full Prefill vs. Chunked Prefill：用历史 KV 多次重读换取激活峰值下降">
+    <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="Full vs. Chunked Prefill：以三角形累计历史 KV 重读换取平滑激活峰值">
       <defs>
       <marker id="c2f2-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -208,24 +213,27 @@
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
       </marker>
     </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="222" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Full Prefill vs. Chunked Prefill：用历史 KV 多次重读换取激活峰值下降</text>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Full vs. Chunked Prefill：以三角形累计历史 KV 重读换取平滑激活峰值</text>
 
-      <rect class="tz-inner" x="24" y="46" width="276" height="174" rx="12"/>
-      <text class="tz-label" x="162" y="66" text-anchor="middle" font-size="10.5" font-weight="600">Full Prefill (扫 1 遍权重)</text>
-      <rect class="tz-warn" x="108" y="78" width="108" height="100" rx="8"/>
-      <text class="tz-warn-text" x="162" y="124" text-anchor="middle" font-size="10">~5 GiB</text>
-      <text class="tz-sub" x="162" y="142" text-anchor="middle" font-size="8.5">瞬时峰值 ~5 GiB</text>
-      <text class="tz-sub" x="162" y="206" text-anchor="middle" font-size="9.5">历史 KV 读取 1 遍 · 权重读 1 遍</text>
+      <rect class="tz-inner" x="24" y="48" width="276" height="190" rx="12"/>
+      <text class="tz-label" x="162" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Full Prefill (1× 权重扫读)</text>
+      <rect class="tz-warn" x="108" y="84" width="108" height="106" rx="8"/>
+      <text class="tz-warn-text" x="162" y="132" text-anchor="middle" font-size="10">~5 GiB</text>
+      <text class="tz-sub" x="162" y="150" text-anchor="middle" font-size="8.5">~5 GiB 峰值</text>
+      <text class="tz-sub" x="162" y="218" text-anchor="middle" font-size="9.5">1× 历史 KV · 1× 权重</text>
 
-      <rect class="tz-inner" x="314" y="46" width="462" height="174" rx="12"/>
-      <text class="tz-label" x="545" y="66" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (M 块 × C=2048)</text>
-      <text class="tz-op-text" x="545" y="106" text-anchor="middle" font-size="9.5">单块激活压平至 1/M (~300 MiB)</text>
-      <rect class="tz-node" x="344" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="344" y="170" width="42" height="8" rx="3"/><text class="tz-mono" x="365" y="192" text-anchor="middle" font-size="8.5">Ch1</text><rect class="tz-node" x="396" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="396" y="162" width="42" height="16" rx="3"/><text class="tz-mono" x="417" y="192" text-anchor="middle" font-size="8.5">Ch2</text><rect class="tz-node" x="448" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="448" y="154" width="42" height="24" rx="3"/><text class="tz-mono" x="469" y="192" text-anchor="middle" font-size="8.5">Ch3</text><rect class="tz-node" x="500" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="500" y="146" width="42" height="32" rx="3"/><text class="tz-mono" x="521" y="192" text-anchor="middle" font-size="8.5">Ch4</text><rect class="tz-node" x="552" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="552" y="138" width="42" height="40" rx="3"/><text class="tz-mono" x="573" y="192" text-anchor="middle" font-size="8.5">Ch5</text><rect class="tz-node" x="604" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="604" y="130" width="42" height="48" rx="3"/><text class="tz-mono" x="625" y="192" text-anchor="middle" font-size="8.5">Ch6</text><rect class="tz-node" x="656" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="656" y="122" width="42" height="56" rx="3"/><text class="tz-mono" x="677" y="192" text-anchor="middle" font-size="8.5">Ch7</text><rect class="tz-node" x="708" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="708" y="114" width="42" height="64" rx="3"/><text class="tz-mono" x="729" y="192" text-anchor="middle" font-size="8.5">Ch8</text>
-      <text class="tz-warn-text" x="545" y="210" text-anchor="middle" font-size="9">代价：历史 KV 重读总量 ≈ (N²/2C)·κ，权重重读 M 遍（需 C ≥ B_crit）</text>
+      <rect class="tz-inner" x="314" y="48" width="462" height="190" rx="12"/>
+      <text class="tz-label" x="545" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (C=2048)</text>
+      <rect class="tz-node" x="342" y="78" width="12" height="12" rx="2"/>
+      <text class="tz-sub" x="360" y="88" font-size="8.8">单块激活 (~300 MiB)</text>
+      <rect class="tz-warn" x="518" y="78" width="12" height="12" rx="2"/>
+      <text class="tz-sub" x="536" y="88" font-size="8.8">累计重读历史 KV (∝ m·C·κ)</text>
+      <rect class="tz-node" x="340" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="340" y="188" width="42" height="6" rx="3"/><text class="tz-mono" x="361" y="208" text-anchor="middle" font-size="8.5">Ch1</text><rect class="tz-node" x="392" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="392" y="182" width="42" height="12" rx="3"/><text class="tz-mono" x="413" y="208" text-anchor="middle" font-size="8.5">Ch2</text><rect class="tz-node" x="444" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="444" y="176" width="42" height="18" rx="3"/><text class="tz-mono" x="465" y="208" text-anchor="middle" font-size="8.5">Ch3</text><rect class="tz-node" x="496" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="496" y="170" width="42" height="24" rx="3"/><text class="tz-mono" x="517" y="208" text-anchor="middle" font-size="8.5">Ch4</text><rect class="tz-node" x="548" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="548" y="164" width="42" height="30" rx="3"/><text class="tz-mono" x="569" y="208" text-anchor="middle" font-size="8.5">Ch5</text><rect class="tz-node" x="600" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="600" y="158" width="42" height="36" rx="3"/><text class="tz-mono" x="621" y="208" text-anchor="middle" font-size="8.5">Ch6</text><rect class="tz-node" x="652" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="652" y="152" width="42" height="42" rx="3"/><text class="tz-mono" x="673" y="208" text-anchor="middle" font-size="8.5">Ch7</text><rect class="tz-node" x="704" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="704" y="146" width="42" height="48" rx="3"/><text class="tz-mono" x="725" y="208" text-anchor="middle" font-size="8.5">Ch8</text>
+      <text class="tz-warn-text" x="545" y="226" text-anchor="middle" font-size="9">例 N=32K, C=2K (M=16)：重读 85 GiB (8.5× KV) + 权重读 16 遍</text>
     </svg>
   </div>
-  <figcaption>图 2：Chunked Prefill 把高峰值激活切薄为 1/M，但需要以三角形面积般的多次历史 KV 重读为代价。</figcaption>
+  <figcaption>图 2：Full Prefill 与 Chunked Prefill 在激活峰值与累计历史 KV 重读量上的置换关系。</figcaption>
 </figure>
 
 <hr>
@@ -240,43 +248,48 @@
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>On paper, an 8× H100 node has plenty of headroom for 70B weights plus 10 GiB of KV Cache. Yet serving a 32K prompt or a handful of concurrent long-context prefills frequently triggers sudden OOM crashes mid-forward.</p>
+<p>Even after sizing static weights and resident KV Cache conservatively on an 8× H100 node, serving long prompts or batched <strong>Prefill</strong> requests frequently runs into unexpected out-of-memory errors. In most cases, the culprit is not the stored KV Cache itself, but a sharp lifetime asymmetry inside the forward graph: <strong>transient activations</strong> allocated per layer—especially inside wide SwiGLU projections and intermediate attention score buffers—produce brief high-water memory spikes on top of the <strong>persistent KV Cache</strong> accumulated linearly across layers.</p>
 
-<p>That happens because inference VRAM contains two classes of tensors with completely different lifetimes: <strong>transient layer activations</strong> (which spike inside SwiGLU and attention projections, then get freed) and <strong>persistent KV Cache</strong> (which accumulates across every layer until generation finishes). <strong>Chunked Prefill</strong> tames the transient spike—at the price of quadratic historical KV rereads.</p>
+<p>To shave down those activation peaks and keep prompt prefill from stalling concurrent decode requests, modern inference engines rely on <strong>Chunked Prefill</strong>. Flattening activation peaks from gigabytes down to hundreds of megabytes, however, trades workspace VRAM for HBM bandwidth—introducing a quadratic cumulative cost of re-reading historical KV blocks across chunks.</p>
 
 <hr>
 
-<h3 id="en-s1">1. Operator-by-Operator 32K Prefill Breakdown (70B, GQA-8)</h3>
+<h3 id="en-s1">1. Operator-Level Memory Breakdown for a 70B 32K Prefill</h3>
 
-<p>Consider an <strong>80-layer 70B GQA-8</strong> model ($d=8192$, 64 Q heads, 8 KV heads, $d_{\text{ffn}}=28672$, BF16) running a prompt of length $N = 32{,}768$ sharded across $T_p$ tensor-parallel GPUs:</p>
+<p>To trace every byte cleanly, take a standard <strong>80-layer 70B GQA-8</strong> model running in <strong>BF16</strong> on a single sequence of length $N = 32{,}768$ tokens ($d = 8192$, $n_q = 64$ query heads, $n_{\text{kv}} = 8$ KV heads, $d_{\text{head}} = 128$, SwiGLU intermediate width $d_{\text{ffn}} = 28672$). Static weights (~140 GB in BF16) typically shard across Tensor Parallelism degree $T_p \in \{4, 8\}$; the table reports aggregate multi-GPU bytes alongside per-GPU scaling:</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Stage in Layer $\ell$ ($N=32{,}768$)</th><th>Aggregated Shape</th><th>Lifetime</th><th>Aggregated Size / Per-GPU Shard (TP=$T_p$)</th></tr></thead>
+    <thead><tr><th>Operator Stage (Layer $\ell$, $N=32{,}768$, BF16)</th><th>Aggregate Shape</th><th>Lifetime Semantics</th><th>Aggregate Footprint / Per-GPU Shard (TP=$T_p$)</th></tr></thead>
     <tbody>
-      <tr><td><strong>Input residual $X$ &amp; $Q$ proj</strong></td><td>$[N, 8192]$</td><td>Transient (freed right after use)</td><td>$512\text{ MiB}$ each ($Q$ sharded $\div T_p$)</td></tr>
-      <tr><td><strong>KV projection write</strong></td><td>$2\times [N, 1024]$</td><td><strong>Persistent across all $L$ layers</strong></td><td>$128\text{ MiB/layer}$ (<strong>$10\text{ GiB}$</strong> across 80L; $10/T_p\text{ GiB}$/GPU)</td></tr>
-      <tr><td><strong>FlashAttention (SRAM tiles)</strong></td><td>On-chip $[B_r, B_c]$</td><td>Avoids $[64, N, N]$ matrix ($128\text{ GiB}$ BF16)</td><td>Output $512\text{ MiB}$; no $O(N^2)$ HBM allocation</td></tr>
-      <tr><td><strong>SwiGLU Gate + Up expansion</strong></td><td>$2\times [N, 28672]$</td><td><strong>Per-layer transient memory peak</strong></td><td>Gate $1.75\text{ GiB}$ + Up $1.75\text{ GiB}$ ($\approx\mathbf{4.5\text{–}5.25\text{ GiB}}$ incl. residual &amp; un-fused SiLU product buffer, $\div T_p$)</td></tr>
-      <tr><td><strong>LM Head final token slice</strong></td><td>$[1, 8192]\times V_{128\text{K}}$</td><td>Only final token predicts next ID</td><td>Just <strong>$256\text{ KiB}$</strong> (full $N$ logits would cost $8\text{–}16\text{ GiB}$)</td></tr>
+      <tr><td><strong>Input Residual $X$ &amp; $Q$ Projection</strong></td><td>$[N, 8192]$</td><td>Transient (freed after sublayer)</td><td>$512\text{ MiB}$ each ($Q$ shards as $1/T_p$)</td></tr>
+      <tr><td><strong>KV Projection Write to Cache</strong></td><td>$2\times [N, 1024]$</td><td><strong>Persistent until sequence finishes</strong></td><td>$128\text{ MiB/layer}$ (<strong>$10\text{ GiB}$</strong> across 80L; $10/T_p\text{ GiB}$ / GPU)</td></tr>
+      <tr><td><strong>FlashAttention (SRAM Tiled)</strong></td><td>On-chip $[B_r, B_c]$</td><td>Avoids global $[64, N, N]$ scores</td><td>$512\text{ MiB}$ output; avoids <strong>$128\text{ GiB}$</strong> global score matrix</td></tr>
+      <tr><td><strong>SwiGLU Gate + Up Expansion</strong></td><td>$2\times [N, 28672]$</td><td><strong>Peak transient activation spike</strong></td><td>Gate $1.75\text{ GiB}$ + Up $1.75\text{ GiB}$; w/ residual &amp; unfused elementwise buffer ~<strong>$4.5\text{–}5.25\text{ GiB}$</strong> ($\div T_p$)</td></tr>
+      <tr><td><strong>LM Head Final-Token Slice</strong></td><td>$[1, 8192]\times V_{128\text{K}}$</td><td>Prefill needs only last position</td><td>Only <strong>$256\text{ KiB}$</strong> (un-sliced logits cost $8\text{ GiB}$ BF16 / $16\text{ GiB}$ FP32)</td></tr>
     </tbody>
   </table>
 </div>
 
-<p>In a sparse <strong>Top-$k$ MoE</strong> model, token dispatch multiplies this intermediate workspace as well—for instance, Top-8 routing expands active rows to $8N = 262{,}144$.</p>
+<p>Checking each number by hand confirms the arithmetic:</p>
+
+<ul>
+  <li><strong>Persistent KV accumulation</strong>: Each layer stores both $K$ and $V$ of shape $[32{,}768, 1024]$, occupying $2 \times 32{,}768 \times 1024 \times 2\text{ B} = 128\text{ MiB/layer}$. Across $80$ layers, aggregate KV capacity reaches $80 \times 128\text{ MiB} = 10{,}240\text{ MiB} = \mathbf{10\text{ GiB}}$, corresponding to $\kappa = \mathbf{320\text{ KiB/token}}$.</li>
+  <li><strong>SwiGLU wide projections</strong>: A single <code>gate_proj</code> or <code>up_proj</code> activation tensor of shape $[32{,}768, 28{,}672]$ in BF16 occupies $32{,}768 \times 28{,}672 \times 2\text{ B} = \mathbf{1.75\text{ GiB}}$. Unless Gate, Up, and the elementwise $\mathrm{SiLU}(\text{Gate})\odot\text{Up}$ product are fused inside one kernel workspace, the allocator must hold the incoming residual ($0.5\text{ GiB}$), both wide outputs ($3.5\text{ GiB}$), and an intermediate buffer concurrently—producing a single-layer transient spike between <strong>$4.5\text{ and }5.25\text{ GiB}$</strong>.</li>
+  <li><strong>MoE routing amplification</strong>: Replacing the dense FFN with a <strong>Top-$k$ Mixture-of-Experts</strong> block multiplies dispatch buffer rows by routing fan-out $k$: under Top-8 routing, active token rows entering expert GEMMs expand from $N$ to $8N = 262{,}144$, scaling transient dispatch workspaces accordingly.</li>
+</ul>
 
 <hr>
 
-<h3 id="en-s2">2. Why Transient Peaks Reuse Memory While KV Cache Accumulates</h3>
+<h3 id="en-s2">2. Transient Buffer Reuse and Eliminating $O(N^2)$ Attention Materialization</h3>
 
-<p>Two sharp distinctions govern peak VRAM during prefill:</p>
+<p>A common mistake when auditing the table above is multiplying the $5\text{ GiB}$ activation footprint by $L = 80$ layers. That factor of $L$ applies only during <strong>training</strong> (without activation checkpointing), where forward activations must stay pinned until backpropagation finishes. During inference <strong>Prefill</strong>, no backward pass follows:</p>
 
 <ol>
-  <li><strong>Transient activations do not multiply by $L$</strong>: Inference stores no backward graphs. Once layer 1 finishes SwiGLU and writes back into the residual stream, its ~4.5–5.25 GiB temporary workspace returns to the CUDA caching allocator for layer 2. Total transient ceiling stays fixed at a single layer's widest tensor, whereas KV Cache grows linearly across all $80$ layers to $10\text{ GiB}$.</li>
-  <li><strong>FlashAttention eliminates the $O(N^2)$ score allocation</strong>: Storing explicit $[64, 32768, 32768]$ attention matrices across 64 heads at 32K context would consume <strong>$128\text{ GiB}$ in BF16</strong> ($256\text{ GiB}$ in FP32) before FFN even runs. Tiling online Softmax in SRAM (Dao et al., 2022) removes that allocation completely.</li>
+  <li><strong>Transient activation memory caps at the widest single layer, independent of $L$</strong>: Once Layer 1 finishes its MLP down-projection and adds the update back into the residual stream, the allocator immediately recycles that $4.5\text{–}5.25\text{ GiB}$ workspace for Layer 2. Total peak activation memory across all 80 layers therefore stays bounded by the widest single-layer temporary footprint, while only the persistent KV Cache grows linearly with $L$ to $10\text{ GiB}$.</li>
+  <li><strong>FlashAttention (Dao et al., 2022) removes $O(N^2)$ global HBM allocation</strong>: Without tiled online Softmax, materializing $[64, 32{,}768, 32{,}768]$ attention scores for 64 query heads consumes <strong>$128\text{ GiB}$ in BF16</strong>—or <strong>$256\text{ GiB}$ in FP32</strong> if upcast for numerical stability—overflowing single-GPU memory inside the very first layer. FlashAttention streams $Q, K, V$ tiles into fast on-chip SRAM, maintains exact running normalization statistics via online Softmax rescaling, and writes only the final $512\text{ MiB}$ attention output back to HBM.</li>
+  <li><strong>Final-token slicing before <code>lm_head</code></strong>: Autoregressive prefill needs next-token probabilities strictly for the last prompt token at index $N$. Slicing $[1, 8192]$ before multiplying by a $128\text{K}$-token vocabulary matrix emits a trivial <strong>$256\text{ KiB}$</strong> vector; projecting all $32{,}768$ prompt positions unnecessarily creates an $8\text{–}16\text{ GiB}$ logits spike at the end of the forward pass.</li>
 </ol>
-
-<p>Likewise, slicing <code>lm_head</code> strictly at the final prompt position avoids an unnecessary $8\text{–}16\text{ GiB}$ full-sequence vocabulary buffer.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -304,61 +317,57 @@
       <rect class="tz-inner" x="24" y="48" width="548" height="146" rx="12" stroke-dasharray="5 3"/>
       <text class="tz-sub" x="298" y="68" text-anchor="middle" font-size="9.5">Per-layer transient activation arena (reused across all L layers)</text>
 
-      <rect class="tz-node" x="38" y="88" width="128" height="58" rx="8"/>
-      <text class="tz-label" x="102" y="110" text-anchor="middle" font-size="10.5" font-weight="600">Q, K, V Proj</text>
-      <text class="tz-mono" x="102" y="128" text-anchor="middle" font-size="9">K,V: 128M/L (÷T_p)</text>
+      <rect class="tz-node" x="36" y="88" width="124" height="58" rx="8"/>
+      <text class="tz-label" x="98" y="110" text-anchor="middle" font-size="10.5" font-weight="600">Q, K, V Proj</text>
+      <text class="tz-mono" x="98" y="128" text-anchor="middle" font-size="9">K,V: 128M/L (÷T_p)</text>
 
-      <path class="tz-edge" d="M 166 117 L 194 117" marker-end="url(#c2f1-en-arr)"/>
+      <path class="tz-edge" d="M 160 117 L 186 117" marker-end="url(#c2f1-en-arr)"/>
 
-      <rect class="tz-op" x="194" y="88" width="144" height="58" rx="9"/>
-      <text class="tz-op-text" x="266" y="110" text-anchor="middle" font-size="11">FlashAttention</text>
-      <text class="tz-sub" x="266" y="128" text-anchor="middle" font-size="9">SRAM tile (no O(N²))</text>
+      <rect class="tz-op" x="186" y="88" width="142" height="58" rx="9"/>
+      <text class="tz-op-text" x="257" y="110" text-anchor="middle" font-size="11">FlashAttention</text>
+      <text class="tz-sub" x="257" y="128" text-anchor="middle" font-size="9">SRAM tile (no O(N²))</text>
 
-      <path class="tz-edge" d="M 338 117 L 366 117" marker-end="url(#c2f1-en-arr)"/>
+      <path class="tz-edge" d="M 328 117 L 354 117" marker-end="url(#c2f1-en-arr)"/>
 
-      <rect class="tz-warn" x="366" y="84" width="190" height="66" rx="9"/>
-      <text class="tz-warn-text" x="461" y="108" text-anchor="middle" font-size="10.5">SwiGLU FFN Peak</text>
-      <text class="tz-mono" x="461" y="128" text-anchor="middle" font-size="9">Gate+Up ~4.5–5 GiB (÷T_p)</text>
+      <rect class="tz-warn" x="354" y="84" width="206" height="66" rx="9"/>
+      <text class="tz-warn-text" x="457" y="108" text-anchor="middle" font-size="10.5">SwiGLU FFN Peak</text>
+      <text class="tz-mono" x="457" y="128" text-anchor="middle" font-size="8.8">Gate+Up ~4.5–5.25 GiB (÷T_p)</text>
 
-      <path class="tz-edge-muted" d="M 461 150 L 461 174 L 266 174 L 266 150" marker-end="url(#c2f1-en-arr-muted)"/>
-      <text class="tz-sub" x="364" y="186" text-anchor="middle" font-size="8.5">Free &amp; Reuse next layer</text>
+      <path class="tz-edge-muted" d="M 457 150 L 457 174 L 257 174 L 257 150" marker-end="url(#c2f1-en-arr-muted)"/>
+      <text class="tz-sub" x="357" y="186" text-anchor="middle" font-size="8.5">Free &amp; Reuse next layer</text>
 
-      <path class="tz-edge" stroke-width="2" d="M 556 117 L 596 117" marker-end="url(#c2f1-en-arr)"/>
+      <path class="tz-edge" stroke-width="2" d="M 560 117 L 596 117" marker-end="url(#c2f1-en-arr)"/>
 
       <rect class="tz-node" x="596" y="82" width="178" height="70" rx="9"/>
       <text class="tz-label" x="685" y="103" text-anchor="middle" font-size="10.5" font-weight="600">LM Head Last Slice</text>
       <text class="tz-mono" x="685" y="121" text-anchor="middle" font-size="9.5">[1, 8192] × V_128K</text>
       <text class="tz-sub" x="685" y="139" text-anchor="middle" font-size="9">256 KiB (vs. 8–16G full)</text>
 
-      <path class="tz-edge-op" stroke-width="2" d="M 102 146 L 102 224 L 136 224" marker-end="url(#c2f1-en-arr-op)"/>
+      <path class="tz-edge-op" stroke-width="2" d="M 98 146 L 98 224 L 136 224" marker-end="url(#c2f1-en-arr-op)"/>
       <rect class="tz-op" x="136" y="206" width="638" height="44" rx="9"/>
       <text class="tz-op-text" x="455" y="232" text-anchor="middle" font-size="10.5">Persistent HBM KV Pool: 80 × 128 MiB = 10 GiB total (10/T_p GiB/GPU)</text>
     </svg>
   </div>
-  <figcaption>Figure 1: Per-layer transient activation arena vs. persistent layer-accumulated KV Cache in 32K prefill.</figcaption>
+  <figcaption>Figure 1: Reusable per-layer activation arena versus persistent layer-accumulated KV Cache in 32K prefill.</figcaption>
 </figure>
 
 <hr>
 
-<h3 id="en-s3">3. Chunked Prefill: Smaller Activation Peaks vs. Quadratic History Rereads</h3>
+<h3 id="en-s3">3. Chunked Prefill: Peak Flattening vs. Quadratic History-KV Rereads</h3>
 
-<p>Once concurrency reaches 8× 32K requests (256K total tokens) or single prompts approach 256K, SwiGLU intermediate buffers climb past 40 GiB and overflow VRAM.</p>
+<p>Once concurrency climbs to eight 32K prompts (256K batched tokens) or single prompts scale to 256K–1M tokens, even a single layer's SwiGLU workspace inflates past $40\text{ GiB}$. At the same time, running one monolithic multi-hundred-millisecond prefill stalls inter-token latency (ITL) for all decode requests waiting in the scheduler.</p>
 
-<p><strong>Chunked Prefill</strong> (Sarathi-Serve, Agrawal et al., 2024) splits the $N$-token prompt into $M = N / C$ slices processed sequentially (e.g., 16 chunks of $C=2048$ tokens). That shrinks SwiGLU peaks by $1/M$ (~5 GiB down to <strong>~300 MiB</strong>) and allows online decode tokens to piggyback inside each chunk—smoothing out inter-token latency (ITL) stalls caused by monolithic long prefills.</p>
-
-<p>Inspecting HBM traffic reveals three direct costs:</p>
+<p><strong>Chunked Prefill</strong>—popularized by <strong>Sarathi-Serve</strong> (Agrawal et al., 2024)—slices an $N$-token prompt into $M = N / C$ sequential chunks of length $C$ (such as splitting 32,768 tokens into $M = 16$ chunks of $C = 2{,}048$), while piggybacking active decode tokens into every chunk's batch. Splitting across 16 chunks immediately reduces per-layer SwiGLU activation peaks by $1/M$ (from $\sim 5\text{ GiB}$ down to <strong>$\sim 300\text{ MiB}$</strong>) and caps ITL jitter. Tracking total HBM I/O across the loop, however, reveals three non-trivial costs:</p>
 
 <ol>
-  <li><strong>Persistent KV capacity is unchanged</strong>: After all 16 chunks finish, the exact same $10\text{ GiB}$ KV pool sits in VRAM.</li>
-  <li><strong>Quadratic history-KV reread traffic</strong>: Processing chunk $m$ forces Attention to re-read all $m-1$ previously stored KV chunks from HBM: $$\text{Total KV Read Bytes} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$ For 70B at 32K ($M=16$, chunk KV $\approx 0.625\text{ GiB}$), chunking adds $\frac{16\times 15}{2} = 120$ chunk-equivalents ($\approx \mathbf{75\text{ GiB}}$) of historical KV rereads. Chopping chunks down to $C=256$ multiplies that extra KV IO another $8\times$.</li>
-  <li><strong>Chunk size must exceed the hardware ridge ($C \ge B_{\text{crit}}$)</strong>: Each chunk re-streams model weights $M_W$ once ($M \cdot M_W$ total). Dropping $C$ below the H100 BF16 compute-vs-bandwidth crossover ($B_{\text{crit}} \approx 295$) turns prefill memory-bandwidth bound, hurting TTFT. Production engines therefore keep chunks around $512\text{–}2048$ tokens.</li>
+  <li><strong>Zero reduction in persistent KV capacity</strong>: Once all $M = 16$ chunks finish, the resident KV Cache still occupies the exact same <strong>$10\text{ GiB}$</strong>.</li>
+  <li><strong>Quadratic cumulative KV Cache reads over HBM</strong>: Under causal masking, evaluating chunk $m$ requires Attention to reload all previously materialized KV blocks $1, \dots, m - 1$ from HBM (alongside scanning chunk $m$ itself). Summing across chunks turns a single sequential read into a triangular series: $$\text{Extra History KV Rereads} = \sum_{m=1}^{M} (m-1)\, C\, \kappa = \frac{M(M-1)}{2}\, C\, \kappa \;\approx\; \frac{N^2}{2C}\,\kappa$$ $$\text{Total KV Read Traffic} = \sum_{m=1}^{M} m\, C\, \kappa = \frac{M(M+1)}{2}\, C\, \kappa$$ Evaluating this on our <strong>70B 32K</strong> case ($M = 16,\; C = 2{,}048,\; \kappa = 320\text{ KiB/token}$): each chunk stores $C\kappa = 2{,}048 \times 320\text{ KiB} = \mathbf{0.625\text{ GiB}}$ of KV state ($16 \times 0.625 = 10\text{ GiB}$ total). An unchunked prefill reads those KV bytes once ($10\text{ GiB}$). By contrast, chunking into 16 passes triggers $\frac{16 \times 15}{2} = 120$ chunk-equivalents of <strong>pure redundant history rereads</strong> ($120 \times 0.625 = \mathbf{75\text{ GiB}}$), bringing total cumulative HBM KV read volume across self-attention to $\frac{16 \times 17}{2} \times 0.625 = \mathbf{85\text{ GiB}}$ (<strong>$8.5\times$</strong> total KV traffic). Over-chunking to $C = 256$ ($M = 128$) scales extra history rereads up roughly $8\times$ again ($\sim 635\text{ GiB}$).</li>
+  <li><strong>Chunk length must clear the Roofline ridge point $C \ge B_{\text{crit}}$</strong>: Every chunk boundary also forces the entire 80-layer weight stack to stream across HBM again ($M \cdot M_W$ total weight reads—expanding 70B BF16 weight traffic from $140\text{ GB}$ to $2.24\text{ TB}$ over 16 chunks). As derived in <a href="../dynamic-compute-roofline-scheduling/">Part 10</a>, falling below the H100 BF16 compute-intensity ridge point ($B_{\text{crit}} \approx 295$) puts chunks back into the weight-bandwidth-bound regime and inflates Time-to-First-Token (TTFT). Consequently, serving stacks such as vLLM and Sarathi-Serve usually set chunk sizes within $C \in [512, 2048]$, balancing activation peak clamping, decode ITL isolation, and quadratic I/O amplification.</li>
 </ol>
-
-<p>Why exactly $B_{\text{crit}} \approx 295$ separates compute-bound from bandwidth-bound execution is also the key to why dynamic depth skipping so rarely accelerates GPUs.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 246" role="img" aria-label="Full vs. Chunked Prefill: Trading Triangular History KV Rereads for Flat Activation Peaks">
+    <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="Full vs. Chunked Prefill: Trading Triangular History KV Rereads for Flat Activation Peaks">
       <defs>
       <marker id="c2f2-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -376,24 +385,27 @@
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
       </marker>
     </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="222" rx="16"/>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
       <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Full vs. Chunked Prefill: Trading Triangular History KV Rereads for Flat Activation Peaks</text>
 
-      <rect class="tz-inner" x="24" y="46" width="276" height="174" rx="12"/>
-      <text class="tz-label" x="162" y="66" text-anchor="middle" font-size="10.5" font-weight="600">Full Prefill (1× weight scan)</text>
-      <rect class="tz-warn" x="108" y="78" width="108" height="100" rx="8"/>
-      <text class="tz-warn-text" x="162" y="124" text-anchor="middle" font-size="10">~5 GiB</text>
-      <text class="tz-sub" x="162" y="142" text-anchor="middle" font-size="8.5">Peak activation ~5 GiB</text>
-      <text class="tz-sub" x="162" y="206" text-anchor="middle" font-size="9.5">1× KV sweep · 1× weight sweep</text>
+      <rect class="tz-inner" x="24" y="48" width="276" height="190" rx="12"/>
+      <text class="tz-label" x="162" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Full Prefill (1× weights)</text>
+      <rect class="tz-warn" x="108" y="84" width="108" height="106" rx="8"/>
+      <text class="tz-warn-text" x="162" y="132" text-anchor="middle" font-size="10">~5 GiB</text>
+      <text class="tz-sub" x="162" y="150" text-anchor="middle" font-size="8.5">~5 GiB peak</text>
+      <text class="tz-sub" x="162" y="218" text-anchor="middle" font-size="9.5">1× KV · 1× weights</text>
 
-      <rect class="tz-inner" x="314" y="46" width="462" height="174" rx="12"/>
-      <text class="tz-label" x="545" y="66" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (M chunks × C=2048)</text>
-      <text class="tz-op-text" x="545" y="106" text-anchor="middle" font-size="9.5">Peak flattened 1/M (~300 MiB)</text>
-      <rect class="tz-node" x="344" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="344" y="170" width="42" height="8" rx="3"/><text class="tz-mono" x="365" y="192" text-anchor="middle" font-size="8.5">Ch1</text><rect class="tz-node" x="396" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="396" y="162" width="42" height="16" rx="3"/><text class="tz-mono" x="417" y="192" text-anchor="middle" font-size="8.5">Ch2</text><rect class="tz-node" x="448" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="448" y="154" width="42" height="24" rx="3"/><text class="tz-mono" x="469" y="192" text-anchor="middle" font-size="8.5">Ch3</text><rect class="tz-node" x="500" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="500" y="146" width="42" height="32" rx="3"/><text class="tz-mono" x="521" y="192" text-anchor="middle" font-size="8.5">Ch4</text><rect class="tz-node" x="552" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="552" y="138" width="42" height="40" rx="3"/><text class="tz-mono" x="573" y="192" text-anchor="middle" font-size="8.5">Ch5</text><rect class="tz-node" x="604" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="604" y="130" width="42" height="48" rx="3"/><text class="tz-mono" x="625" y="192" text-anchor="middle" font-size="8.5">Ch6</text><rect class="tz-node" x="656" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="656" y="122" width="42" height="56" rx="3"/><text class="tz-mono" x="677" y="192" text-anchor="middle" font-size="8.5">Ch7</text><rect class="tz-node" x="708" y="76" width="42" height="16" rx="3"/><rect class="tz-warn" x="708" y="114" width="42" height="64" rx="3"/><text class="tz-mono" x="729" y="192" text-anchor="middle" font-size="8.5">Ch8</text>
-      <text class="tz-warn-text" x="545" y="210" text-anchor="middle" font-size="9">Cost: Triangular reread staircase ≈ (N²/2C)·κ + M× weight reads (needs C ≥ B_crit)</text>
+      <rect class="tz-inner" x="314" y="48" width="462" height="190" rx="12"/>
+      <text class="tz-label" x="545" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Chunked Prefill (C=2048)</text>
+      <rect class="tz-node" x="342" y="78" width="12" height="12" rx="2"/>
+      <text class="tz-sub" x="360" y="88" font-size="8.8">Chunk act (~300 MiB)</text>
+      <rect class="tz-warn" x="518" y="78" width="12" height="12" rx="2"/>
+      <text class="tz-sub" x="536" y="88" font-size="8.8">Historical KV reread (∝ m·C·κ)</text>
+      <rect class="tz-node" x="340" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="340" y="188" width="42" height="6" rx="3"/><text class="tz-mono" x="361" y="208" text-anchor="middle" font-size="8.5">Ch1</text><rect class="tz-node" x="392" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="392" y="182" width="42" height="12" rx="3"/><text class="tz-mono" x="413" y="208" text-anchor="middle" font-size="8.5">Ch2</text><rect class="tz-node" x="444" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="444" y="176" width="42" height="18" rx="3"/><text class="tz-mono" x="465" y="208" text-anchor="middle" font-size="8.5">Ch3</text><rect class="tz-node" x="496" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="496" y="170" width="42" height="24" rx="3"/><text class="tz-mono" x="517" y="208" text-anchor="middle" font-size="8.5">Ch4</text><rect class="tz-node" x="548" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="548" y="164" width="42" height="30" rx="3"/><text class="tz-mono" x="569" y="208" text-anchor="middle" font-size="8.5">Ch5</text><rect class="tz-node" x="600" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="600" y="158" width="42" height="36" rx="3"/><text class="tz-mono" x="621" y="208" text-anchor="middle" font-size="8.5">Ch6</text><rect class="tz-node" x="652" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="652" y="152" width="42" height="42" rx="3"/><text class="tz-mono" x="673" y="208" text-anchor="middle" font-size="8.5">Ch7</text><rect class="tz-node" x="704" y="102" width="42" height="14" rx="3"/><rect class="tz-warn" x="704" y="146" width="42" height="48" rx="3"/><text class="tz-mono" x="725" y="208" text-anchor="middle" font-size="8.5">Ch8</text>
+      <text class="tz-warn-text" x="545" y="226" text-anchor="middle" font-size="9">Ex: N=32K, C=2K (M=16) → 85 GiB KV reread (8.5×) + 16× weights</text>
     </svg>
   </div>
-  <figcaption>Figure 2: Chunked Prefill cuts peak activations by 1/M at the cost of repeated quadratic history KV reads.</figcaption>
+  <figcaption>Figure 2: Chunked Prefill trading flat per-chunk activation peaks for triangular cumulative history KV rereads.</figcaption>
 </figure>
 
 <hr>
@@ -413,7 +425,7 @@
 </main>
 <script>
   (function () {
-    var titles = { zh: '32K Prefill 显存峰值从哪来，Chunked Prefill 又付了什么代价', en: 'Inside a 32K Prefill Memory Spike' };
+    var titles = { zh: '长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价', en: 'Prefill Activation Memory and Chunked Prefill I/O' };
     var pills = { zh: 'LLM 架构（9）', en: 'LLM Architecture (9)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {

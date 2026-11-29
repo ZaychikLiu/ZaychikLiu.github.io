@@ -8,10 +8,10 @@
   <script src="../../../assets/js/theme.js" defer></script>
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
-  <title>Attention Without Positional Encodings / 拿掉位置编码之后：NoPE 与线性注意力的门控擦写 · Feiyang Liu</title>
-  <meta name="description" content="How causal masking alone encodes position in NoPE, what a 4-tap convolution actually buys, and why Kimi Delta Attention turns linear attention into an online least-squares update.">
-  <meta property="og:title" content="Attention Without Positional Encodings / 拿掉位置编码之后：NoPE 与线性注意力的门控擦写">
-  <meta property="og:description" content="How causal masking alone encodes position in NoPE, what a 4-tap convolution actually buys, and why Kimi Delta Attention turns linear attention into an online least-squares update.">
+  <title>Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA / 无显式位置编码的注意力：NoPE、因果短卷积与 KDA · Feiyang Liu</title>
+  <meta name="description" content="How causal masking induces implicit positional coordinates in NoPE, what local depthwise convolutions contribute, and how Kimi Delta Attention formulates gated rank-1 memory updates.">
+  <meta property="og:title" content="Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA / 无显式位置编码的注意力：NoPE、因果短卷积与 KDA">
+  <meta property="og:description" content="How causal masking induces implicit positional coordinates in NoPE, what local depthwise convolutions contribute, and how Kimi Delta Attention formulates gated rank-1 memory updates.">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/avatar.jpg">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/beyond-rope-nope-conv-kda/">
   <link rel="icon" href="../../../assets/img/avatar.jpg">
@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129d">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261129e">
 </head>
 <body>
 <main class="page">
@@ -29,7 +29,7 @@
 
   <header class="post-head">
     <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture (3)</a>
-    <h1 id="post-title">Attention Without Positional Encodings</h1>
+    <h1 id="post-title">Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA</h1>
     <p class="post-meta"><time datetime="2026-11-27">27 November 2026</time></p>
     <div class="lang-switch" role="group" aria-label="Article language">
       <button type="button" data-lang="en" aria-pressed="true">English</button>
@@ -39,10 +39,10 @@
 
   <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
-      <li><a href="#zh-s1">1. NoPE：全零打分与置换等变性的边界</a></li>
-      <li><a href="#zh-s2">2. 因果短卷积：用极少参数补齐近邻搭配</a></li>
-      <li><a href="#zh-s3">3. 从检索串扰导出 Delta Rule，再到 KDA 的通道级衰减</a></li>
-      <li><a href="#zh-s4">4. 状态矩阵何时开始省显存，以及它的四个工程代价</a></li>
+      <li><a href="#zh-s1">1. NoPE 为什么能认出顺序：双向等变与因果计步构造</a></li>
+      <li><a href="#zh-s2">2. 因果深度可分离短卷积：低成本补足近邻语法</a></li>
+      <li><a href="#zh-s3">3. 从累加干涉到 Delta 规则与 KDA 通道级更新</a></li>
+      <li><a href="#zh-s4">4. 线性状态何时反超 KV Cache，以及四项工程取舍</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
@@ -59,10 +59,10 @@
   <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
-      <li><a href="#zh-s1">1. NoPE：全零打分与置换等变性的边界</a></li>
-      <li><a href="#zh-s2">2. 因果短卷积：用极少参数补齐近邻搭配</a></li>
-      <li><a href="#zh-s3">3. 从检索串扰导出 Delta Rule，再到 KDA 的通道级衰减</a></li>
-      <li><a href="#zh-s4">4. 状态矩阵何时开始省显存，以及它的四个工程代价</a></li>
+      <li><a href="#zh-s1">1. NoPE 为什么能认出顺序：双向等变与因果计步构造</a></li>
+      <li><a href="#zh-s2">2. 因果深度可分离短卷积：低成本补足近邻语法</a></li>
+      <li><a href="#zh-s3">3. 从累加干涉到 Delta 规则与 KDA 通道级更新</a></li>
+      <li><a href="#zh-s4">4. 线性状态何时反超 KV Cache，以及四项工程取舍</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
@@ -78,67 +78,132 @@
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>既然 RoPE 在几十万词的长文本检索和低秩矩阵吸收上会带来麻烦，把显式位置编码拿掉（NoPE）之后，模型还能区分 <code>&quot;猫咬狗&quot;</code> 和 <code>&quot;狗咬猫&quot;</code> 吗？</p>
+<p>看清了 RoPE 在十万级长上下文里的四个副作用——远程衰减压制远端检索、低频维被 <code>&lt;BOS&gt;</code> 占据，以及旋转矩阵阻断 MLA 的矩阵吸收之后，一个很自然的问题随之而来：<strong>如果干脆把位置编码整块拿掉（即 NoPE, No Positional Embedding），Transformer 还能分清“狗咬猫”和“猫咬狗”的语序吗？</strong></p>
 
-<p>答案取决于注意力有没有因果掩码。如果没有因果掩码，拿掉位置编码会直接丢失语序；但在自回归 Decoder 里，不加 RoPE 同样能恢复位置信息，只不过收敛偏慢、局部搭配偏弱。现代混合序列架构通常靠三样机制补位：<strong>因果掩码隐式计步（NoPE）</strong>、<strong>前置因果短卷积（Causal Short Conv1D）</strong>，以及<strong>带衰减和覆盖更新的线性记忆矩阵（如 DeltaNet 与 KDA）</strong>。</p>
-
-<hr>
-
-<h3 id="zh-s1">1. NoPE：全零打分与置换等变性的边界</h3>
-
-<p>先看一个容易混淆的情形：如果在<strong>双向 Encoder</strong> 里完全拿掉位置编码，每个词元看到的集合完全相同，此时网络退化为一个<strong>集合置换等变函数（Permutation-Equivariant）</strong>——输入 <code>&quot;猫咬狗&quot;</code> 和 <code>&quot;狗咬猫&quot;</code> 只是把对应的输出向量交换位置，模型本身分辨不出谁在先、谁在后。</p>
-
-<p>到了自回归 <strong>Decoder</strong> 里，下三角 Causal Mask 打破了这种对称性，因为第 $i$ 个位置只能看到 $[0, i]$ 的前缀。关于 NoPE 具体怎么恢复出绝对位置坐标，<strong>Kazemnejad et al.（2023，定理 1）</strong> 给过一个很有启发性的精确构造，也顺便澄清了一个常见误解——NoPE 计步靠的<strong>不是</strong>让注意力重重盯住 <code>&lt;BOS&gt;</code>：</p>
-
-<p>设想如果某个头给 <code>&lt;BOS&gt;</code> 分配打分 logit $= 1$、其余位置赋 $0$，Softmax 分母里的权重会变成 $\frac{e}{e+i}$，带一个多余的常数系数。定理 1 的实际构造恰恰相反：<strong>某组注意力头学会产出全零打分 $q_i^\top k_j = 0$</strong>（使 Softmax 输出完全均匀的注意力分布 $\alpha_{i,j} = \frac{1}{i+1}$），再配合 Value 投影只给句首 <code>&lt;BOS&gt;</code> 写入 $v_0 = 1$、其余词写 $v_{j&gt;0} = 0$。于是第 $1, 2, 3$ 个位置求加权平均 $\sum_{j=0}^i \alpha_{i,j} v_j$，正好准确输出 $1/2,\; 1/3,\; 1/4$，由此即可单调解码绝对位置。</p>
-
-<p>虽然纯 NoPE 在理论上有充分表达力，工程上光靠多层自回归反推位置收敛得比较慢，对相邻 $2\text{–}4$ 个词的局部词序捕捉也不够直接。因此常见做法是像 Llama 4 那样在几层局部滑窗 RoPE 后面接一层全局 NoPE，或者用下面两类轻量层接管局部语序。</p>
+<p>答案取决于注意力掩码的拓扑形态。在没有因果掩码的双向网络里，拿掉位置编码的 Transformer 会彻底退化成对输入顺序不敏感的集合映射；但在自回归解码器里，下三角因果掩码本身已经悄悄编码了序信息。近年诸如 Llama 4、Qwen3-Next 与 Kimi Linear 等混合序列架构，正围绕<strong>因果掩码隐式计步（NoPE）</strong>、<strong>因果短卷积前端（Causal Conv1D）</strong>以及<strong>带通道衰减与擦写规则的线性注意力（GDN / KDA）</strong>重建长上下文计算原语。</p>
 
 <hr>
 
-<h3 id="zh-s2">2. 因果短卷积：用极少参数补齐近邻搭配</h3>
+<h3 id="zh-s1">1. NoPE 为什么能认出顺序：双向等变与因果计步构造</h3>
 
-<p>早期有人尝试用可分离卷积替换整个 FFN；现在的做法保守得多——保留大容量 SwiGLU FFN，只在 Attention 或线性注意力入口前加一层极轻量的 <strong>Causal Depthwise Conv1D</strong>（核宽常设为 $k=4$）。</p>
+<p>先看反面结论：在不含任何位置编码的<strong>双向 Encoder</strong> 中，第 $i$ 个词元能看见整句话全部词元构成的无序集合。只要交换任意两个输入词元 $x_a$ 和 $x_b$ 的位置，所有其余词元收到的键值集合完全不变，唯一的变化只是输出矩阵对应两行的序号随之互换——换言之，模型严格具有置换等变性，无法识别任何语序结构。</p>
 
-<p>普通全连接 1D 卷积的参数量是 $k d^2$，而深度可分离版本让每个特征通道独立对最近 $k$ 个词元做滑动加权，不跨通道混算，总参数只有 <strong>$k \cdot d$</strong>：</p>
+<p>进入自回归 <strong>Decoder</strong> 之后，下三角因果掩码打破了这一对称性：位置 $0$ 只能看到前缀 $\{0\}$，位置 $i$ 能看到前缀 $[0, i]$，每个后续位置看见的上下文集合都严格真包含前一个位置。不过，关于 NoPE 具体如何恢复出绝对位置坐标，<strong>Kazemnejad et al.（2023，定理 1）</strong> 揭示了一个与常见误解截然相反的精确机制——NoPE 计步<strong>并非</strong>靠某个注意力头对句首 <code>&lt;BOS&gt;</code> 打出很大的正分。</p>
+
+<p>不妨核对一下算术：假如某注意力头对 <code>&lt;BOS&gt;</code> 赋 logit $= 1$、其余位置全部赋 $0$，那么第 $i$ 个位置落在 <code>&lt;BOS&gt;</code> 上的注意力权重会变成 $\frac{e}{e + i}$，分母里夹杂着额外的常数项 $e$。定理 1 给出的真实构造恰恰令注意力头退化成<strong>全零打分</strong>（即 $q_i^\top k_j = 0$ 对所有前缀 $j \le i$ 成立）：经 Softmax 归一化后，第 $i$ 行的注意力权重精确均分，全部等于 $\alpha_{i,j} = \frac{1}{i+1}$；同时 Value 投影矩阵只为句首 <code>&lt;BOS&gt;</code> 写出特征 $v_0 = 1$、其余词元 $v_{j&gt;0} = 0$。于是每个位置对历史做加权平均时，输出自然变成：</p>
+
+<p>$$o_i = \sum_{j=0}^i \alpha_{i,j} v_j = \frac{1}{i+1} \implies [o_0, o_1, o_2, o_3] = \Big[1,\; \frac{1}{2},\; \frac{1}{3},\; \frac{1}{4}\Big]$$</p>
+
+<p>后续的 LayerNorm 与 FFN 只需对单调序列 $[1, 1/2, 1/3, 1/4]$ 做非线性读取，就能在不用任何正余弦旋转的前提下精准还原绝对下标 $i$。在长度外推与纯长程检索上，NoPE 因此摆脱了高频旋转缠绕的困扰；不过，全靠隐式计步在训练早期捕捉紧邻词组关系依然收敛偏慢，这正是当前混合架构常把局部滑窗 RoPE 或短卷积与全局 NoPE 交替排布的原因。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 230" role="img" aria-label="NoPE 定理 1 构造：全零打分下三角均匀注意力 × 仅首词写入 v₀=1 → 单调位置倒数">
+      <defs>
+      <marker id="a3f0-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a3f0-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a3f0-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a3f0-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a3f0-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="206" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">NoPE 定理 1 构造：全零打分下三角均匀注意力 × 仅首词写入 v₀=1 → 单调位置倒数</text>
+      <text class="tz-label" x="188" y="68" text-anchor="middle" font-size="10.5" font-weight="600">均匀因果矩阵 α (qᵢᵀkⱼ=0)</text>
+      <text class="tz-label" x="450" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Value 向量</text>
+      <text class="tz-label" x="662" y="68" text-anchor="middle" font-size="10.5" font-weight="600">精确位置读出</text>
+      <text class="tz-label" x="358" y="148" text-anchor="middle" font-size="16" font-weight="600">×</text>
+      <path class="tz-edge-op" d="M 520 144 L 566 144" marker-end="url(#a3f0-zh-arr-op)"/>
+      <rect class="tz-op" x="56" y="86" width="60" height="24" rx="4"/><text class="tz-op-text" x="86" y="102" text-anchor="middle" font-size="9.5">1</text><rect class="tz-inner" x="124" y="86" width="60" height="24" rx="4"/><text class="tz-mono" x="154" y="102" text-anchor="middle" font-size="9.5">0</text><rect class="tz-inner" x="192" y="86" width="60" height="24" rx="4"/><text class="tz-mono" x="222" y="102" text-anchor="middle" font-size="9.5">0</text><rect class="tz-inner" x="260" y="86" width="60" height="24" rx="4"/><text class="tz-mono" x="290" y="102" text-anchor="middle" font-size="9.5">0</text><rect class="tz-warn" x="394" y="86" width="112" height="24" rx="4"/><text class="tz-warn-text" x="450" y="102" text-anchor="middle" font-size="9.5">1 (&lt;BOS&gt;)</text><rect class="tz-op" x="582" y="86" width="160" height="24" rx="4"/><text class="tz-op-text" x="662" y="102" text-anchor="middle" font-size="9.5">1.00 (pos 0)</text><rect class="tz-op" x="56" y="116" width="60" height="24" rx="4"/><text class="tz-op-text" x="86" y="132" text-anchor="middle" font-size="9.5">1/2</text><rect class="tz-node" x="124" y="116" width="60" height="24" rx="4"/><text class="tz-mono" x="154" y="132" text-anchor="middle" font-size="9.5">1/2</text><rect class="tz-inner" x="192" y="116" width="60" height="24" rx="4"/><text class="tz-mono" x="222" y="132" text-anchor="middle" font-size="9.5">0</text><rect class="tz-inner" x="260" y="116" width="60" height="24" rx="4"/><text class="tz-mono" x="290" y="132" text-anchor="middle" font-size="9.5">0</text><rect class="tz-warn" x="394" y="116" width="112" height="24" rx="4"/><text class="tz-warn-text" x="450" y="132" text-anchor="middle" font-size="9.5">0 (tok 1)</text><rect class="tz-op" x="582" y="116" width="160" height="24" rx="4"/><text class="tz-op-text" x="662" y="132" text-anchor="middle" font-size="9.5">0.50 (pos 1)</text><rect class="tz-op" x="56" y="146" width="60" height="24" rx="4"/><text class="tz-op-text" x="86" y="162" text-anchor="middle" font-size="9.5">1/3</text><rect class="tz-node" x="124" y="146" width="60" height="24" rx="4"/><text class="tz-mono" x="154" y="162" text-anchor="middle" font-size="9.5">1/3</text><rect class="tz-node" x="192" y="146" width="60" height="24" rx="4"/><text class="tz-mono" x="222" y="162" text-anchor="middle" font-size="9.5">1/3</text><rect class="tz-inner" x="260" y="146" width="60" height="24" rx="4"/><text class="tz-mono" x="290" y="162" text-anchor="middle" font-size="9.5">0</text><rect class="tz-warn" x="394" y="146" width="112" height="24" rx="4"/><text class="tz-warn-text" x="450" y="162" text-anchor="middle" font-size="9.5">0 (tok 2)</text><rect class="tz-op" x="582" y="146" width="160" height="24" rx="4"/><text class="tz-op-text" x="662" y="162" text-anchor="middle" font-size="9.5">0.33 (pos 2)</text><rect class="tz-op" x="56" y="176" width="60" height="24" rx="4"/><text class="tz-op-text" x="86" y="192" text-anchor="middle" font-size="9.5">1/4</text><rect class="tz-node" x="124" y="176" width="60" height="24" rx="4"/><text class="tz-mono" x="154" y="192" text-anchor="middle" font-size="9.5">1/4</text><rect class="tz-node" x="192" y="176" width="60" height="24" rx="4"/><text class="tz-mono" x="222" y="192" text-anchor="middle" font-size="9.5">1/4</text><rect class="tz-node" x="260" y="176" width="60" height="24" rx="4"/><text class="tz-mono" x="290" y="192" text-anchor="middle" font-size="9.5">1/4</text><rect class="tz-warn" x="394" y="176" width="112" height="24" rx="4"/><text class="tz-warn-text" x="450" y="192" text-anchor="middle" font-size="9.5">0 (tok 3)</text><rect class="tz-op" x="582" y="176" width="160" height="24" rx="4"/><text class="tz-op-text" x="662" y="192" text-anchor="middle" font-size="9.5">0.25 (pos 3)</text>
+    </svg>
+  </div>
+  <figcaption>图 1：NoPE 定理 1 构造中均匀下三角因果矩阵与 &lt;BOS&gt; 单位 Value 乘出精确位置倒数。</figcaption>
+</figure>
+
+<hr>
+
+<h3 id="zh-s2">2. 因果深度可分离短卷积：低成本补足近邻语法</h3>
+
+<p>在 Mamba、Qwen3-Next（GDN）、Kimi Linear（KDA）以及 DeepSeek Engram 的模块前端，几乎都能看到同一张极轻量的局部组件——核宽通常只有 $k = 4$ 的<strong>因果深度可分离一维短卷积（Causal Depthwise Conv1D）</strong>，紧贴在 $Q, K, V$ 投影之前执行局部特征混合。</p>
+
+<p>对比参数预算就能理解它为什么几乎不带来代价：如果写一层跨通道耦合的常规全连接 1D 卷积，核宽 $k$ 需消耗 $k d^2$ 个权重参数；而<strong>深度可分离（Depthwise）</strong>设计令每个特征通道各自维护一条长度 $k$ 的滑动滤波器、通道间暂不交互，参数总量瞬间降至 <strong>$k \cdot d$</strong>（例如在 $d=4096, k=4$ 下全层仅增 $16{,}384$ 个标量）。为严守自回归生成不能窥视右侧未来词的因果约束，序列左端先补齐 $k-1$ 个零向量再做滑窗：</p>
 
 <p>$$y_t = \sum_{j=0}^{k-1} w_j \odot x_{t-j}$$</p>
 
-<p>为了防止在训练并发或自回归推理时偷看右侧未来词元，入口只在序列左侧补 $k-1$ 个零、右侧严格截断。举一个单通道、$k=4$、权重 $w = [0.5, 0.3, 0.15, 0.05]$、输入 $x = [2, 4, 6, 8]$ 的小例子：左侧补 3 个零变成 $[0, 0, 0, 2, 4, 6, 8]$，第 1 步只看到自己（$0.5\times 2 = 1.0$），第 4 步则把当前词和前 3 个词直接混成 $0.5\times 8 + 0.3\times 6 + 0.15\times 4 + 0.05\times 2 = 6.5$，在进注意力矩阵之前就把近邻 4-gram 词组特征焊进特征向量里。在 Mamba、Qwen3-Next 的 GDN、Kimi Linear 的 KDA 以及 DeepSeek Engram 中，都能看到这层极轻量的前置模块。</p>
+<p>取单通道核宽 $k = 4$、滤波器权重 $w = [0.5, 0.3, 0.15, 0.05]$、输入序列 $x = [2, 4, 6, 8]$ 进行手算：左侧补三个零构成 $[0, 0, 0, 2, 4, 6, 8]$ 后，$t=1$ 位置仅看见自身（$0.5 \times 2 = 1.0$）；推进到 $t=4$ 时，卷积直接把过去四个词元的加权局部上下文 $0.5 \times 8 + 0.3 \times 6 + 0.15 \times 4 + 0.05 \times 2 = \mathbf{6.5}$ 熔进当前向量，而未来的 $x_5$ 完全落在因果截止线之外。这一极小前置滤波帮后续注意力（特别是全局 NoPE 或线性状态块）分担了固定短语与局部词法搭配，避免了全局机制从零摸索近邻相关性。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 222" role="img" aria-label="4 词因果短卷积（k=4）：只回看当前词与前 3 词，绝不偷看未来词 x₅">
+      <defs>
+      <marker id="a3f2-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a3f2-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a3f2-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a3f2-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a3f2-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="198" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">4 词因果短卷积（k=4）：只回看当前词与前 3 词，绝不偷看未来词 x₅</text>
+      <rect class="tz-node" x="48" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="104" y="77" text-anchor="middle" font-size="10.5">x₁ = 2</text><text class="tz-sub" x="104" y="94" text-anchor="middle" font-size="9">w₃=0.05 → 0.1</text><path class="tz-edge" d="M 104 102 L 320 150" marker-end="url(#a3f2-zh-arr)"/><rect class="tz-node" x="192" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="248" y="77" text-anchor="middle" font-size="10.5">x₂ = 4</text><text class="tz-sub" x="248" y="94" text-anchor="middle" font-size="9">w₂=0.15 → 0.6</text><path class="tz-edge" d="M 248 102 L 320 150" marker-end="url(#a3f2-zh-arr)"/><rect class="tz-node" x="336" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="392" y="77" text-anchor="middle" font-size="10.5">x₃ = 6</text><text class="tz-sub" x="392" y="94" text-anchor="middle" font-size="9">w₁=0.30 → 1.8</text><path class="tz-edge" d="M 392 102 L 320 150" marker-end="url(#a3f2-zh-arr)"/><rect class="tz-node" x="480" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="536" y="77" text-anchor="middle" font-size="10.5">x₄ = 8</text><text class="tz-sub" x="536" y="94" text-anchor="middle" font-size="9">w₀=0.50 → 4.0</text><path class="tz-edge" d="M 536 102 L 320 150" marker-end="url(#a3f2-zh-arr)"/>
+      <line x1="610" y1="52" x2="610" y2="122" stroke="var(--crimson)" stroke-width="2.5" stroke-dasharray="4 3"/>
+      <text x="698" y="56" text-anchor="middle" font-size="9" font-weight="600" fill="var(--crimson)">因果截断 (看不到未来词)</text>
+      <rect class="tz-warn" x="638" y="64" width="120" height="36" rx="8"/>
+      <text class="tz-warn-text" x="698" y="86" text-anchor="middle" font-size="10">x₅ (Masked)</text>
+      <rect class="tz-op" x="190" y="152" width="260" height="42" rx="9"/>
+      <text class="tz-op-text" x="320" y="177" text-anchor="middle" font-size="11">y₄ = Σⱼ wⱼ · x₄₋ⱼ = 6.5</text>
+    </svg>
+  </div>
+  <figcaption>图 2：4-tap 因果短卷积（k=4）滑窗混合及未来词元的因果隔离。</figcaption>
+</figure>
 
 <hr>
 
-<h3 id="zh-s3">3. 从检索串扰导出 Delta Rule，再到 KDA 的通道级衰减</h3>
+<h3 id="zh-s3">3. 从累加干涉到 Delta 规则与 KDA 通道级更新</h3>
 
-<p>线性注意力同样不需要 RoPE 就能区分先后顺序。理由很直观：只要递推状态每来一个词就把旧矩阵乘上一个衰减因子 $\alpha \in (0, 1)$，经过 $t$ 步之后早期信息带上的权重是 $\alpha^t$，<code>&quot;猫 咬 狗&quot;</code> 和 <code>&quot;狗 咬 猫&quot;</code> 写进状态矩阵的值自然不同。</p>
+<p>第三条路线转向线性时间序列混合：如果把 Softmax 注意力的无限增长 KV 历史替换成固定大小的矩阵状态 $S_t \in \mathbb{R}^{d_v \times d_k}$，那么哪怕没有任何位置编码，只要每次推进时给旧状态乘以指数衰减因子 $\alpha \in (0, 1)$，越早的历史记忆就被压以越小的幂次 $\alpha^t$，交换词序自然会改变最终矩阵。</p>
 
-<p>那为什么最朴素的累加型线性注意力 $S_t = S_{t-1} + v_t k_t^\top$ 记住远距信息的能力很差？按 Songlin Yang 在 <em>DeltaNet Explained</em> 里的写法把读出操作直接展开来看（用记忆矩阵 $S = \sum_i v_i k_i^\top$ 去查键 $k_j$）：</p>
+<p>但早期线性注意力采用纯累加写法 $S_t = S_{t-1} + v_t k_t^\top$，在长序列上检索保真度会急速崩塌。将任意检索查询 $S k_j$ 按累加项展开即可定位病根：</p>
 
-<p>$$S k_j = \sum_{i=1}^t v_i (k_i^\top k_j) = v_j + \underbrace{\sum_{i \neq j} (k_i^\top k_j)\, v_i}_{\text{串扰误差项}}$$</p>
+<p>$$S k_j = \sum_{i=1}^t v_i (k_i^\top k_j) = v_j + \underbrace{\sum_{i \neq j} (k_i^\top k_j)\, v_i}_{\text{非正交串扰误差}}$$</p>
 
-<p>很明显，只有当历史上所有 Key 两两正交时，这项误差才为零；但在 $d_k$ 维向量空间里，最多只能摆下 $d_k$ 个相互正交的向量。一旦序列长度超过头维，新旧记忆就会不断累加并彼此污染。</p>
+<p>只有在全部历史键向量两两正交的前提下，串扰项才会精确归零；然而在 $d_k$ 维欧氏空间中，最多只能容纳 $d_k$ 个两两正交向量。一旦上下文长度 $t &gt; d_k$（通常 $d_k = 128$），新老键向量必然发生夹角重叠，过时记忆持续污染后续读写。</p>
 
-<p>改进思路来自把状态更新视作一次<strong>在线最小二乘梯度下降</strong>：每来一对 $(k_t, v_t)$，就尽量压小“当前状态对 $k_t$ 的预测输出与真值 $v_t$ 之间的平方误差”：</p>
+<p><strong>DeltaNet（Yang et al., 2024）</strong> 把线性记忆更新重新刻画成<strong>针对当前键-值回归误差 $\mathcal{L}_t(S) = \frac{1}{2}\|S k_t - v_t\|_2^2$ 的一步在线最小二乘梯度下降</strong>：</p>
 
-<p>$$\mathcal{L}_t(S) = \frac{1}{2}\|S k_t - v_t\|_2^2 \implies \nabla_S \mathcal{L}_t(S_{t-1}) = (S_{t-1} k_t - v_t) k_t^\top$$</p>
+<p>$$\nabla_S \mathcal{L}_t(S_{t-1}) = (S_{t-1} k_t - v_t) k_t^\top \implies S_t = S_{t-1}\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top$$</p>
 
-<p>沿负梯度走一步（步长由学习率门控 $\beta_t$ 控制），整理同类项后就能直接看到 <strong>Delta Rule</strong>：先把沿 $k_t$ 方向上的旧记录擦掉再写入新值：</p>
-
-<p>$$S_t = S_{t-1} - \beta_t (S_{t-1} k_t - v_t) k_t^\top = S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$$</p>
-
-<p><strong>KDA（Kimi Delta Attention，Kimi Team, 2025）</strong> 在 Gated DeltaNet 标量衰减基础上更进一步，改用<strong>逐通道向量衰减 $\alpha_t \in (0, 1)^{d_k}$</strong>：</p>
+<p>括号里的秩一修正因子 $(I - \beta_t k_t k_t^\top)$ 相当于先把当前记忆在方向 $k_t$ 上保存的旧关联精准投影并擦除，再把新值 $v_t$ 以步长 $\beta_t$ 写入。<strong>Gated DeltaNet（GDN）</strong> 在最外侧加入标量遗忘因子 $\alpha_t \in (0, 1)$ 做全局缩放，而 <strong>KDA（Kimi Delta Attention, Kimi Team, 2025）</strong> 进一步把单一标量衰减细化为<strong>沿 $d_k$ 维逐通道独立的衰减向量 $\alpha_t \in (0, 1)^{d_k}$</strong>：</p>
 
 <p>$$S_t = S_{t-1}\,\mathrm{Diag}(\alpha_t)\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top, \qquad o_t = S_t q_t, \qquad k_t = \frac{W_K x_t}{\|W_K x_t\|_2}$$</p>
 
-<p>这里对 $k_t$ 做 $L_2$ 归一化非常关键：它保证了 $\beta_t \in (0, 2)$ 时擦除因子 $(I - \beta_t k_t k_t^\top)$ 的特征值绝对值不超过 $1$，矩阵连乘才不会数值发散。逐通道衰减还带来了明显的好处：模型可以自发学会让一部分维度按较小的 $\alpha$ 快速忘记局部语法，另一些维度保留接近 $1$ 的 $\alpha$ 把主语等关键实体跨越几百词传到下一层全局 <strong>NoPE MLA</strong> 中。</p>
+<p>其中对键向量强制施加 $L_2$ 单位化，保证擦除矩阵 $(I - \beta_t k_t k_t^\top)$ 在写入步长 $\beta_t \in (0, 2)$ 内的特征值谱半径始终严格受控；与此同时，不同通道可以学出截然不同的时间尺度——高频衰减通道（$\alpha \approx 0.5$）几步之内快速清洗局部句法噪声，而近似不衰减通道（$\alpha \approx 0.999$）则像稳固记忆槽一样将核心实体贯穿至周期性排布的全局 NoPE MLA 层。</p>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">数值验证</span>
-  <p><strong>数值验算（$2\times 2$ 状态矩阵）</strong>：设第 1 列 $k_{\text{地点}}=[1,0]^\top$ 存北京数值 <code>10</code>，第 2 列 $k_{\text{职业}}=[0,1]^\top$ 存医生数值 <code>8</code>，即 $S_0 = \mathrm{diag}(10, 8)$。新输入把地点改写成上海：令 $\alpha_t=[0.5, 0.9]^\top,\; k_t=[1,0]^\top,\; v_t=[2, 6]^\top,\; \beta_t=1$：</p>
+  <p><strong>2×2 状态手算示例</strong>：设第 1 列键 $k_{\text{loc}} = [1, 0]^\top$ 记录位置属性 <code>10</code>（“北京”），第 2 列键 $k_{\text{job}} = [0, 1]^\top$ 记录职业属性 <code>8</code>（“医生”），初始矩阵 $S_0 = \mathrm{diag}(10, 8)$。现新词元到来，将位置改写为“上海”并带有参数 $\alpha_t = [0.5, 0.9]^\top$、$k_t = [1, 0]^\top$、$v_t = [2, 6]^\top$、$\beta_t = 1$：</p>
   <ol>
-    <li>通道衰减：$S' = S_0\,\mathrm{Diag}(\alpha_t) = \mathrm{diag}(5, 7.2)$；</li>
-    <li>沿 $k_t$ 定点擦除：$S'\,(I - k_t k_t^\top) = \begin{pmatrix}0 & 0\\0 & 7.2\end{pmatrix}$，“北京”被精确清零，正交列“医生 7.2”保留；</li>
-    <li>写入新外积 $+v_t k_t^\top$：$S_1 = \begin{pmatrix}2 & 0\\6 & 7.2\end{pmatrix}$，用 $q=[1,0]^\top$ 即可干净读出新向量 $[2,6]^\top$。</li>
+    <li><strong>通道级遗忘</strong>：$S' = S_0\,\mathrm{Diag}(\alpha_t) = \mathrm{diag}(5.0,\; 7.2)$；</li>
+    <li><strong>沿着 $k_t$ 做秩一擦除</strong>：$S'(I - k_t k_t^\top) = \mathrm{diag}(0,\; 7.2)$，精准清零旧属性 <code>北京</code> 而不扰动正交的 <code>医生</code>（保留 <code>7.2</code>）；</li>
+    <li><strong>外积覆盖写入</strong>：$S_1 = \mathrm{diag}(0, 7.2) + v_t k_t^\top = \begin{pmatrix}2 & 0\\6 & 7.2\end{pmatrix}$。此时用 $q=[1,0]^\top$ 查位置精确返回 $[2, 6]^\top$，用 $q=[0,1]^\top$ 查职业返回 $[0, 7.2]^\top$，两路互补干扰。</li>
   </ol>
 </div>
 
@@ -197,31 +262,38 @@
       <text class="tz-mono" x="626" y="192" text-anchor="middle" font-size="9.5">地点:[2,6]ᵀ · 职业:[0,7.2]ᵀ</text>
     </svg>
   </div>
-  <figcaption>图 1：KDA 矩阵记忆在 2×2 状态上的通道衰减、秩一擦除与外积覆盖过程。</figcaption>
+  <figcaption>图 3：KDA 矩阵记忆在 2×2 状态上的通道衰减、秩一擦除与外积写入过程。</figcaption>
 </figure>
 
 <hr>
 
-<h3 id="zh-s4">4. 状态矩阵何时开始省显存，以及它的四个工程代价</h3>
+<h3 id="zh-s4">4. 线性状态何时反超 KV Cache，以及四项工程取舍</h3>
 
-<p>与标准注意力随着序列长度 $N$ 不断拉长的 KV Cache 不同，KDA 每个头的常驻状态固定为 $d_k \times d_v$。不过这并不意味着所有场景下它都比存 KV 更省：取单头 $d_k = d_v = 128$，一个状态矩阵含 $128^2 = 16{,}384$ 个数；而单 token 的一对 $(K, V)$ 占 $2 \times 128 = 256$ 个数。算一下对比关系：面对全头 <strong>MHA</strong>，只有长度 <strong>$N &gt; 64$</strong> 才开始占优；面对目前广泛采用的 <strong>GQA-8</strong>（每 8 个 Q 头共享 1 组 KV），<strong>序列长度要超过 $N &gt; 512$ 之后，线性状态的显存才真正低于直接存原始 KV</strong>。这也是为什么在实际模型（如 Qwen3-Next、Kimi Linear）里通常会把线性注意力与全注意力混搭使用，还顺带规避下面四项实际代价：</p>
+<p>定常大小的状态矩阵在硬件访存上虽具备解耦上下文长度的 $O(1)$ Decode 优势，却并不在任意短序列上都比缓存 $K, V$ 更省显存。对照单层单头容量即能得出准确交叉点：取 $d_k = d_v = 128$ 时，单个矩阵状态 $S_t$ 固定占据 $128 \times 128 = 16{,}384$ 个数值；而缓存 1 个 token 的键值对在 MHA 下占据 $2 \times 128 = 256$ 个数值。仅当序列长度 <strong>$N &gt; 64$ tokens</strong> 时，矩阵状态才会小于常规 MHA 缓存；而如果对手是当前主流的 <strong>GQA-8</strong>（每 8 个 Q 头共用 1 组 KV），由于每 8 个计算头只有 1 份共享 KV，状态体积交汇点直接延后到 <strong>$N &gt; 512$ tokens</strong>。</p>
 
-<ol>
-  <li><strong>有限维度的容量天花板</strong>：当长上下文需要检索上万条离散键值对时，有限的 $d_k$ 维矩阵不可避免发生挤压，因此 Kimi Linear 维持 <code>3 层 KDA + 1 层 NoPE MLA</code> 的 3:1 配比来保住长程召回。</li>
-  <li><strong>并行的训练实现依赖 Chunked WY 与下三角求逆</strong>：转移矩阵 $\mathrm{Diag}(\alpha_t)(I - \beta_t k_t k_t^\top)$ 具有“对角 + 秩一（DPLR）”结构，要在 GPU 上吃满 Tensor Core，必须使用分块 WY 表示与三角形系统求逆内核，算子开发复杂度明显高于标准 FlashAttention。</li>
-  <li><strong>低精度敏感度较高</strong>：分块递推乘积和求逆在 <code>bf16</code> 下更容易累积数值误差，关键递推通道往往需要保留 <code>fp32</code>。</li>
-  <li><strong>Prefix Cache 复用粒度变粗</strong>：KDA 把前缀历史揉进单个状态矩阵，推理端的前缀缓存只能按分块对齐的检查点粒度复用，不如 token 级别分页管理的 PagedAttention 那么灵活。</li>
-</ol>
+<p>将常见序列混合器并列对照，各自的结构代价一目了然：</p>
 
-<p>实际上，拿掉 RoPE 之后并没有什么单一方案能包打天下：NoPE 解决了全局相对偏差和矩阵吸收障碍，短卷积兜住近邻搭配，KDA 用线性状态接管中程记忆——目前最稳妥的工程方案依然是把它们和周期性全注意力按比例混用。</p>
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>序列混合器</th><th>位置建模机制</th><th>记忆容量 / 单步 Decode IO</th><th>跨位置串行覆盖与硬件算子特点</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Softmax Full Attn (MHA / GQA)</strong></td><td>RoPE / NoPE</td><td>$O(N)$ 精确增长（随上下文增大）</td><td>无固定容量挤压，标准 FlashAttention 极快，长文受 KV 带宽限制</td></tr>
+      <tr><td><strong>纯累加线性注意力</strong></td><td>无 / 位置嵌入</td><td>$O(d_k d_v)$ 恒定大小</td><td>长文严重受限于正交键串扰，精确长程检索退化</td></tr>
+      <tr><td><strong>GLA / Mamba-2 (标量/对角衰减)</strong></td><td>隐式衰减权重</td><td>$O(d_k d_v)$ 恒定大小</td><td>按步衰减但缺少定向擦除因子，难以精细覆写同键旧值</td></tr>
+      <tr><td><strong>GDN / KDA (Delta 规则更新)</strong></td><td>隐式通道衰减</td><td>$O(d_k d_v)$ 恒定（&gt;512 后省于 GQA-8）</td><td>借助秩一投影擦除实现键值精确覆写；需依靠 WY 分块与 <code>fp32</code> 累加内核</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>即便在超长文本下跨过了 $N &gt; 512$ 的显存拐点，实际把 KDA 或 GDN 接入大模型底座仍需权衡四道约束：第一，单层 $d_k \times d_v$ 矩阵容量上限依然存在，处理精确字符串回溯或大规模键值查表时不得不借助周期插层的全注意力层兜底（如 Kimi Linear 采用 3 层 KDA 搭配 1 层 NoPE MLA）；第二，对角衰减叠加秩一外积的 chunkwise 并行化依赖复杂的 <strong>WY 表示</strong> 与下三角方程组求解，写进 Tensor Core 分块内核的调度门槛高于标准矩阵乘；第三，块内连乘累积衰减矩阵与三角求逆在 <code>bf16</code> 下更容易产生数值漂移，核心归约常须保留 <code>fp32</code> 状态累加；第四，基于连续状态 $S_t$ 复用 Prefix Cache 时，不再像 PagedAttention 那样支持任意 token 步长的细粒度分页切片，而必须对齐于定期落盘的检查点快照边界。</p>
 
 <hr>
 
 <h3 id="zh-refs">参考</h3>
 
 <ol class="tb-refs">
-  <li>Amirhossein Kazemnejad et al. (2023). <em>The Impact of Positional Encoding on Length Generalization in Transformers</em> (NoPE Theorem 1). <a href="https://arxiv.org/abs/2305.19466" target="_blank" rel="noopener">arXiv:2305.19466</a></li>
-  <li>Songlin Yang et al. (2024). <em>Parallelizing Linear Transformers with the Delta Rule over Sequence Length</em> (DeltaNet &amp; WY). <a href="https://arxiv.org/abs/2406.06484" target="_blank" rel="noopener">arXiv:2406.06484</a></li>
+  <li>Amirhossein Kazemnejad et al. (2023). <em>The Impact of Positional Encoding on Length Generalization in Transformers</em> (NoPE 定理 1). <a href="https://arxiv.org/abs/2305.19466" target="_blank" rel="noopener">arXiv:2305.19466</a></li>
+  <li>Songlin Yang et al. (2024). <em>Parallelizing Linear Transformers with the Delta Rule over Sequence Length</em> (DeltaNet &amp; WY 分块并行). <a href="https://arxiv.org/abs/2406.06484" target="_blank" rel="noopener">arXiv:2406.06484</a></li>
   <li>Songlin Yang et al. (2024). <em>Gated Delta Networks: Improving Mamba2 with Delta Rule</em> (GDN). <a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a></li>
   <li>Bowen Yang et al. (2025). <em>Rope to Nope and Back Again: A New Hybrid Attention Strategy</em>. <a href="https://arxiv.org/abs/2501.18795" target="_blank" rel="noopener">arXiv:2501.18795</a></li>
   <li>Kimi Team (2025). <em>Kimi Linear: An Expressive, Efficient Attention Architecture</em> (KDA). <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a></li>
@@ -229,63 +301,132 @@
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>Once RoPE causes headaches for ultra-long retrieval and MLA matrix absorption, removing positional encodings altogether (<strong>NoPE</strong>) becomes tempting. If we delete RoPE, can a Transformer still tell <code>&quot;dog bites cat&quot;</code> from <code>&quot;cat bites dog&quot;</code>?</p>
+<p>Once RoPE's long-context side effects accumulate—decaying distant retrieval scores, anchoring <code>&lt;BOS&gt;</code> sinks on slow channels, and blocking matrix absorption in MLA—removing positional encodings altogether (<strong>NoPE</strong>) becomes an attractive alternative. Yet deleting RoPE raises an immediate question: without explicit position vectors or rotary angles, can a Transformer still tell <code>&quot;dog bites cat&quot;</code> from <code>&quot;cat bites dog&quot;</code>?</p>
 
-<p>The answer depends on whether attention is masked. Without a causal mask, a position-free Transformer collapses into a permutation-equivariant set function. Inside an autoregressive decoder, causal masking alone preserves ordering—though training convergence on fine-grained local syntax slows down. Modern hybrids compensate with three pieces: <strong>implicit NoPE counting</strong>, <strong>causal short convolutions</strong>, and <strong>decaying linear state matrices with delta-rule overwrites (DeltaNet / KDA)</strong>.</p>
+<p>The answer hinges entirely on attention masking. Remove positional encodings from a bidirectional encoder and the layer collapses into a permutation-equivariant set map. Keep them out of an autoregressive decoder, however, and the causal mask breaks symmetry cleanly enough to recover exact ordering—albeit with slower convergence on fine-grained local phrases. Recent hybrid designs such as Llama 4, Qwen3-Next, and Kimi Linear pair three mechanisms to balance local syntax against ultra-long memory: <strong>implicit NoPE counting</strong>, <strong>causal depthwise short convolutions</strong>, and <strong>channel-gated delta-rule linear attention (GDN / KDA)</strong>.</p>
 
 <hr>
 
 <h3 id="en-s1">1. NoPE: Zero-Logit Counting vs. Set Equivariance</h3>
 
-<p>In a <strong>bidirectional encoder</strong> without positional encodings, all tokens see the exact same multiset of keys. Swapping two input positions merely permutes the corresponding output rows; the network cannot distinguish word order.</p>
+<p>In a <strong>bidirectional encoder</strong> lacking positional embeddings, every position queries the same multiset of keys. Swapping input tokens $x_a$ and $x_b$ merely swaps the corresponding rows of the output tensor, leaving the model blind to word order.</p>
 
-<p>In an autoregressive <strong>decoder</strong>, the lower-triangular causal mask breaks that symmetry because position $i$ attends strictly to prefix $[0, i]$. <strong>Kazemnejad et al. (2023, Theorem 1)</strong> showed how NoPE encodes absolute positions cleanly—and it works differently from the common misconception that heads assign a large score to <code>&lt;BOS&gt;</code>.</p>
+<p>Inside an autoregressive <strong>decoder</strong>, the lower-triangular causal mask forces position $i$ to observe prefix $[0, i]$—a strict superset of everything visible at position $i - 1$. How a decoder turns that nested prefix structure into explicit numerical coordinates is often misdescribed as assigning a high score to <code>&lt;BOS&gt;</code>.</p>
 
-<p>If a head assigned logit $1$ to <code>&lt;BOS&gt;</code> and $0$ elsewhere, the attention weight on <code>&lt;BOS&gt;</code> at position $i$ would be $\frac{e}{e+i}$ rather than a clean reciprocal. Instead, Theorem 1 constructs a head with <strong>all-zero attention logits</strong> ($q_i^\top k_j = 0$), yielding uniform weights $\alpha_{i,j} = \frac{1}{i+1}$, paired with a Value map emitting $v_0 = 1$ at <code>&lt;BOS&gt;</code> and $v_{j&gt;0} = 0$. Averaging across the prefix yields $\sum_{j=0}^i \alpha_{i,j} v_j = 1/2, 1/3, 1/4, \dots$, from which downstream layers recover position.</p>
+<p>Suppose an attention head assigned logit $1$ to <code>&lt;BOS&gt;</code> and $0$ elsewhere; after Softmax, the <code>&lt;BOS&gt;</code> weight at position $i$ would be $\frac{e}{e + i}$, carrying a non-uniform offset. Instead, <strong>Kazemnejad et al. (2023, Theorem 1)</strong> showed that NoPE encodes positions cleanly using <strong>all-zero attention logits</strong> ($q_i^\top k_j = 0$ across all $j \le i$). Every position produces strictly uniform weights $\alpha_{i,j} = \frac{1}{i+1}$, paired with a Value projection emitting $v_0 = 1$ at <code>&lt;BOS&gt;</code> and $v_{j&gt;0} = 0$ everywhere else. Taking the weighted average directly returns reciprocal position coordinates:</p>
 
-<p>While sufficient in theory, pure NoPE can be slow to learn sharp local phrase boundaries. That is why models either interleave RoPE local windows with NoPE global layers (as in Llama 4) or rely on short convolutions and gated linear memory below.</p>
+<p>$$o_i = \sum_{j=0}^i \alpha_{i,j} v_j = \frac{1}{i+1} \implies [o_0, o_1, o_2, o_3] = \Big[1,\; \frac{1}{2},\; \frac{1}{3},\; \frac{1}{4}\Big]$$</p>
+
+<p>Subsequent normalization and FFN layers easily read those monotone values to determine token indices without rotary embeddings. Even so, relying on implicit counting alone to separate neighboring bigrams or local syntax slows early optimization—leading hybrid designs either to alternate windowed RoPE blocks with global NoPE blocks (as in Llama 4) or to introduce short local convolutions at every layer.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 230" role="img" aria-label="NoPE Theorem 1 Construction: Uniform Causal Matrix (qᵢᵀkⱼ=0) × v₀=1 Encodes Position">
+      <defs>
+      <marker id="a3f0-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a3f0-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a3f0-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a3f0-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a3f0-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="206" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">NoPE Theorem 1 Construction: Uniform Causal Matrix (qᵢᵀkⱼ=0) × v₀=1 Encodes Position</text>
+      <text class="tz-label" x="188" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Causal Matrix α (logits = 0)</text>
+      <text class="tz-label" x="450" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Value col</text>
+      <text class="tz-label" x="662" y="68" text-anchor="middle" font-size="10.5" font-weight="600">Decoded Out</text>
+      <text class="tz-label" x="358" y="148" text-anchor="middle" font-size="16" font-weight="600">×</text>
+      <path class="tz-edge-op" d="M 520 144 L 566 144" marker-end="url(#a3f0-en-arr-op)"/>
+      <rect class="tz-op" x="56" y="86" width="60" height="24" rx="4"/><text class="tz-op-text" x="86" y="102" text-anchor="middle" font-size="9.5">1</text><rect class="tz-inner" x="124" y="86" width="60" height="24" rx="4"/><text class="tz-mono" x="154" y="102" text-anchor="middle" font-size="9.5">0</text><rect class="tz-inner" x="192" y="86" width="60" height="24" rx="4"/><text class="tz-mono" x="222" y="102" text-anchor="middle" font-size="9.5">0</text><rect class="tz-inner" x="260" y="86" width="60" height="24" rx="4"/><text class="tz-mono" x="290" y="102" text-anchor="middle" font-size="9.5">0</text><rect class="tz-warn" x="394" y="86" width="112" height="24" rx="4"/><text class="tz-warn-text" x="450" y="102" text-anchor="middle" font-size="9.5">1 (&lt;BOS&gt;)</text><rect class="tz-op" x="582" y="86" width="160" height="24" rx="4"/><text class="tz-op-text" x="662" y="102" text-anchor="middle" font-size="9.5">1.00 (pos 0)</text><rect class="tz-op" x="56" y="116" width="60" height="24" rx="4"/><text class="tz-op-text" x="86" y="132" text-anchor="middle" font-size="9.5">1/2</text><rect class="tz-node" x="124" y="116" width="60" height="24" rx="4"/><text class="tz-mono" x="154" y="132" text-anchor="middle" font-size="9.5">1/2</text><rect class="tz-inner" x="192" y="116" width="60" height="24" rx="4"/><text class="tz-mono" x="222" y="132" text-anchor="middle" font-size="9.5">0</text><rect class="tz-inner" x="260" y="116" width="60" height="24" rx="4"/><text class="tz-mono" x="290" y="132" text-anchor="middle" font-size="9.5">0</text><rect class="tz-warn" x="394" y="116" width="112" height="24" rx="4"/><text class="tz-warn-text" x="450" y="132" text-anchor="middle" font-size="9.5">0 (tok 1)</text><rect class="tz-op" x="582" y="116" width="160" height="24" rx="4"/><text class="tz-op-text" x="662" y="132" text-anchor="middle" font-size="9.5">0.50 (pos 1)</text><rect class="tz-op" x="56" y="146" width="60" height="24" rx="4"/><text class="tz-op-text" x="86" y="162" text-anchor="middle" font-size="9.5">1/3</text><rect class="tz-node" x="124" y="146" width="60" height="24" rx="4"/><text class="tz-mono" x="154" y="162" text-anchor="middle" font-size="9.5">1/3</text><rect class="tz-node" x="192" y="146" width="60" height="24" rx="4"/><text class="tz-mono" x="222" y="162" text-anchor="middle" font-size="9.5">1/3</text><rect class="tz-inner" x="260" y="146" width="60" height="24" rx="4"/><text class="tz-mono" x="290" y="162" text-anchor="middle" font-size="9.5">0</text><rect class="tz-warn" x="394" y="146" width="112" height="24" rx="4"/><text class="tz-warn-text" x="450" y="162" text-anchor="middle" font-size="9.5">0 (tok 2)</text><rect class="tz-op" x="582" y="146" width="160" height="24" rx="4"/><text class="tz-op-text" x="662" y="162" text-anchor="middle" font-size="9.5">0.33 (pos 2)</text><rect class="tz-op" x="56" y="176" width="60" height="24" rx="4"/><text class="tz-op-text" x="86" y="192" text-anchor="middle" font-size="9.5">1/4</text><rect class="tz-node" x="124" y="176" width="60" height="24" rx="4"/><text class="tz-mono" x="154" y="192" text-anchor="middle" font-size="9.5">1/4</text><rect class="tz-node" x="192" y="176" width="60" height="24" rx="4"/><text class="tz-mono" x="222" y="192" text-anchor="middle" font-size="9.5">1/4</text><rect class="tz-node" x="260" y="176" width="60" height="24" rx="4"/><text class="tz-mono" x="290" y="192" text-anchor="middle" font-size="9.5">1/4</text><rect class="tz-warn" x="394" y="176" width="112" height="24" rx="4"/><text class="tz-warn-text" x="450" y="192" text-anchor="middle" font-size="9.5">0 (tok 3)</text><rect class="tz-op" x="582" y="176" width="160" height="24" rx="4"/><text class="tz-op-text" x="662" y="192" text-anchor="middle" font-size="9.5">0.25 (pos 3)</text>
+    </svg>
+  </div>
+  <figcaption>Figure 1: NoPE Theorem 1 uniform lower-triangular attention multiplying v₀=1 into reciprocal position stamps.</figcaption>
+</figure>
 
 <hr>
 
 <h3 id="en-s2">2. Causal Depthwise Short Convolutions</h3>
 
-<p>Modern sequence blocks retain wide SwiGLU FFNs and place a tiny <strong>Causal Depthwise Conv1D</strong> (typically kernel size $k=4$) directly before attention or linear mixing.</p>
+<p>Modern sequence blocks across Mamba, Qwen3-Next (GDN), Kimi Linear (KDA), and DeepSeek Engram retain standard SwiGLU FFNs while placing a compact <strong>Causal Depthwise Conv1D</strong> (usually kernel width $k = 4$) immediately ahead of sequence mixing.</p>
 
-<p>Whereas a standard dense 1D convolution uses $k d^2$ parameters, a depthwise convolution operates independently per channel using just <strong>$k \cdot d$</strong> parameters:</p>
+<p>The parameter difference between standard and depthwise convolution matters. A dense 1D convolution across $d$ channels requires $k d^2$ weights—the same order of magnitude as a linear projection. A depthwise convolution applies a small $k$-tap filter independently along each channel, costing only <strong>$k \cdot d$</strong> parameters ($16{,}384$ scalars at $d=4096, k=4$). Padding $k - 1$ zeros on the left preserves strict causality:</p>
 
 <p>$$y_t = \sum_{j=0}^{k-1} w_j \odot x_{t-j}$$</p>
 
-<p>Left-padding by $k - 1$ zeros keeps the filter strictly causal. For a 1-channel example with $k=4$, weights $w = [0.5, 0.3, 0.15, 0.05]$, and input $x = [2, 4, 6, 8]$, padding three zeros on the left produces $[0, 0, 0, 2, 4, 6, 8]$: position 1 sees only itself ($0.5\times 2 = 1.0$), while position 4 folds the preceding four tokens directly into $0.5\times 8 + 0.3\times 6 + 0.15\times 4 + 0.05\times 2 = 6.5$ before any attention matrix is formed. This lightweight front-end sits in Mamba, Qwen3-Next (GDN), Kimi Linear (KDA), and DeepSeek Engram.</p>
+<p>Checking a single-channel trace with $k=4$, weights $w = [0.5, 0.3, 0.15, 0.05]$, and sequence $x = [2, 4, 6, 8]$: padding three left zeros yields $[0, 0, 0, 2, 4, 6, 8]$. Position $t=1$ reads only itself ($0.5 \times 2 = 1.0$), while $t=4$ folds the trailing four-token window cleanly into $0.5 \times 8 + 0.3 \times 6 + 0.15 \times 4 + 0.05 \times 2 = \mathbf{6.5}$, with $x_5$ strictly blocked by causality. This lightweight front-end absorbs fixed multi-word expressions and local syntax before global linear memory or NoPE attention engages.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 222" role="img" aria-label="4-Tap Causal Short Convolution (k=4): Strictly Mixes Window [t−3..t]">
+      <defs>
+      <marker id="a3f2-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a3f2-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a3f2-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a3f2-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a3f2-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="198" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">4-Tap Causal Short Convolution (k=4): Strictly Mixes Window [t−3..t]</text>
+      <rect class="tz-node" x="48" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="104" y="77" text-anchor="middle" font-size="10.5">x₁ = 2</text><text class="tz-sub" x="104" y="94" text-anchor="middle" font-size="9">w₃=0.05 → 0.1</text><path class="tz-edge" d="M 104 102 L 320 150" marker-end="url(#a3f2-en-arr)"/><rect class="tz-node" x="192" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="248" y="77" text-anchor="middle" font-size="10.5">x₂ = 4</text><text class="tz-sub" x="248" y="94" text-anchor="middle" font-size="9">w₂=0.15 → 0.6</text><path class="tz-edge" d="M 248 102 L 320 150" marker-end="url(#a3f2-en-arr)"/><rect class="tz-node" x="336" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="392" y="77" text-anchor="middle" font-size="10.5">x₃ = 6</text><text class="tz-sub" x="392" y="94" text-anchor="middle" font-size="9">w₁=0.30 → 1.8</text><path class="tz-edge" d="M 392 102 L 320 150" marker-end="url(#a3f2-en-arr)"/><rect class="tz-node" x="480" y="58" width="112" height="44" rx="8"/><text class="tz-mono" x="536" y="77" text-anchor="middle" font-size="10.5">x₄ = 8</text><text class="tz-sub" x="536" y="94" text-anchor="middle" font-size="9">w₀=0.50 → 4.0</text><path class="tz-edge" d="M 536 102 L 320 150" marker-end="url(#a3f2-en-arr)"/>
+      <line x1="610" y1="52" x2="610" y2="122" stroke="var(--crimson)" stroke-width="2.5" stroke-dasharray="4 3"/>
+      <text x="698" y="56" text-anchor="middle" font-size="9" font-weight="600" fill="var(--crimson)">Causal wall (blocks x₅)</text>
+      <rect class="tz-warn" x="638" y="64" width="120" height="36" rx="8"/>
+      <text class="tz-warn-text" x="698" y="86" text-anchor="middle" font-size="10">x₅ (Masked)</text>
+      <rect class="tz-op" x="190" y="152" width="260" height="42" rx="9"/>
+      <text class="tz-op-text" x="320" y="177" text-anchor="middle" font-size="11">y₄ = Σⱼ wⱼ · x₄₋ⱼ = 6.5</text>
+    </svg>
+  </div>
+  <figcaption>Figure 2: 4-tap causal short convolution mixing strictly past and current states.</figcaption>
+</figure>
 
 <hr>
 
 <h3 id="en-s3">3. From Memory Interference to Delta Rule and KDA</h3>
 
-<p>Linear attention with exponential decay retains token order naturally: shrinking prior state by $\alpha \in (0, 1)$ at each step tags older tokens with smaller powers $\alpha^t$, so permuting inputs changes the resulting matrix.</p>
+<p>Fixed-size linear state matrices $S_t \in \mathbb{R}^{d_v \times d_k}$ encode order naturally when multiplied by exponential decay $\alpha \in (0, 1)$ at each step: older tokens shrink by smaller powers $\alpha^t$, breaking permutation invariance immediately.</p>
 
-<p>Still, plain additive linear memory $S_t = S_{t-1} + v_t k_t^\top$ degrades rapidly on long sequences. Writing out a retrieval query $S k_j$ makes the issue clear:</p>
+<p>Yet naive additive linear memory $S_t = S_{t-1} + v_t k_t^\top$ breaks down as soon as contexts lengthen. Expanding a readout $S k_j$ isolates why:</p>
 
 <p>$$S k_j = \sum_{i=1}^t v_i (k_i^\top k_j) = v_j + \underbrace{\sum_{i \neq j} (k_i^\top k_j)\, v_i}_{\text{cross-talk error}}$$</p>
 
-<p>Exact recall requires pairwise orthogonal keys, yet at most $d_k$ mutually orthogonal vectors fit in $\mathbb{R}^{d_k}$. Once sequence length exceeds head dimension, overlapping keys collide.</p>
+<p>Zero cross-talk requires pairwise orthogonal keys, yet at most $d_k$ mutually orthogonal vectors exist in $\mathbb{R}^{d_k}$. Once sequence length exceeds head dimension ($t &gt; 128$), new keys inevitably collide with stored entries and accumulate interference.</p>
 
-<p>To avoid piling up interference, view each step as one step of <strong>online least-squares gradient descent</strong> on the current key-value fit error $\mathcal{L}_t(S) = \frac{1}{2}\|S k_t - v_t\|_2^2$:</p>
+<p><strong>DeltaNet (Yang et al., 2024)</strong> frames each recurrence update as one step of <strong>online least-squares gradient descent</strong> on the instantaneous key-value error $\mathcal{L}_t(S) = \frac{1}{2}\|S k_t - v_t\|_2^2$:</p>
 
-<p>$$\nabla_S \mathcal{L}_t(S_{t-1}) = (S_{t-1} k_t - v_t) k_t^\top \implies S_t = S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$$</p>
+<p>$$\nabla_S \mathcal{L}_t(S_{t-1}) = (S_{t-1} k_t - v_t) k_t^\top \implies S_t = S_{t-1}\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top$$</p>
 
-<p>That rank-1 factor $(I - \beta_t k_t k_t^\top)$ erases stale components along $k_t$ before writing the new value. <strong>KDA (Kimi Delta Attention, Kimi Team, 2025)</strong> refines Gated DeltaNet's scalar decay into a <strong>channel-wise decay vector $\alpha_t \in (0, 1)^{d_k}$</strong>:</p>
+<p>Here $(I - \beta_t k_t k_t^\top)$ acts as a rank-1 projection that erases stale associations aligned with $k_t$ before writing the updated target value. <strong>Gated DeltaNet (GDN)</strong> places a scalar decay factor $\alpha_t$ in front, while <strong>KDA (Kimi Delta Attention, Kimi Team, 2025)</strong> refines that scalar gate into a <strong>channel-wise decay vector $\alpha_t \in (0, 1)^{d_k}$</strong>:</p>
 
 <p>$$S_t = S_{t-1}\,\mathrm{Diag}(\alpha_t)\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top, \qquad o_t = S_t q_t, \qquad k_t = \frac{W_K x_t}{\|W_K x_t\|_2}$$</p>
 
-<p>$L_2$-normalizing $k_t$ ensures eigenvalues of $(I - \beta_t k_t k_t^\top)$ stay bounded in magnitude for $\beta_t \in (0, 2)$. Meanwhile, fast channels ($\alpha \approx 0.5$) handle local syntax while slow channels ($\alpha \approx 0.999$) carry core entities forward into periodic <strong>NoPE MLA</strong> global layers.</p>
+<p>Unit-normalizing $k_t$ guarantees eigenvalues of $(I - \beta_t k_t k_t^\top)$ stay well-behaved for $\beta_t \in (0, 2)$. Separate channel decays allow fast channels ($\alpha \approx 0.5$) to flush local phrasing while slow channels ($\alpha \approx 0.999$) preserve durable entities across long spans between periodic <strong>NoPE MLA</strong> global layers.</p>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">Calculation</span>
-  <p><strong>Worked 2×2 Example</strong>: Let column 1 ($k_{\text{loc}}=[1,0]^\top$) hold <code>10</code> ("Beijing") and column 2 ($k_{\text{job}}=[0,1]^\top$) hold <code>8</code> ("Doctor"), so $S_0 = \mathrm{diag}(10, 8)$. An update rewriting location to "Shanghai" arrives with $\alpha_t=[0.5, 0.9]^\top$, $k_t=[1,0]^\top$, $v_t=[2, 6]^\top$, $\beta_t=1$:</p>
+  <p><strong>Worked 2×2 Trace</strong>: Store <code>10</code> ("Beijing") along column 1 ($k_{\text{loc}}=[1,0]^\top$) and <code>8</code> ("Doctor") along column 2 ($k_{\text{job}}=[0,1]^\top$), giving $S_0 = \mathrm{diag}(10, 8)$. An update rewriting location to "Shanghai" arrives with $\alpha_t = [0.5, 0.9]^\top$, $k_t = [1,0]^\top$, $v_t = [2, 6]^\top$, and $\beta_t = 1$:</p>
   <ol>
-    <li>Decay: $S' = S_0\,\mathrm{Diag}(\alpha_t) = \mathrm{diag}(5, 7.2)$.</li>
-    <li>Erase along $k_t$: $S'(I - k_t k_t^\top) = \mathrm{diag}(0, 7.2)$, wiping "Beijing" while keeping "Doctor 7.2" intact.</li>
-    <li>Write $+v_t k_t^\top$: $S_1 = \begin{pmatrix}2 & 0\\6 & 7.2\end{pmatrix}$. Querying $q=[1,0]^\top$ cleanly retrieves $[2, 6]^\top$.</li>
+    <li><strong>Channel decay</strong>: $S' = S_0\,\mathrm{Diag}(\alpha_t) = \mathrm{diag}(5.0,\; 7.2)$.</li>
+    <li><strong>Rank-1 erase along $k_t$</strong>: $S'(I - k_t k_t^\top) = \mathrm{diag}(0,\; 7.2)$, clearing "Beijing" completely while preserving "Doctor 7.2".</li>
+    <li><strong>Outer-product write</strong>: $S_1 = \mathrm{diag}(0, 7.2) + v_t k_t^\top = \begin{pmatrix}2 & 0\\6 & 7.2\end{pmatrix}$. Querying $q = [1, 0]^\top$ reads $[2, 6]^\top$ without cross-talk, and querying $q = [0, 1]^\top$ returns $[0, 7.2]^\top$.</li>
   </ol>
 </div>
 
@@ -344,23 +485,28 @@
       <text class="tz-mono" x="626" y="192" text-anchor="middle" font-size="9.5">Loc:[2,6]ᵀ · Job:[0,7.2]ᵀ</text>
     </svg>
   </div>
-  <figcaption>Figure 1: Channel decay, rank-1 erase, and outer-product update on a 2×2 KDA state matrix.</figcaption>
+  <figcaption>Figure 3: Channel decay, rank-1 erase, and outer-product update on a 2×2 KDA state matrix.</figcaption>
 </figure>
 
 <hr>
 
 <h3 id="en-s4">4. When Linear State Beats KV Cache—and Four Engineering Tradeoffs</h3>
 
-<p>A fixed $d_k \times d_v$ state matrix does not beat KV storage at every length. At $d_k = d_v = 128$, one matrix holds $128^2 = 16{,}384$ entries, while caching $(K, V)$ costs $2 \times 128 = 256$ entries per token. Compared against full <strong>MHA</strong>, linear state uses less memory only for <strong>$N &gt; 64$</strong>; against modern <strong>GQA-8</strong> (8 Q heads per KV group), linear state breaks even only past <strong>$N &gt; 512$ tokens</strong>. Even above that crossover, four engineering constraints remain:</p>
+<p>Fixed $d_k \times d_v$ recurrent state offers $O(1)$ per-step memory during decoding, yet it is not smaller than KV Cache at short contexts. With $d_k = d_v = 128$, one state matrix holds $128^2 = 16{,}384$ scalars, whereas caching $(K, V)$ costs $2 \times 128 = 256$ scalars per token. Linear state saves memory past <strong>$N &gt; 64$ tokens</strong> against full <strong>MHA</strong>, yet against <strong>GQA-8</strong> (where 8 query heads share one KV entry) the crossover shifts all the way to <strong>$N &gt; 512$ tokens</strong>.</p>
 
-<ol>
-  <li><strong>Finite orthogonal capacity</strong>: Dense dictionary-like recall still hits the $d_k$ capacity wall, which is why Kimi Linear pairs 3 KDA layers with 1 full NoPE MLA layer.</li>
-  <li><strong>Chunked WY kernel complexity</strong>: Diagonal-plus-rank-1 transitions rely on chunkwise WY representations and triangular solves rather than standard GEMMs.</li>
-  <li><strong>Low-precision drift</strong>: Intra-chunk inversions and cumulative channel decays often need <code>fp32</code> accumulation rather than raw <code>bf16</code>.</li>
-  <li><strong>Coarser prefix caching</strong>: Because prefix context compresses into one matrix $S_t$, KV-style prefix reuse must align with saved chunk snapshots instead of arbitrary PagedAttention token blocks.</li>
-</ol>
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Sequence Mixer</th><th>Ordering Mechanism</th><th>Memory / Decode IO</th><th>Overwrite Precision &amp; Kernel Profile</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Softmax Full Attn (MHA / GQA)</strong></td><td>RoPE or NoPE</td><td>$O(N)$ growing cache</td><td>Unbounded exact lookup; fast FlashAttention, Decode HBM-limited</td></tr>
+      <tr><td><strong>Additive Linear Attention</strong></td><td>Decay / position map</td><td>$O(d_k d_v)$ constant</td><td>Rapid cross-talk collapse once $N &gt; d_k$</td></tr>
+      <tr><td><strong>GLA / Mamba-2 (Diagonal Gate)</strong></td><td>Exponential decay</td><td>$O(d_k d_v)$ constant</td><td>Smooth forgetting, lacks selective rank-1 overwrite</td></tr>
+      <tr><td><strong>GDN / KDA (Delta Rule)</strong></td><td>Channel decay + rank-1 erase</td><td>$O(d_k d_v)$ (&lt; GQA-8 for $N &gt; 512$)</td><td>Clean key-value overwrite; requires chunkwise WY kernels &amp; <code>fp32</code> state math</td></tr>
+    </tbody>
+  </table>
+</div>
 
-<p>In practice, none of these three pieces works best in isolation: pairing 3:1 channel-decay linear memory with unrotated global attention and a 4-token convolution front-end currently hits the cleanest tradeoff between long-context cost and recall.</p>
+<p>Even past the $N &gt; 512$ threshold, mixing delta-rule linear layers into large decoders involves four clear tradeoffs. First, fixed $d_k \times d_v$ capacity still hits a retrieval ceiling on long exact copy tasks, which is why Kimi Linear interleaves 3 KDA blocks with 1 full NoPE MLA layer. Second, parallelizing diagonal-plus-rank-1 updates across prefill chunks relies on <strong>WY representations</strong> and triangular solves, making custom kernels notably trickier than standard GEMMs. Third, intra-chunk triangular inversions and cumulative decay products can suffer numerical drift in raw <code>bf16</code>, commonly demanding <code>fp32</code> accumulation. Fourth, prefix caching changes granularity: instead of reusing arbitrary token-level pages under PagedAttention, prefix state sharing aligns to periodic chunk snapshots of $S_t$.</p>
 
 <hr>
 
@@ -381,7 +527,7 @@
 </main>
 <script>
   (function () {
-    var titles = { zh: '拿掉位置编码之后：NoPE 与线性注意力的门控擦写', en: 'Attention Without Positional Encodings' };
+    var titles = { zh: '无显式位置编码的注意力：NoPE、因果短卷积与 KDA', en: 'Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA' };
     var pills = { zh: 'LLM 架构（3）', en: 'LLM Architecture (3)' };
     function show(lang) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
