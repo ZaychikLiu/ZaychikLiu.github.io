@@ -1,6 +1,7 @@
 // 全端统一可收起侧边目录：
-// - >= 64rem (1024px+)：左侧固定停靠栏，支持一键收起/恢复（状态跨篇持久化）
-// - < 64rem（窄分屏 / 手机）：保留文首折叠目录为无 JS 兜底；JS 启用后由顶栏与左下角按钮从左侧滑出侧边目录
+// - 悬垂序号网格（.toc-num / .toc-label）、自动子节缩进与“参考”分隔线
+// - 固定顶栏含实时阅读百分比与发丝进度条，底栏“回到顶部”，中间列表独立滚动
+// - >= 64rem 左侧固定停靠（支持收起并跨篇记住）；< 64rem 由顶栏与左下角按钮从左侧滑出
 (function () {
   var rails = Array.prototype.slice.call(document.querySelectorAll('.toc-side'));
   if (!rails.length) return;
@@ -18,10 +19,13 @@
   var COLLAPSE_ICON =
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg>';
+  var UP_ICON =
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M8 12.5V3.5M4.5 7L8 3.5 11.5 7"/></svg>';
 
   var LABELS = {
-    zh: { title: '目录', collapse: '收起侧边目录', expand: '展开侧边目录', open: '打开侧边目录' },
-    en: { title: 'Contents', collapse: 'Collapse sidebar', expand: 'Show sidebar', open: 'Open contents' }
+    zh: { title: '目录', collapse: '收起侧边目录', expand: '展开侧边目录', open: '打开侧边目录', top: '回到顶部' },
+    en: { title: 'Contents', collapse: 'Collapse sidebar', expand: 'Show sidebar', open: 'Open contents', top: 'Back to top' }
   };
 
   function isDesktop() {
@@ -50,23 +54,85 @@
     try { localStorage.setItem(STORAGE_KEY, collapsed ? '1' : '0'); } catch (e) {}
   }
 
+  // 将 "1. 标题" / "4.1 子标题" 拆分为等宽序号列与正交标签列，保留内部 KaTeX 节点
+  function enhanceLink(li, a) {
+    if (!a || a.querySelector('.toc-label')) return;
+    var rawText = (a.textContent || '').trim();
+    if (/^(参考|References)$/i.test(rawText)) {
+      li.classList.add('toc-ref');
+    }
+    var first = a.firstChild;
+    var numStr = '';
+    if (first && first.nodeType === 3) {
+      var m = first.nodeValue.match(/^\s*(\d+(?:\.\d+)*\.?)\s+([\s\S]*)$/);
+      if (m) {
+        numStr = m[1];
+        first.nodeValue = m[2];
+      }
+    }
+    var label = document.createElement('span');
+    label.className = 'toc-label';
+    while (a.firstChild) {
+      label.appendChild(a.firstChild);
+    }
+    if (numStr) {
+      var num = document.createElement('span');
+      num.className = 'toc-num';
+      num.textContent = numStr;
+      a.appendChild(num);
+      if (/\d\.\d/.test(numStr)) li.classList.add('toc-sub');
+    } else {
+      li.classList.add('toc-no-num');
+    }
+    a.appendChild(label);
+  }
+
   var sideButtons = [];
+  var pctBadges = [];
+  var progressFills = [];
+  var topButtons = [];
   var isCollapsed = readCollapsed();
   if (isCollapsed) rootEl.classList.add('toc-collapsed');
   var isDrawerOpen = false;
 
-  // 1. 为中英文 .toc-side 侧边栏注入“标题 + 收起按钮”
+  // 1. 构建三段式侧栏（固定顶栏 + 可滚目录列表 + 回到顶部底栏）
   rails.forEach(function (rail) {
     var railLang = rail.getAttribute('data-lang-content') === 'zh' ? 'zh' : 'en';
     var l = LABELS[railLang];
     rail.classList.add('has-toc-head');
 
+    var origList = rail.querySelector('ol');
+    if (origList) {
+      Array.prototype.slice.call(origList.children).forEach(function (li) {
+        if (li.tagName === 'LI') {
+          enhanceLink(li, li.querySelector('a'));
+        }
+      });
+    }
+
+    // Header
     var head = document.createElement('div');
     head.className = 'toc-side-head';
+
+    var headLeft = document.createElement('div');
+    headLeft.className = 'toc-side-head-left';
+
+    var iconWrap = document.createElement('span');
+    iconWrap.className = 'toc-head-icon';
+    iconWrap.innerHTML = LIST_ICON;
 
     var title = document.createElement('span');
     title.className = 'toc-side-title';
     title.textContent = rail.getAttribute('aria-label') || l.title;
+
+    var pct = document.createElement('span');
+    pct.className = 'toc-progress-pct';
+    pct.textContent = '0%';
+    pctBadges.push(pct);
+
+    headLeft.appendChild(iconWrap);
+    headLeft.appendChild(title);
+    headLeft.appendChild(pct);
 
     var btn = document.createElement('button');
     btn.type = 'button';
@@ -79,13 +145,44 @@
       if (isDesktop()) setDesktopCollapsed(true);
       else setDrawerOpen(false);
     });
-
-    head.appendChild(title);
-    head.appendChild(btn);
-    rail.insertBefore(head, rail.firstChild);
     sideButtons.push(btn);
 
-    // 窄屏下点击侧边栏链接后自动收起抽屉
+    var progressBar = document.createElement('div');
+    progressBar.className = 'toc-progress-bar';
+    var progressFill = document.createElement('span');
+    progressFill.className = 'toc-progress-fill';
+    progressBar.appendChild(progressFill);
+    progressFills.push(progressFill);
+
+    head.appendChild(headLeft);
+    head.appendChild(btn);
+    head.appendChild(progressBar);
+
+    // Scrollable body wrapping <ol>
+    var scrollWrap = document.createElement('div');
+    scrollWrap.className = 'toc-side-scroll';
+    if (origList) scrollWrap.appendChild(origList);
+
+    // Footer
+    var foot = document.createElement('div');
+    foot.className = 'toc-side-foot';
+    var topBtn = document.createElement('button');
+    topBtn.type = 'button';
+    topBtn.className = 'toc-top-btn';
+    topBtn.innerHTML = UP_ICON + '<span>' + l.top + '</span>';
+    topBtn.addEventListener('click', function () {
+      if (!isDesktop() && isDrawerOpen) setDrawerOpen(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    topButtons.push(topBtn);
+    foot.appendChild(topBtn);
+
+    rail.innerHTML = '';
+    rail.appendChild(head);
+    rail.appendChild(scrollWrap);
+    rail.appendChild(foot);
+
+    // 窄屏点击目录项跳转并自动收回抽屉
     rail.addEventListener('click', function (e) {
       if (isDesktop() || !isDrawerOpen) return;
       var t = e.target;
@@ -170,6 +267,21 @@
     mobileFab.classList.toggle('is-visible', show);
   }
 
+  function keepActiveVisibleInRail(rail, link) {
+    if (!rail || !link) return;
+    var sc = rail.querySelector('.toc-side-scroll');
+    if (!sc || sc.scrollHeight <= sc.clientHeight) return;
+    var linkTop = link.offsetTop;
+    var linkBottom = linkTop + link.offsetHeight;
+    var viewTop = sc.scrollTop;
+    var viewBottom = viewTop + sc.clientHeight;
+    if (linkTop < viewTop + 20) {
+      sc.scrollTop = Math.max(0, linkTop - 28);
+    } else if (linkBottom > viewBottom - 20) {
+      sc.scrollTop = linkBottom - sc.clientHeight + 28;
+    }
+  }
+
   function setDrawerOpen(open) {
     isDrawerOpen = !!open && !isDesktop();
     rootEl.classList.toggle('toc-drawer-open', isDrawerOpen);
@@ -179,9 +291,7 @@
     if (isDrawerOpen) {
       var rail = activeRail();
       var activeLink = rail ? rail.querySelector('a.active') : null;
-      if (activeLink && typeof activeLink.scrollIntoView === 'function') {
-        activeLink.scrollIntoView({ block: 'nearest' });
-      }
+      keepActiveVisibleInRail(rail, activeLink);
     }
   }
 
@@ -218,11 +328,23 @@
     return out;
   }
 
+  function syncScrollProgress() {
+    var maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    var pct = Math.max(0, Math.min(100, Math.round((window.scrollY / maxScroll) * 100)));
+    var pctStr = pct + '%';
+    pctBadges.forEach(function (el) { el.textContent = pctStr; });
+    progressFills.forEach(function (el) { el.style.width = pctStr; });
+    var hasScrolled = window.scrollY > 240;
+    topButtons.forEach(function (btn) { btn.classList.toggle('is-active', hasScrolled); });
+  }
+
   var rafPending = false;
   function update() {
     rafPending = false;
     if (isDesktop() && isDrawerOpen) setDrawerOpen(false);
     syncMobileFabVisibility();
+    syncScrollProgress();
+
     var items = collect();
     if (!items.length) return;
     var cur = items[0];
@@ -241,6 +363,9 @@
       document.querySelectorAll('.toc a[href="' + href + '"]').forEach(function (a) {
         a.classList.add('active');
       });
+      var rail = activeRail();
+      var activeInRail = rail ? rail.querySelector('a[href="' + href + '"]') : null;
+      keepActiveVisibleInRail(rail, activeInRail);
     }
   }
 
