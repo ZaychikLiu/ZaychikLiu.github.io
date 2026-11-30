@@ -1300,9 +1300,9 @@
       },
       {
         group: 'Writing',
-        title: 'Pre-Norm, RMSNorm, SwiGLU, and GQA: Inside a Modern Decoder Block',
+        title: 'Why Modern LLMs Converged on Pre-Norm, RMSNorm, SwiGLU, and GQA',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture 现代 Decoder Block 拆解：Pre-Norm、RMSNorm、SwiGLU 与 GQA',
+        keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture 现代 LLM 为什么收敛成这套结构：Pre-Norm、RMSNorm、SwiGLU 与 GQA',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/modern-decoder-block/' + (zh ? '?lang=zh' : '');
         }
@@ -1318,45 +1318,45 @@
       },
       {
         group: 'Writing',
-        title: 'Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA',
+        title: 'What Replaces RoPE? Implicit Position in NoPE, Short Conv, and KDA',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'nope conv1d kda deltanet gdn linear attention dplr 512 无显式位置编码的注意力：NoPE、因果短卷积与 KDA',
+        keywords: 'nope conv1d kda deltanet gdn linear attention dplr 512 拿掉 RoPE 之后靠什么记位置：NoPE、因果短卷积与 KDA',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/beyond-rope-nope-conv-kda/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Residual Streams and Circuit Depth in Looped Transformers',
+        title: 'Why Transformers Can Loop: Orthogonal Residual Streams and Circuit Depth',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'loop residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck 循环 Transformer 的残差流机制与电路深度边界',
+        keywords: 'loop residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck Transformer 为什么能循环：残差流子空间与 TC⁰/NC¹ 深度边界',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/why-transformers-can-loop/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Adaptive Halting in Neural Networks: From ACT to PonderNet',
+        title: 'Why Adaptive Halting Is Hard to Train: From ACT to PonderNet',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'universal transformer act pondernet halting jensen elbo kl 自适应停机机制：从 ACT 梯度缺陷到 PonderNet',
+        keywords: 'universal transformer act pondernet halting jensen elbo kl 自适应停机为什么难训：从 ACT 梯度陷阱到 PonderNet',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/adaptive-halting-act-to-pondernet/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Pre-Norm Growth, Sandwich Norm, and TBPTT in Deep Looped Transformers',
+        title: 'Keeping Deep Looped Transformers Stable: Norm Growth, Sandwich Norm, and TBPTT',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 深层循环 Transformer 的范数膨胀、Sandwich Norm 与 TBPTT',
+        keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 深层循环 Transformer 怎么训稳：范数膨胀、Sandwich Norm 与 TBPTT',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/training-stable-loop-models/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Evaluating Looped Transformers at Equal Compute: Huginn, Ouro, and SMELT',
+        title: 'Are Looped Transformers Worth It at Equal Compute? Huginn, Ouro, and SMELT',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency 循环 Transformer 的等算力评测：Huginn、Ouro 与 SMELT',
+        keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency 循环模型在等算力下真的更划算吗：Huginn、Ouro 与 SMELT',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/are-loop-models-worth-it/' + (zh ? '?lang=zh' : '');
         }
@@ -1372,9 +1372,9 @@
       },
       {
         group: 'Writing',
-        title: 'Prefill Activation Memory and Chunked Prefill I/O',
+        title: 'Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'prefill swiglu 32k activations flashattention chunked sarathi io 长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价',
+        keywords: 'prefill swiglu 32k activations flashattention chunked sarathi io 32K Prefill 的显存峰值从哪来，以及 Chunked Prefill 的访存代价',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/prefill-activations-and-chunked-io/' + (zh ? '?lang=zh' : '');
         }
@@ -1390,18 +1390,18 @@
       },
       {
         group: 'Writing',
-        title: 'From SWA and YOCO to PLT and FlashLoop: Sharing KV Across Depth and Loops',
+        title: 'Sharing KV Cache Across Depth and Loops: SWA, YOCO, PLT, and FlashLoop',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention 从 SWA、YOCO 到 PLT 与 FlashLoop：跨层与跨轮的 KV 共享机制',
+        keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention 跨层与跨轮怎么共享 KV Cache：SWA、YOCO、PLT 与 FlashLoop',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/kv-efficient-architectures-and-loop-cache/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'PLE, STEM, and Engram: Offloading Memorization to Static Lookup Tables',
+        title: 'Offloading FFN Memorization to Lookup Tables: PLE, STEM, Engram, and PCIe Prefetch',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw PLE、STEM 与 Engram：将静态记忆卸载至外部查表',
+        keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw 用外部查表代替 FFN 记忆：PLE、STEM、Engram 与 PCIe 预取边界',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/external-lookup-memory-ple-engram/' + (zh ? '?lang=zh' : '');
         }

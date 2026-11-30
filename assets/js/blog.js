@@ -199,8 +199,8 @@
       {
           "slug": "modern-decoder-block",
           "series": "llm-arch",
-          "zh": "现代 Decoder Block 拆解：Pre-Norm、RMSNorm、SwiGLU 与 GQA",
-          "en": "Pre-Norm, RMSNorm, SwiGLU, and GQA: Inside a Modern Decoder Block"
+          "zh": "现代 LLM 为什么收敛成这套结构：Pre-Norm、RMSNorm、SwiGLU 与 GQA",
+          "en": "Why Modern LLMs Converged on Pre-Norm, RMSNorm, SwiGLU, and GQA"
       },
       {
           "slug": "rope-math-and-long-context",
@@ -211,32 +211,32 @@
       {
           "slug": "beyond-rope-nope-conv-kda",
           "series": "llm-arch",
-          "zh": "无显式位置编码的注意力：NoPE、因果短卷积与 KDA",
-          "en": "Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA"
+          "zh": "拿掉 RoPE 之后靠什么记位置：NoPE、因果短卷积与 KDA",
+          "en": "What Replaces RoPE? Implicit Position in NoPE, Short Conv, and KDA"
       },
       {
           "slug": "why-transformers-can-loop",
           "series": "llm-arch",
-          "zh": "循环 Transformer 的残差流机制与电路深度边界",
-          "en": "Residual Streams and Circuit Depth in Looped Transformers"
+          "zh": "Transformer 为什么能循环：残差流子空间与 TC⁰/NC¹ 深度边界",
+          "en": "Why Transformers Can Loop: Orthogonal Residual Streams and Circuit Depth"
       },
       {
           "slug": "adaptive-halting-act-to-pondernet",
           "series": "llm-arch",
-          "zh": "自适应停机机制：从 ACT 梯度缺陷到 PonderNet",
-          "en": "Adaptive Halting in Neural Networks: From ACT to PonderNet"
+          "zh": "自适应停机为什么难训：从 ACT 梯度陷阱到 PonderNet",
+          "en": "Why Adaptive Halting Is Hard to Train: From ACT to PonderNet"
       },
       {
           "slug": "training-stable-loop-models",
           "series": "llm-arch",
-          "zh": "深层循环 Transformer 的范数膨胀、Sandwich Norm 与 TBPTT",
-          "en": "Pre-Norm Growth, Sandwich Norm, and TBPTT in Deep Looped Transformers"
+          "zh": "深层循环 Transformer 怎么训稳：范数膨胀、Sandwich Norm 与 TBPTT",
+          "en": "Keeping Deep Looped Transformers Stable: Norm Growth, Sandwich Norm, and TBPTT"
       },
       {
           "slug": "are-loop-models-worth-it",
           "series": "llm-arch",
-          "zh": "循环 Transformer 的等算力评测：Huginn、Ouro 与 SMELT",
-          "en": "Evaluating Looped Transformers at Equal Compute: Huginn, Ouro, and SMELT"
+          "zh": "循环模型在等算力下真的更划算吗：Huginn、Ouro 与 SMELT",
+          "en": "Are Looped Transformers Worth It at Equal Compute? Huginn, Ouro, and SMELT"
       },
       {
           "slug": "llm-memory-arithmetic-and-loop-bandwidth",
@@ -247,8 +247,8 @@
       {
           "slug": "prefill-activations-and-chunked-io",
           "series": "llm-arch",
-          "zh": "长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价",
-          "en": "Prefill Activation Memory and Chunked Prefill I/O"
+          "zh": "32K Prefill 的显存峰值从哪来，以及 Chunked Prefill 的访存代价",
+          "en": "Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill"
       },
       {
           "slug": "dynamic-compute-roofline-scheduling",
@@ -259,14 +259,14 @@
       {
           "slug": "kv-efficient-architectures-and-loop-cache",
           "series": "llm-arch",
-          "zh": "从 SWA、YOCO 到 PLT 与 FlashLoop：跨层与跨轮的 KV 共享机制",
-          "en": "From SWA and YOCO to PLT and FlashLoop: Sharing KV Across Depth and Loops"
+          "zh": "跨层与跨轮怎么共享 KV Cache：SWA、YOCO、PLT 与 FlashLoop",
+          "en": "Sharing KV Cache Across Depth and Loops: SWA, YOCO, PLT, and FlashLoop"
       },
       {
           "slug": "external-lookup-memory-ple-engram",
           "series": "llm-arch",
-          "zh": "PLE、STEM 与 Engram：将静态记忆卸载至外部查表",
-          "en": "PLE, STEM, and Engram: Offloading Memorization to Static Lookup Tables"
+          "zh": "用外部查表代替 FFN 记忆：PLE、STEM、Engram 与 PCIe 预取边界",
+          "en": "Offloading FFN Memorization to Lookup Tables: PLE, STEM, Engram, and PCIe Prefetch"
       }
   ];
 
