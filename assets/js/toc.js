@@ -17,22 +17,44 @@
     return out;
   }
 
+  var rafPending = false;
   function update() {
+    rafPending = false;
     var items = collect();
     if (!items.length) return;
     var cur = items[0];
     for (var i = 0; i < items.length; i++) {
-      if (items[i].el.getBoundingClientRect().top < 130) cur = items[i]; else break;
+      if (items[i].el.getBoundingClientRect().top < 130) cur = items[i];
+      else break;
     }
     // 页面已滚到底时，最后几节顶不到上沿，直接高亮最后一项
-    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) cur = items[items.length - 1];
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
+      cur = items[items.length - 1];
+    }
     rails.forEach(function (r) {
       r.querySelectorAll('a.active').forEach(function (a) { a.classList.remove('active'); });
     });
     if (cur) cur.link.classList.add('active');
   }
 
-  window.addEventListener('scroll', update, { passive: true });
-  window.addEventListener('resize', update);
+  function scheduleUpdate() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(update);
+  }
+
+  window.addEventListener('scroll', scheduleUpdate, { passive: true });
+  window.addEventListener('resize', scheduleUpdate, { passive: true });
+  window.addEventListener('load', scheduleUpdate);
+  window.addEventListener('langchange', scheduleUpdate);
+  document.addEventListener('DOMContentLoaded', scheduleUpdate);
+
+  if (typeof ResizeObserver === 'function') {
+    var ro = new ResizeObserver(scheduleUpdate);
+    document.querySelectorAll('.post-body').forEach(function (body) {
+      ro.observe(body);
+    });
+  }
+
   update();
 })();

@@ -1294,8 +1294,8 @@
         title: 'TPU-RTX: Native Ray Tracing on Google TPU',
         hint: 'Nov 2026 · Systems & Rendering',
         keywords: 'tpu rtx ray tracing 3dgs mjx pallas xla moana blender cuda',
-        run: function () {
-          location.href = 'https://zaychikliu.github.io/tpu-rtx/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'https://zaychikliu.github.io/tpu-rtx/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1303,8 +1303,8 @@
         title: 'Pre-Norm, RMSNorm, SwiGLU, and GQA: Inside a Modern Decoder Block',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'llm decoder block rmsnorm swiglu gqa pre-norm 12d2 architecture 现代 Decoder Block 拆解：Pre-Norm、RMSNorm、SwiGLU 与 GQA',
-        run: function () {
-          location.href = 'blog/2026/modern-decoder-block/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/modern-decoder-block/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1312,8 +1312,8 @@
         title: 'Rotary Position Embeddings: Derivation and Long-Context Limits',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'rope rotary embedding pi ntk yarn attention sink mla decoupling RoPE 旋转位置编码的推导与长上下文边界',
-        run: function () {
-          location.href = 'blog/2026/rope-math-and-long-context/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/rope-math-and-long-context/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1321,8 +1321,8 @@
         title: 'Attention Without Positional Encodings: NoPE, Short Convolutions, and KDA',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'nope conv1d kda deltanet gdn linear attention dplr 512 无显式位置编码的注意力：NoPE、因果短卷积与 KDA',
-        run: function () {
-          location.href = 'blog/2026/beyond-rope-nope-conv-kda/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/beyond-rope-nope-conv-kda/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1330,8 +1330,8 @@
         title: 'Residual Streams and Circuit Depth in Looped Transformers',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'loop residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck 循环 Transformer 的残差流机制与电路深度边界',
-        run: function () {
-          location.href = 'blog/2026/why-transformers-can-loop/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/why-transformers-can-loop/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1339,8 +1339,8 @@
         title: 'Adaptive Halting in Neural Networks: From ACT to PonderNet',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'universal transformer act pondernet halting jensen elbo kl 自适应停机机制：从 ACT 梯度缺陷到 PonderNet',
-        run: function () {
-          location.href = 'blog/2026/adaptive-halting-act-to-pondernet/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/adaptive-halting-act-to-pondernet/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1348,8 +1348,8 @@
         title: 'Pre-Norm Growth, Sandwich Norm, and TBPTT in Deep Looped Transformers',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'huginn pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 深层循环 Transformer 的范数膨胀、Sandwich Norm 与 TBPTT',
-        run: function () {
-          location.href = 'blog/2026/training-stable-loop-models/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/training-stable-loop-models/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1357,8 +1357,8 @@
         title: 'Evaluating Looped Transformers at Equal Compute: Huginn, Ouro, and SMELT',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'smelt ouro huginn coconut aabbcc maj@n loop efficiency 循环 Transformer 的等算力评测：Huginn、Ouro 与 SMELT',
-        run: function () {
-          location.href = 'blog/2026/are-loop-models-worth-it/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/are-loop-models-worth-it/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1366,8 +1366,8 @@
         title: 'Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'vram si iec tp ep 2t moe kv crossover 300k loop bandwidth 大模型推理显存算术：TP/EP 分片、KV 交叉点与循环解码带宽',
-        run: function () {
-          location.href = 'blog/2026/llm-memory-arithmetic-and-loop-bandwidth/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/llm-memory-arithmetic-and-loop-bandwidth/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1375,8 +1375,8 @@
         title: 'Prefill Activation Memory and Chunked Prefill I/O',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'prefill swiglu 32k activations flashattention chunked sarathi io 长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价',
-        run: function () {
-          location.href = 'blog/2026/prefill-activations-and-chunked-io/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/prefill-activations-and-chunked-io/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1384,8 +1384,8 @@
         title: 'Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'roofline b_crit nonzero mod token compaction cdb longcat null experts 为什么跳过计算在 GPU 上难提速：Roofline 拐点、MoD、CDB 与空专家',
-        run: function () {
-          location.href = 'blog/2026/dynamic-compute-roofline-scheduling/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/dynamic-compute-roofline-scheduling/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1393,8 +1393,8 @@
         title: 'From SWA and YOCO to PLT and FlashLoop: Sharing KV Across Depth and Loops',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'swa yoco gdn kda lse g-swa plt flashloop kivi pagedattention 从 SWA、YOCO 到 PLT 与 FlashLoop：跨层与跨轮的 KV 共享机制',
-        run: function () {
-          location.href = 'blog/2026/kv-efficient-architectures-and-loop-cache/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/kv-efficient-architectures-and-loop-cache/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1402,8 +1402,8 @@
         title: 'PLE, STEM, and Engram: Offloading Memorization to Static Lookup Tables',
         hint: 'Nov 2026 · LLM Architecture',
         keywords: 'ple engram stem scone n-gram hash pcie prefetch adamw PLE、STEM 与 Engram：将静态记忆卸载至外部查表',
-        run: function () {
-          location.href = 'blog/2026/external-lookup-memory-ple-engram/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/external-lookup-memory-ple-engram/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1411,8 +1411,8 @@
         title: 'Can a 0.6B Model Solve the Millennium Prize?',
         hint: 'Oct 2026 · Essay',
         keywords: 'millennium prize symbolic vision pixelbench 0.6b模型能解决千禧年难题吗',
-        run: function () {
-          location.href = 'blog/2026/millennium-prize/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/millennium-prize/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1420,8 +1420,8 @@
         title: '3D as an Interaction Interface Rather Than General Intelligence',
         hint: 'Aug 2026 · Essay',
         keywords: '3d interface world model 3d更应该定位为交互手段而非通用智能',
-        run: function () {
-          location.href = 'blog/2026/3d-as-interface/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/3d-as-interface/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1429,8 +1429,8 @@
         title: 'Rethinking Vision-Centricity',
         hint: 'Jul 2026 · Essay',
         keywords: 'rethinking vision centric multimodal 警惕 vision centric',
-        run: function () {
-          location.href = 'blog/2026/rethinking-vision-centric/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/rethinking-vision-centric/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1438,8 +1438,8 @@
         title: 'Beyond Vision',
         hint: 'Jul 2026 · Essay',
         keywords: 'beyond vision ego taste academia industry vision之外',
-        run: function () {
-          location.href = 'blog/2026/beyond-vision/';
+        run: function (q) {
+          var s = null; try { s = localStorage.getItem('lang'); } catch (e) {} var zh = /[\u4e00-\u9fff]/.test(q || '') || s === 'zh'; location.href = 'blog/2026/beyond-vision/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1595,8 +1595,9 @@
     function execute(idx) {
       var cmd = filtered[idx];
       if (!cmd) return;
+      var q = input ? input.value : '';
       modal.close();
-      cmd.run();
+      cmd.run(q);
     }
 
     function openCmdk() {

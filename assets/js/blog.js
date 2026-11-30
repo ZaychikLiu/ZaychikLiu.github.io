@@ -1,6 +1,6 @@
-// 博客阅读增强：顶部阅读进度细线、中英阅读时长估算、配图灯箱放大、文末上下篇导读
+// 博客阅读增强：阅读进度、时长估算、灯箱缩放与完整图注、上下篇导读、代码/BibTeX/锚点复制
 (function () {
-  /* 1. 顶部 1px 阅读进度条 */
+  /* 1. 顶部阅读进度条 */
   var progressBar = document.createElement('div');
   progressBar.className = 'blog-progress';
   progressBar.setAttribute('aria-hidden', 'true');
@@ -15,19 +15,40 @@
 
   window.addEventListener('scroll', updateProgress, { passive: true });
   window.addEventListener('resize', updateProgress, { passive: true });
+  window.addEventListener('load', updateProgress);
   updateProgress();
-
-  /* 2. 中英双语阅读时长估算 */
-  var metaEl = document.querySelector('.post-meta');
-  var readingSpan = null;
-  if (metaEl) {
-    readingSpan = document.createElement('span');
-    readingSpan.id = 'reading-time';
-    metaEl.appendChild(readingSpan);
-  }
 
   function currentLang() {
     return document.documentElement.lang === 'zh-CN' || document.documentElement.lang === 'zh' ? 'zh' : 'en';
+  }
+
+  /* Toast 提示 */
+  var toastTimer = null;
+  var toastEl = document.createElement('div');
+  toastEl.className = 'copy-toast';
+  toastEl.setAttribute('role', 'status');
+  toastEl.setAttribute('aria-live', 'polite');
+  toastEl.hidden = true;
+  document.body.appendChild(toastEl);
+
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    toastEl.classList.add('is-open');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.classList.remove('is-open');
+      toastTimer = setTimeout(function () { toastEl.hidden = true; }, 180);
+    }, 1500);
+  }
+
+  /* 2. 中英双语阅读时长估算（仅当服务端未预计算 data-read-en 时动态补充，适配早期随笔） */
+  var metaEl = document.querySelector('.post-meta');
+  var readingSpan = null;
+  if (metaEl && !metaEl.hasAttribute('data-read-en')) {
+    readingSpan = document.createElement('span');
+    readingSpan.id = 'reading-time';
+    metaEl.appendChild(readingSpan);
   }
 
   function updateReadingTime() {
@@ -54,24 +75,52 @@
     }
   }
 
-  /* 3. 文章配图灯箱 */
+  /* 3. 文章配图灯箱（短标题 + 1×/Fit 缩放 + 完整图注与外链） */
   var lightbox = document.createElement('dialog');
   lightbox.className = 'lightbox-modal';
   lightbox.setAttribute('aria-label', 'Figure inspection');
   lightbox.innerHTML =
     '<div class="lightbox-head">' +
     '<span id="blog-lightbox-title" class="lightbox-title"></span>' +
+    '<div class="lightbox-actions">' +
+    '<button type="button" id="blog-lightbox-zoom" class="lightbox-zoom-btn" aria-pressed="false">1× Actual</button>' +
     '<button type="button" class="qr-close" data-blog-lightbox-close aria-label="Close">×</button>' +
     '</div>' +
-    '<div class="lightbox-body">' +
+    '</div>' +
+    '<div id="blog-lightbox-body" class="lightbox-body">' +
     '<img id="blog-lightbox-img" src="" alt="">' +
-    '</div>';
+    '</div>' +
+    '<div id="blog-lightbox-caption" class="lightbox-caption"></div>';
   document.body.appendChild(lightbox);
 
   var lbImg = document.getElementById('blog-lightbox-img');
+  var lbBody = document.getElementById('blog-lightbox-body');
   var lbTitle = document.getElementById('blog-lightbox-title');
+  var lbCaption = document.getElementById('blog-lightbox-caption');
+  var lbZoom = document.getElementById('blog-lightbox-zoom');
   var lbClose = lightbox.querySelector('[data-blog-lightbox-close]');
+  var zoomed = false;
 
+  function setZoom(state) {
+    zoomed = Boolean(state);
+    if (lbBody) lbBody.classList.toggle('is-zoomed', zoomed);
+    if (lbZoom) {
+      var zh = currentLang() === 'zh';
+      lbZoom.setAttribute('aria-pressed', String(zoomed));
+      lbZoom.textContent = zoomed ? (zh ? '适应窗口' : 'Fit screen') : (zh ? '1× 原图' : '1× Actual');
+    }
+  }
+
+  if (lbZoom) {
+    lbZoom.addEventListener('click', function () {
+      setZoom(!zoomed);
+    });
+  }
+  if (lbImg) {
+    lbImg.addEventListener('click', function () {
+      setZoom(!zoomed);
+    });
+  }
   if (lbClose) {
     lbClose.addEventListener('click', function () {
       lightbox.close();
@@ -80,6 +129,19 @@
   lightbox.addEventListener('click', function (e) {
     if (e.target === lightbox) lightbox.close();
   });
+  lightbox.addEventListener('close', function () {
+    setZoom(false);
+  });
+
+  function extractShortTitle(img) {
+    var fig = img.closest('figure');
+    var cap = fig ? fig.querySelector('figcaption') : null;
+    if (cap) {
+      var strong = cap.querySelector('strong');
+      if (strong && strong.textContent) return strong.textContent.trim();
+    }
+    return currentLang() === 'zh' ? '原论文插图' : 'Paper figure';
+  }
 
   if (typeof lightbox.showModal === 'function') {
     document.querySelectorAll('.post-body img').forEach(function (img) {
@@ -87,7 +149,22 @@
         if (!lbImg || !lbTitle) return;
         lbImg.src = img.currentSrc || img.src;
         lbImg.alt = img.alt || 'Article figure';
-        lbTitle.textContent = img.alt || 'Figure preview';
+        lbTitle.textContent = extractShortTitle(img);
+        if (lbCaption) {
+          var fig = img.closest('figure');
+          var cap = fig ? fig.querySelector('figcaption') : null;
+          if (cap) {
+            lbCaption.innerHTML = cap.innerHTML;
+            lbCaption.hidden = false;
+          } else if (img.alt) {
+            lbCaption.textContent = img.alt;
+            lbCaption.hidden = false;
+          } else {
+            lbCaption.innerHTML = '';
+            lbCaption.hidden = true;
+          }
+        }
+        setZoom(false);
         if (!lightbox.open) lightbox.showModal();
       });
     });
@@ -217,13 +294,16 @@
   }
 
   var trackNames = {
-    'llm-arch': { zh: 'LLM 架构', en: 'LLM Architecture' }
+    'llm-arch': { zh: 'LLM 架构', en: 'LLM Architecture' },
+    'systems': { zh: '系统与渲染', en: 'Systems & Rendering' },
+    'essays': { zh: '随笔', en: 'Essays' }
   };
 
   function renderPostNav() {
     if (!navEl || curIdx === -1) return;
     var lang = currentLang();
     var suffix = lang === 'zh' ? '?lang=zh' : '';
+    var catSuffix = lang === 'zh' ? '&lang=zh' : '';
     var prev = curIdx > 0 ? seriesPosts[curIdx - 1] : null;
     var next = curIdx < seriesPosts.length - 1 ? seriesPosts[curIdx + 1] : null;
 
@@ -236,7 +316,7 @@
         '</a>';
     } else if (curPost && trackNames[curPost.series]) {
       html +=
-        '<a class="post-nav-card is-prev" href="../../?cat=' + encodeURIComponent(curPost.series) + '">' +
+        '<a class="post-nav-card is-prev" href="../../?cat=' + encodeURIComponent(curPost.series) + catSuffix + '">' +
         '<span class="post-nav-dir">' + (lang === 'zh' ? '← 分类目录' : '← Category Index') + '</span>' +
         '<span class="post-nav-title">' + trackNames[curPost.series][lang] + '</span>' +
         '</a>';
@@ -252,7 +332,7 @@
         '</a>';
     } else if (curPost && trackNames[curPost.series]) {
       html +=
-        '<a class="post-nav-card is-next" href="../../?cat=' + encodeURIComponent(curPost.series) + '">' +
+        '<a class="post-nav-card is-next" href="../../?cat=' + encodeURIComponent(curPost.series) + catSuffix + '">' +
         '<span class="post-nav-dir">' + (lang === 'zh' ? '分类目录 →' : 'Category Index →') + '</span>' +
         '<span class="post-nav-title">' + trackNames[curPost.series][lang] + '</span>' +
         '</a>';
@@ -263,10 +343,38 @@
     navEl.innerHTML = html;
   }
 
-  /* 5. 代码块外包 .code-wrap 并固定复制按钮（横向滚动不跑出视野） */
+  /* 5. 代码块复制（兼容预渲染 .code-wrap 与早期随笔裸 <pre>） */
+  function bindCopyBtn(btn, getText, getIdleLabel) {
+    btn.addEventListener('click', function () {
+      var text = getText();
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text).then(function () {
+          var zh = currentLang() === 'zh';
+          btn.textContent = zh ? '已复制 ✓' : 'Copied ✓';
+          btn.classList.add('is-copied');
+          setTimeout(function () {
+            btn.textContent = getIdleLabel();
+            btn.classList.remove('is-copied');
+          }, 1600);
+        }).catch(function () {});
+      }
+    });
+  }
+
   document.querySelectorAll('.post-body pre').forEach(function (pre) {
     var code = pre.querySelector('code');
     if (!code || !pre.parentNode) return;
+    if (pre.parentElement && pre.parentElement.classList.contains('code-wrap')) {
+      var existingBtn = pre.parentElement.querySelector('.code-copy-btn');
+      if (existingBtn) {
+        bindCopyBtn(
+          existingBtn,
+          function () { return code.textContent || ''; },
+          function () { return currentLang() === 'zh' ? '复制' : 'Copy'; }
+        );
+      }
+      return;
+    }
     var wrap = document.createElement('div');
     wrap.className = 'code-wrap';
     pre.parentNode.insertBefore(wrap, pre);
@@ -274,22 +382,45 @@
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'code-copy-btn';
-    btn.textContent = 'Copy';
+    btn.textContent = currentLang() === 'zh' ? '复制' : 'Copy';
     btn.setAttribute('aria-label', 'Copy code');
-    btn.addEventListener('click', function () {
-      var text = code.textContent || '';
+    bindCopyBtn(
+      btn,
+      function () { return code.textContent || ''; },
+      function () { return currentLang() === 'zh' ? '复制' : 'Copy'; }
+    );
+    wrap.appendChild(btn);
+  });
+
+  /* 6. BibTeX 引用复制 */
+  document.querySelectorAll('.bibtex-copy-btn').forEach(function (btn) {
+    var box = btn.closest('.bibtex-box');
+    var code = box ? box.querySelector('pre code') : null;
+    if (!code) return;
+    bindCopyBtn(
+      btn,
+      function () { return code.textContent || ''; },
+      function () { return currentLang() === 'zh' ? '复制 BibTeX' : 'Copy BibTeX'; }
+    );
+  });
+
+  /* 7. 小节 # 锚点复制与轻提示 */
+  document.querySelectorAll('.heading-anchor').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      e.preventDefault();
+      var href = a.getAttribute('href') || '';
+      if (window.history && typeof window.history.replaceState === 'function') {
+        history.replaceState(null, '', location.pathname + location.search + href);
+      }
+      var target = href.startsWith('#') ? document.getElementById(href.slice(1)) : null;
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      var fullUrl = location.origin + location.pathname + location.search + href;
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        navigator.clipboard.writeText(text).then(function () {
-          btn.textContent = 'Copied ✓';
-          btn.classList.add('is-copied');
-          setTimeout(function () {
-            btn.textContent = 'Copy';
-            btn.classList.remove('is-copied');
-          }, 1600);
+        navigator.clipboard.writeText(fullUrl).then(function () {
+          showToast(currentLang() === 'zh' ? '已复制本节链接' : 'Section link copied');
         }).catch(function () {});
       }
     });
-    wrap.appendChild(btn);
   });
 
   function syncAll() {
@@ -298,11 +429,9 @@
     updateProgress();
   }
 
-  document.querySelectorAll('[data-lang]').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      requestAnimationFrame(syncAll);
-    });
+  window.addEventListener('langchange', function () {
+    requestAnimationFrame(syncAll);
   });
-
+  window.addEventListener('load', syncAll);
   syncAll();
 })();
