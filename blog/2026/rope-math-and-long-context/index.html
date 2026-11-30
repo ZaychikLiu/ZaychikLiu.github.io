@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261130j" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261130j" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261130k" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261130k" defer></script>
   <title>Rotary Position Embeddings: Derivation and Long-Context Limits · Feiyang Liu</title>
   <meta name="description" content="Deriving RoPE from complex shift-invariance, comparing PI/NTK/YaRN scaling, bf16(256) collisions, and DeepSeek MLA.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130j">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130k">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Rotary Position Embeddings: Derivation and Long-Context Limits", "alternativeHeadline": "RoPE 旋转位置编码的推导与长上下文边界", "description": "Deriving RoPE from shift-invariant complex inner products, comparing PI, NTK, and YaRN frequency scaling, and examining four structural limitations at long context lengths.", "datePublished": "2026-11-26T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/rope-math-and-long-context/"}, "image": ["https://zaychikliu.github.io/assets/img/og/rope-math-and-long-context.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["RoPE", "YaRN", "MLA", "Long Context", "Attention"]}</script>
 </head>
 <body>
@@ -159,7 +159,9 @@
 
 <p>$$f(q, m) = q_{\mathbb{C}}\, e^{im\theta} \;\Longleftrightarrow\; \begin{pmatrix} q_1' \\ q_2' \end{pmatrix} = \begin{pmatrix} \cos m\theta & -\sin m\theta \\ \sin m\theta & \cos m\theta \end{pmatrix} \begin{pmatrix} q_1 \\ q_2 \end{pmatrix}$$</p>
 
-<p>在常规的 $d_{\text{head}} = 128$ 注意力头里，坐标按相邻对 <code>(2i, 2i+1)</code>（RoFormer 与 MLA 原生口径）或前/后半区 <code>(i, i+d/2)</code>（HuggingFace <code>rotate_half</code> 常见写法）组成 $d/2 = 64$ 个独立二维平面，各自以硬编码的等比频率 $\theta_i = \mathrm{base}^{-2i/d}$ 旋转。之所以采用固定的几何等比标尺（以 <code>base=10000</code> 计周期从 <code>~6</code> 词跨到 <code>54K</code> 词，而非随输入动态生成的频率），是因为它能在零额外参数的前提下提供覆盖单步邻接到数万词元的确定性多尺度标尺。需要特别警惕的是：<strong>交错配对与半区配对虽然在权重同步置换下数学等价，但在工程集成时混用不会触发任何张量形状报错（Silent Bug）</strong>，只会静默破坏旋转几何——例如 <strong>DeepSeek-V3.2</strong> 发布时就专门提醒其索引器（Indexer）RoPE 期待非交错（split-half）布局，而 MLA RoPE 则期待交错（interleaved）输入。</p>
+<p>在常规的 $d_{\text{head}} = 128$ 注意力头里，坐标按相邻对 <code>(2i, 2i+1)</code>（RoFormer 与 MLA 原生口径）或前/后半区 <code>(i, i+d/2)</code>（HuggingFace <code>rotate_half</code> 常见写法）组成 $d/2 = 64$ 个独立二维平面，各自以硬编码的等比频率 $\theta_i = \mathrm{base}^{-2i/d}$ 旋转。采用 <code>base=10000</code> 这套周期跨约 <code>6</code> 至 <code>54K</code> 词的固定几何标尺，能在零额外参数下提供确定性多尺度分辨率。</p>
+
+<p>需要特别警惕的是：<strong>交错配对与半区配对虽然在权重同步置换下数学等价，但在工程集成时混用不会触发任何张量形状报错（Silent Bug）</strong>，只会静默破坏旋转几何——例如 <strong>DeepSeek-V3.2</strong> 发布时就专门提醒其索引器（Indexer）RoPE 期待非交错（split-half）布局，而 MLA RoPE 则期待交错（interleaved）输入。</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -324,26 +326,27 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <figure class="tb-lab rope-lab-widget" data-lang-lab="zh">
       <div class="tb-lab-head">
-        <span class="tb-lab-badge">交互实验 · RoPE 多频时钟与外推对比</span>
+        <span class="tb-lab-badge">交互实验 · RoPE 多频时钟与 PI / NTK / YaRN 对比 (d=128)</span>
         <div class="tb-lab-modes">
           <button type="button" class="tb-lab-btn" data-rope-mode="orig" aria-pressed="true">原始 (4K)</button>
           <button type="button" class="tb-lab-btn" data-rope-mode="pi" aria-pressed="false">PI 缩放 (/4)</button>
-          <button type="button" class="tb-lab-btn" data-rope-mode="ntk" aria-pressed="false">NTK 扩 base (×8)</button>
+          <button type="button" class="tb-lab-btn" data-rope-mode="ntk" aria-pressed="false">NTK 扩 base (×4.1)</button>
+          <button type="button" class="tb-lab-btn" data-rope-mode="yarn" aria-pressed="false">YaRN (4×)</button>
         </div>
       </div>
       <div class="tb-figure-scroll">
-        <svg class="tikz-svg" viewBox="0 0 760 224" role="img" aria-label="交互实验 · RoPE 多频时钟与外推对比">
+        <svg class="tikz-svg" viewBox="0 0 760 224" role="img" aria-label="交互实验 · RoPE 多频时钟与 PI / NTK / YaRN 对比 (d=128)">
           <rect class="tz-outer" x="8" y="8" width="744" height="208" rx="14"/>
-          <text x="180" y="34" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--ink)">高频演示指针（每词 36.0°）</text>
+          <text x="180" y="34" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">最快高频组 θ₀ = 1 rad/tok (57.3°)</text>
           <circle cx="180" cy="118" r="56" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5"/>
           <line x1="180" y1="62" x2="180" y2="118" stroke="var(--ink-muted)" stroke-width="1.2" stroke-dasharray="3 3"/>
           <text x="180" y="57" text-anchor="middle" font-size="9.5" fill="var(--ink-muted)">0°</text>
-          <line class="rope-fast-hand" x1="180" y1="118" x2="208.2" y2="79.2" stroke="var(--accent-sage)" stroke-width="3" stroke-linecap="round"/>
+          <line class="rope-fast-hand" x1="180" y1="118" x2="220.4" y2="92.1" stroke="var(--accent-sage)" stroke-width="3" stroke-linecap="round"/>
           <circle cx="180" cy="118" r="4.5" fill="var(--ink)"/>
-          <text class="rope-fast-deg" x="180" y="191" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--accent-sage)">每词夹角：36.0°</text>
+          <text class="rope-fast-deg" x="180" y="191" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--accent-sage)">每词夹角：57.3°</text>
           <text class="rope-fast-note" x="180" y="207" text-anchor="middle" font-size="10" fill="var(--ink-secondary)">相邻两词清晰可分</text>
 
-          <text x="560" y="34" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--ink)">低频最慢组（θ_last，视觉×2放大）</text>
+          <text x="560" y="34" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">最慢低频组 θ₆₃ = 0.0066°/tok (视觉×2放大)</text>
           <circle cx="560" cy="118" r="56" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5"/>
           <line x1="560" y1="62" x2="560" y2="118" stroke="var(--ink-muted)" stroke-width="1.2" stroke-dasharray="3 3"/>
           <text x="560" y="57" text-anchor="middle" font-size="9.5" fill="var(--ink-muted)">0°</text>
@@ -361,7 +364,7 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
         <button type="button" class="tb-lab-btn" data-rope-jump="16384">16K 外推</button>
         <span class="tb-lab-readout is-safe rope-status">4K 训练范围内</span>
       </div>
-      <figcaption><strong>图 3</strong>：拖动位置 m 或切换 PI / NTK 模式，观察高频与低频旋转角的差异。</figcaption>
+      <figcaption><strong>图 3</strong>：拖动位置 m 或切换 PI / NTK / YaRN（d=128, ×4 扩窗），观察 θ₀ 与 θ₆₃ 的角度变化及温度缩放。</figcaption>
     </figure>
 
 <hr>
@@ -374,9 +377,13 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <p>刚看到旋转公式时很容易产生一个疑问：单个平面里的余弦 $\cos(\Delta \theta_i)$ 本身是严格周期函数，为什么把几十个周期函数加到一起反而会出现整体衰减而非周期回弹？</p>
 
-<p>设两个词元在各频段上承载高度一致的内容特征 $q = k = \mathbf{1}$，旋转后的内积近似等于各个旋转平面余弦之和 $\sum_i \cos(\Delta \theta_i)$。用三个频段做一笔直观手算：当 $\Delta = 0$ 时三项全部对齐在 $0^\circ$，内积为 $\cos 0^\circ + \cos 0^\circ + \cos 0^\circ = \mathbf{+3}$；而当 $\Delta$ 拉大到使三组相位错开成 $60^\circ, 180^\circ, 300^\circ$ 时，求和立刻跌为 $\cos 60^\circ + \cos 180^\circ + \cos 300^\circ = 0.5 - 1.0 + 0.5 = \mathbf{0}$。随着距离进一步拉大，几十个等比频率的相位迅速错开并相互抵消，借助 Abel 求和变换可以写出其上界随距离增大下降的趋势。</p>
+<p>设两个词元在各频段上承载一致的内容权重 $h_i$，旋转内积可写成 $\mathrm{Re}\!\sum_{i=0}^{d/2-1} h_i e^{i\Delta \theta_i}$。先看三频段直觉：$\Delta = 0$ 时三项对齐 $0^\circ$ 得 $\mathbf{+3}$；相位错开成 $60^\circ, 180^\circ, 300^\circ$ 时立刻抵消为 $0.5 - 1.0 + 0.5 = \mathbf{0}$。一般地，记部分和 $S_k = \sum_{j=0}^{k} e^{i\Delta\theta_j}$，利用离散 <strong>Abel 分部求和</strong>即可把权值变化与相位相消拆开：</p>
 
-<p>不过，Barbero 等人（2024）也给出了两项重要修正：第一，有限个离散频率之和在局部区间上<strong>并非</strong>严格单调递减，甚至可以构造出特定间距使远端打分回弹的反例；第二，训练后的 Transformer 会分化使用各频段——高频维度主要驱动局部句法与前词头，而低频通道实际上承载着大量抽象语义特征并伴随距离衰减，直接压低了远端精确回溯的余量。把这种<strong>近端高分包络</strong>与下一节的 <strong><code>&lt;BOS&gt;</code> 注意力汇（Sink）</strong>放在一起看，就能理解长文本评测里常见的 <strong>Lost in the Middle</strong> 现象（Liu et al., 2023）：序列开头被 <code>&lt;BOS&gt;</code> 强锚点分走大量注意权重，序列末尾享有 RoPE 的近距高分加成，唯独夹在长文正中间的信息既吃不到近距加成又抢不过开头的锚点，召回率往往最低。</p>
+<p>$$\sum_{i=0}^{d/2-1} h_i e^{i\Delta\theta_i} = h_{d/2-1} S_{d/2-1} - \sum_{i=0}^{d/2-2} (h_{i+1} - h_i)\, S_i$$</p>
+
+<p>当 $\Delta$ 拉大时，各几何频率相位迅速弥散使部分和 $|S_i|$ 受制，因而上界随相对距离整体下行。</p>
+
+<p>不过，Barbero 等人（2024）也给出了两项重要修正：第一，有限个离散频率之和在局部区间上<strong>并非</strong>严格单调递减，甚至存在特定间距使远端打分回弹的反例；第二，训练后的 Transformer 会分化频段——高频驱动局部句法，低频承载全局语义并随距离衰减，与下一节 <code>&lt;BOS&gt;</code> 注意力汇共同解释了 <strong>Lost in the Middle</strong>（Liu et al., 2023）。</p>
 
 <h3 id="zh-s3-2">3.2 Attention Sink 挤占低频语义通道与部分旋转（p-RoPE）<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
 
@@ -384,7 +391,7 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <p>在全维度旋转下，问题被进一步放大：RoPE 直接在原有的 128 维语义坐标上原地旋转，并没有额外附加专门的“位置坐标”，也没有留给绝对锚点或纯语义特征的“非旋转通道”。为了保证隔着一万个词元依然能稳定给 <code>&lt;BOS&gt;</code> 打出高正分，网络无法把大数值塞进高频维——举例来说，若把 <code>[10, 0]</code> 放在 $60^\circ/\text{tok}$ 的高频平面上，短短 3 个词<span class="math-paren">（$180^\circ$）</span>后点积就会从 <code>+100</code> 彻底翻转为 <strong><code>-100</code></strong>；而放在 $0.01^\circ/\text{tok}$ 的最慢低频维上，即使跨过 1,000 个词（旋转 $10^\circ$）点积仍维持在 $100\cos 10^\circ \approx \mathbf{+98.5}$。因此网络被迫在最慢低频维固化巨大的向量幅值作为“磁铁锚点”：</p>
 
-<p>$$k_{\text{BOS}} = q_{\text{of}} = [0, 0,\; \mathbf{10, 0}] \implies q_{\text{of}}^\top k_{\text{BOS}} = \mathbf{+100}$$</p>
+<p>$$k_{\text{BOS}} = q_{\text{func}} = [0, 0,\; \mathbf{10, 0}] \implies q_{\text{func}}^\top k_{\text{BOS}} = \mathbf{+100}$$</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -402,7 +409,7 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <p>$$\alpha_{i,j} = \frac{e^{s_{i,j}}}{e^{s_{\text{sink}}} + \sum_{k\le i} e^{s_{i,k}}}$$</p>
 
-<p>其中 $e^{s_{\text{sink}}}$ 就像一个不与任何 token 键向量绑定的“虚拟垃圾桶”，让模型无需在低频通道塞入 <code>[10, 0]</code> 磁铁就能吸纳多余概率质量；第二条路线是在注意力输出端加逐头门控（如 <strong>Qwen Gated Attention</strong>, Qiu et al., 2025 与 Qwen3-Next 在 SDPA 输出后增加 Sigmoid 门控抑制大幅值激活与 Sink 堆积）；第三条路线则是采用<strong>部分旋转（Partial RoPE, p-RoPE）</strong>（理论动机亦见苏剑林<a href="https://spaces.ac.cn/archives/10122" target="_blank" rel="noopener">《RoPE 的底数选择原则》</a>），只旋转高频端的前 $25\%\text{–}50\%$ 维度（如 Qwen3-Next 仅对 25% 维度施加 RoPE，Marin 535B 在局部滑窗采用 50% Half-RoPE），把低频与静态语义彻底留给不旋转通道。</p>
+<p>工程上针对低频劫持主要有三条出路：其一，<strong>GPT-OSS</strong>（OpenAI, 2025）用上述可学习分母偏置 $e^{s_{\text{sink}}}$ 充当“虚拟垃圾桶”，免去在低频通道埋入 <code>[10, 0]</code> 磁铁；其二，<strong>Qwen Gated Attention</strong>（Qiu et al., 2025）与 Qwen3-Next 在 SDPA 输出后加逐头 Sigmoid 门控抑制大幅值 Sink 堆积；其三，<strong>Partial RoPE（p-RoPE）</strong>（见苏剑林<a href="https://spaces.ac.cn/archives/10122" target="_blank" rel="noopener">《RoPE 的底数选择原则》</a>）只旋转高频端 <code>25%–50%</code> 维度，把低频语义彻底留给不旋转通道。</p>
 
 <h3 id="zh-s3-3">3.3 妨碍 MLA 的权重矩阵吸收（Matrix Absorption）<a class="heading-anchor" href="#zh-s3-3" aria-label="复制小节链接">#</a></h3>
 
@@ -426,15 +433,9 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <p>顺着原图右下角的 MLA 模块追踪这两条并行通路（图中带斜线阴影圆圈标出的是<strong>推理期实际需要写入 KV Cache 的张量</strong>）：第一条是右侧的<strong>低秩潜空间主支路</strong>——输入隐藏向量 $\mathbf{h}_t$ 压缩成潜向量 $\mathbf{c}_t^{KV}$（斜线阴影缓存），上投影得到不带旋转的每头键向量 $\{\mathbf{k}_{t,i}^C\}$<span class="math-paren">（$W^{UK}$）</span>与值向量 $\{\mathbf{v}_{t,i}^C\}$<span class="math-paren">（$W^{UV}$）</span>，从而维持 $W^{UK}$ 向查询侧的矩阵吸收；第二条是紧邻其左的<strong>解耦 RoPE 支路</strong>——$\mathbf{h}_t$ 另经线性映射生成一条<strong>跨头共享（MQA 风格）的 64 维向量</strong> $\mathbf{k}_t^R \in \mathbb{R}^{64}$（同样带斜线阴影缓存）并单独施加 RoPE，再与各头的 $\mathbf{k}_{t,i}^C$ 拼接成 $\{[\mathbf{k}_{t,i}^C;\, \mathbf{k}_t^R]\}$，对应查询侧各头独立的 $\{\mathbf{q}_{t,i}^C\}$ 与旋转后的 $\{\mathbf{q}_{t,i}^R\}$ 拼接。这样每个 token 在潜空间缓存之外仅新增 64 个标量。</p>
 
-<h3 id="zh-s3-4">3.4 缺少全局绝对位置锚点<a class="heading-anchor" href="#zh-s3-4" aria-label="复制小节链接">#</a></h3>
-
-<p>纯相对旋转只向注意力层报告两词之间的间距 $m - n$，而未直接给出距离句首 <code>&lt;BOS&gt;</code> 的绝对标尺。打个比方，这就像在黑暗中摸着一根每隔一米打一个结的千结长绳：你能准确数出左右手之间隔了几个结<span class="math-paren">（$m - n$）</span>，却无法直接感知自己此刻捏着的是第 5 个结还是第 995 个结，必须一路摸回绳头起点去推算。</p>
-
-<p>落在具体语言建模任务上，这会直接影响需要全局坐标感知的场景：例如区分文章开头的标题与正文中重复出现的同一句摘要、跟踪长文档当前的阅读进度（处在导言、中段还是结语）。由于网络只能间接借助下三角因果掩码在 <code>&lt;BOS&gt;</code> 处的边界去反推自身序号，模型在各层中更加依赖让 <code>&lt;BOS&gt;</code> 始终保持高可见度——这又反过来强化了前文提到的 <strong>Attention Sink 正反馈循环</strong>。这一连锁反应，也成为<a href="../beyond-rope-nope-conv-kda/?lang=zh">拿掉 RoPE 之后靠什么记位置：NoPE、因果短卷积与 KDA</a> 中多种混合架构在局部滑窗保留 RoPE、却在全局注意力层干脆改用 NoPE 的重要动机。</p>
-
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 248" role="img" aria-label="左：RoPE 远程衰减上界与 &lt;BOS&gt; 锚点占坑；右：MLA 为什么必须拆分 kᴿ 解耦 RoPE">
+    <svg class="tikz-svg" viewBox="0 0 800 248" role="img" aria-label="左：RoPE 余弦叠加衰减曲线与 &lt;BOS&gt; 锚点占坑；右：MLA 为何拆分 kᴿ 解耦 RoPE">
       <defs>
       <marker id="a2f2-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -453,10 +454,10 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       </marker>
     </defs>
       <rect class="tz-outer" x="12" y="12" width="776" height="224" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：RoPE 远程衰减上界与 &lt;BOS&gt; 锚点占坑；右：MLA 为什么必须拆分 kᴿ 解耦 RoPE</text>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：RoPE 余弦叠加衰减曲线与 &lt;BOS&gt; 锚点占坑；右：MLA 为何拆分 kᴿ 解耦 RoPE</text>
 
       <rect class="tz-inner" x="24" y="48" width="366" height="176" rx="12"/>
-      <text class="tz-label" x="207" y="68" text-anchor="middle" font-size="10.5" font-weight="600">① 远程衰减上界与低频占坑</text>
+      <text class="tz-label" x="207" y="68" text-anchor="middle" font-size="10.5" font-weight="600">① 余弦平均衰减曲线与低频占坑</text>
       <line x1="58" y1="166" x2="364" y2="166" stroke="var(--tz-edge-muted)" stroke-width="1" stroke-dasharray="3 3"/>
       <line x1="58" y1="184" x2="366" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
       <line x1="58" y1="78" x2="58" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
@@ -489,8 +490,16 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       <text class="tz-mono" x="731" y="128" text-anchor="middle" font-size="10">q·k + qᴿ·kᴿ</text>
     </svg>
   </div>
-  <figcaption><strong>图 6</strong>：RoPE 远程衰减上界与 &lt;BOS&gt; 锚点占用，以及 MLA 中解耦分支 kᴿ 的吸收路径。</figcaption>
+  <figcaption><strong>图 6</strong>：RoPE 余弦叠加衰减曲线与 &lt;BOS&gt; 锚点占用，以及 MLA 中解耦分支 kᴿ 的吸收路径。</figcaption>
 </figure>
+
+<h3 id="zh-s3-4">3.4 缺少全局绝对位置锚点<a class="heading-anchor" href="#zh-s3-4" aria-label="复制小节链接">#</a></h3>
+
+<p>纯相对旋转只向注意力层报告两词之间的间距 $m - n$，而未直接给出距离句首 <code>&lt;BOS&gt;</code> 的绝对标尺。打个比方，这就像在黑暗中摸着一根每隔一米打一个结的千结长绳：你能准确数出左右手之间隔了几个结<span class="math-paren">（$m - n$）</span>，却无法直接感知自己此刻捏着的是第 5 个结还是第 995 个结，必须一路摸回绳头起点去推算。</p>
+
+<p>落在具体语言建模任务上，缺少全局原点会影响需跟踪文档坐标的场景（如区分标题与正文引用、判断阅读进度）。模型只能间接借助下三角因果掩码在 <code>&lt;BOS&gt;</code> 处的边界反推序号，进而强化 <strong>Attention Sink 正反馈循环</strong>——这也是<a href="../beyond-rope-nope-conv-kda/?lang=zh">拿掉 RoPE 之后靠什么记位置：NoPE、因果短卷积与 KDA</a>中混合架构在全局层改用 NoPE 的重要动机。</p>
+
+<p>若把今天的工业界收敛放到一张工程决策桌上：我倾向于认为，纯粹的“全维低底数 RoPE + 事后外推”已经过时；对于 128K–1M 主流基座，<strong>ABF（大底数预训）配合 <code>25%–50%</code> Partial RoPE</strong>，再叠加 <strong>输出 Sigmoid 门控或 GPT-OSS Sink Bias</strong>，比事后硬改频带更干净，而全局检索层则正加速向 NoPE 或解耦 MLA 迁移。</p>
 
 <hr>
 
@@ -545,7 +554,9 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <p>$$f(q, m) = q_{\mathbb{C}}\, e^{im\theta} \;\Longleftrightarrow\; \begin{pmatrix} q_1' \\ q_2' \end{pmatrix} = \begin{pmatrix} \cos m\theta & -\sin m\theta \\ \sin m\theta & \cos m\theta \end{pmatrix} \begin{pmatrix} q_1 \\ q_2 \end{pmatrix}$$</p>
 
-<p>Across a full attention head (such as $d_{\text{head}} = 128$), coordinates group into $d/2 = 64$ independent 2D planes rotating at hardcoded geometric angular velocities $\theta_i = \mathrm{base}^{-2i/d}$—either in interleaved pairs <code>(2i, 2i+1)</code> (used by RoFormer and MLA) or split-half pairs <code>(i, i+d/2)</code> (common in HuggingFace's <code>rotate_half</code>). Hardcoding a geometric ladder (spanning wavelengths from ~6 tokens to ~54,410 tokens at <code>base=10000</code>, rather than predicting dynamic frequencies per token) gives a zero-parameter multi-scale ruler across every offset. Crucially, <strong>mixing up interleaved and split-half pairing fails silently with zero shape mismatch errors</strong>, quietly corrupting attention geometry—a real integration pitfall highlighted when <strong>DeepSeek-V3.2</strong> noted its Indexer RoPE expects non-interleaved layout while MLA RoPE expects interleaved inputs.</p>
+<p>Across a full attention head (such as $d_{\text{head}} = 128$), coordinates group into $d/2 = 64$ independent 2D planes rotating at hardcoded geometric angular velocities $\theta_i = \mathrm{base}^{-2i/d}$—either in interleaved pairs <code>(2i, 2i+1)</code> (used by RoFormer and MLA) or split-half pairs <code>(i, i+d/2)</code> (common in HuggingFace's <code>rotate_half</code>). Hardcoding a geometric ladder (spanning wavelengths from ~6 to ~54K tokens at <code>base=10000</code>) gives a zero-parameter multi-scale ruler across every offset.</p>
+
+<p>Crucially, <strong>mixing up interleaved and split-half pairing fails silently with zero shape mismatch errors</strong>, quietly corrupting attention geometry—a real integration pitfall highlighted when <strong>DeepSeek-V3.2</strong> noted its Indexer RoPE expects non-interleaved layout while MLA RoPE expects interleaved inputs.</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -710,26 +721,27 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <figure class="tb-lab rope-lab-widget" data-lang-lab="en">
       <div class="tb-lab-head">
-        <span class="tb-lab-badge">Interactive · RoPE Multi-Frequency Clocks</span>
+        <span class="tb-lab-badge">Interactive · RoPE Multi-Frequency Clocks (d=128)</span>
         <div class="tb-lab-modes">
           <button type="button" class="tb-lab-btn" data-rope-mode="orig" aria-pressed="true">Base (4K)</button>
           <button type="button" class="tb-lab-btn" data-rope-mode="pi" aria-pressed="false">PI (/4)</button>
-          <button type="button" class="tb-lab-btn" data-rope-mode="ntk" aria-pressed="false">NTK (×8 base)</button>
+          <button type="button" class="tb-lab-btn" data-rope-mode="ntk" aria-pressed="false">NTK (×4.1 base)</button>
+          <button type="button" class="tb-lab-btn" data-rope-mode="yarn" aria-pressed="false">YaRN (4×)</button>
         </div>
       </div>
       <div class="tb-figure-scroll">
-        <svg class="tikz-svg" viewBox="0 0 760 224" role="img" aria-label="Interactive · RoPE Multi-Frequency Clocks">
+        <svg class="tikz-svg" viewBox="0 0 760 224" role="img" aria-label="Interactive · RoPE Multi-Frequency Clocks (d=128)">
           <rect class="tz-outer" x="8" y="8" width="744" height="208" rx="14"/>
-          <text x="180" y="34" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--ink)">Fast Demo Hand (36.0°/tok)</text>
+          <text x="180" y="34" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">Fastest Pair θ₀ = 1 rad/tok (57.3°)</text>
           <circle cx="180" cy="118" r="56" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5"/>
           <line x1="180" y1="62" x2="180" y2="118" stroke="var(--ink-muted)" stroke-width="1.2" stroke-dasharray="3 3"/>
           <text x="180" y="57" text-anchor="middle" font-size="9.5" fill="var(--ink-muted)">0°</text>
-          <line class="rope-fast-hand" x1="180" y1="118" x2="208.2" y2="79.2" stroke="var(--accent-sage)" stroke-width="3" stroke-linecap="round"/>
+          <line class="rope-fast-hand" x1="180" y1="118" x2="220.4" y2="92.1" stroke="var(--accent-sage)" stroke-width="3" stroke-linecap="round"/>
           <circle cx="180" cy="118" r="4.5" fill="var(--ink)"/>
-          <text class="rope-fast-deg" x="180" y="191" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--accent-sage)">Step angle: 36.0°</text>
+          <text class="rope-fast-deg" x="180" y="191" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--accent-sage)">Step angle: 57.3°</text>
           <text class="rope-fast-note" x="180" y="207" text-anchor="middle" font-size="10" fill="var(--ink-secondary)">Adjacent tokens separated cleanly</text>
 
-          <text x="560" y="34" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--ink)">Slowest Plane (θ_last, 2× visual angle)</text>
+          <text x="560" y="34" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">Slowest Pair θ₆₃ = 0.0066°/tok (2× visual angle)</text>
           <circle cx="560" cy="118" r="56" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5"/>
           <line x1="560" y1="62" x2="560" y2="118" stroke="var(--ink-muted)" stroke-width="1.2" stroke-dasharray="3 3"/>
           <text x="560" y="57" text-anchor="middle" font-size="9.5" fill="var(--ink-muted)">0°</text>
@@ -747,7 +759,7 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
         <button type="button" class="tb-lab-btn" data-rope-jump="16384">16K Extrap</button>
         <span class="tb-lab-readout is-safe rope-status">Within 4K training arc</span>
       </div>
-      <figcaption><strong>Figure 3</strong>: Drag m or switch PI / NTK modes to inspect how fast and slow rotation angles behave.</figcaption>
+      <figcaption><strong>Figure 3</strong>: Drag position m or switch PI / NTK / YaRN (d=128, 4x scale) to inspect θ₀ vs. θ₆₃ rotation angles and attention temperature.</figcaption>
     </figure>
 
 <hr>
@@ -760,15 +772,19 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <p>A natural puzzle arises right at the cosine formula: each individual rotation plane contributes $\cos(\Delta\theta_i)$, which is strictly periodic—so why doesn't the inner product simply oscillate back up at large distances instead of decaying?</p>
 
-<p>For aligned vectors across bands <span class="math-paren">($q = k = \mathbf{1}$)</span>, the rotated score sums $\sum_i \cos(\Delta \theta_i)$. A three-band trace shows the cancellation mechanism immediately: at $\Delta = 0$, all three terms align at $0^\circ$ and sum to $\cos 0^\circ + \cos 0^\circ + \cos 0^\circ = \mathbf{+3}$; once $\Delta$ separates their phases to $60^\circ, 180^\circ, 300^\circ$, the sum collapses to $\cos 60^\circ + \cos 180^\circ + \cos 300^\circ = 0.5 - 1.0 + 0.5 = \mathbf{0}$. Across 64 geometric rates, larger $\Delta$ spreads phases further out of alignment, yielding a decaying upper bound via Abel summation.</p>
+<p>For aligned weights $h_i$ across bands, the rotated inner product reads $\mathrm{Re}\!\sum_{i=0}^{d/2-1} h_i e^{i\Delta\theta_i}$. At $\Delta = 0$, three sample bands align at $0^\circ$ to sum to $\mathbf{+3}$; once $\Delta$ separates phases to $60^\circ, 180^\circ, 300^\circ$, the sum cancels to $0.5 - 1.0 + 0.5 = \mathbf{0}$. Defining partial phase sums $S_k = \sum_{j=0}^{k} e^{i\Delta\theta_j}$, <strong>Abel summation by parts</strong> isolates weight differences from phase cancellation:</p>
 
-<p>Barbero et al. (2024) clarify two important refinements: first, finite discrete frequencies prevent strictly monotonic decay everywhere, and specific distance counterexamples can be constructed; second, trained transformers specialize RoPE bands—high-frequency dims drive sharp local positional heads, whereas slow-frequency dims carry non-trivial semantic content alongside distance decay. Combining this <strong>near-range RoPE boost</strong> with the <strong><code>&lt;BOS&gt;</code> sink</strong> examined next explains the classic <strong>Lost in the Middle</strong> profile (Liu et al., 2023): the beginning of a prompt captures heavy <code>&lt;BOS&gt;</code> sink mass and the tail enjoys local RoPE alignment, leaving facts buried in the middle comparatively under-attended.</p>
+<p>$$\sum_{i=0}^{d/2-1} h_i e^{i\Delta\theta_i} = h_{d/2-1} S_{d/2-1} - \sum_{i=0}^{d/2-2} (h_{i+1} - h_i)\, S_i$$</p>
+
+<p>Because larger $\Delta$ keeps the geometric phase sums $S_i$ bounded, the overall envelope decays with distance.</p>
+
+<p>Barbero et al. (2024) clarify two important refinements: first, finite discrete frequencies prevent strictly monotonic decay everywhere, and specific rebound distances exist; second, trained models specialize bands—fast planes drive local syntax while slow planes carry high-level semantics alongside decay, combining with <code>&lt;BOS&gt;</code> sinks to produce the <strong>Lost in the Middle</strong> U-curve (Liu et al., 2023).</p>
 
 <h3 id="en-s3-2">3.2 Attention Sinks Crowd Slow Semantic Channels (and Partial RoPE)<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
 
 <p>Because Softmax weights sum to $1$ under causal masking, functional tokens requiring little context dump spare probability mass onto <code>&lt;BOS&gt;</code> at position $0$ (Xiao et al., 2023)—a mechanism rooted in causal Softmax normalization rather than RoPE alone, so it also appears in NoPE layers. Standard full-head RoPE compounds the problem because it rotates the exact same 128 semantic coordinates in-place without appending separate unrotated slots. A fast $60^\circ/\text{tok}$ plane cannot hold a long-range anchor because <code>[10, 0]</code> rotates by $180^\circ$ in just 3 tokens, flipping from <code>+100</code> to <strong><code>-100</code></strong>; a slow $0.01^\circ/\text{tok}$ plane rotates only $10^\circ$ over 1,000 tokens, staying at $100\cos 10^\circ \approx \mathbf{+98.5}$. Thus the network packs massive anchor magnitudes into the slowest dimensions:</p>
 
-<p>$$k_{\text{BOS}} = q_{\text{of}} = [0, 0,\; \mathbf{10, 0}] \implies q_{\text{of}}^\top k_{\text{BOS}} = \mathbf{+100}$$</p>
+<p>$$k_{\text{BOS}} = q_{\text{func}} = [0, 0,\; \mathbf{10, 0}] \implies q_{\text{func}}^\top k_{\text{BOS}} = \mathbf{+100}$$</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -780,13 +796,13 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <p>Comparing panels <strong>(b)</strong> and <strong>(d)</strong> shows why those slow-channel sinks matter operationally: in <strong>(b) Window Attention</strong>, evicting the initial tokens from the cache collapses long-text perplexity to <strong><code>PPL: 5158</code></strong>; in <strong>(d) StreamingLLM</strong>, keeping just the yellow initial <strong>Attention Sink</strong> tokens alongside the $L$-token sliding window restores <strong><code>PPL: 5.40</code></strong> at $O(TL)$ cost—matching sliding-window recomputation (<code>5.43</code> in panel c) without recomputing history, because those slow-rotating initial sinks stabilize Softmax normalization across the sequence.</p>
 
-<p>A full <strong>4D "magnet hijack" example</strong> illustrates the collateral damage on semantic recall. Let dims <code>(0, 1)</code> serve as fast syntactic coordinates and dims <code>(2, 3)</code> serve as slow semantic coordinates occupied by $k_{\text{BOS}} = [0, 0, 10, 0]$. Suppose <code>&quot;Zhang San&quot;</code> at position <code>1000</code> stores $k_{\text{ZS}} = [0, 0, 2, 0]$, and at position <code>1002</code> the pronoun <code>&quot;he&quot;</code> emits query $q_{\text{he}} = [0, 0, 2, 0]$. Across $\Delta = 2$, the genuine coreference logit is only $q_{\text{he}}^\top k_{\text{ZS}} = \mathbf{+4}$, whereas <code>&lt;BOS&gt;</code> in the near-zero slow-rotation regime scores $q_{\text{he}}^\top k_{\text{BOS}} \approx \mathbf{+20}$—hijacking Softmax probability away from the real referent.</p>
+<p>A full <strong>4D "magnet hijack" example</strong> illustrates the collateral damage on semantic recall. Let dims <code>(0, 1)</code> serve as fast syntactic coordinates and dims <code>(2, 3)</code> serve as slow semantic coordinates occupied by $k_{\text{BOS}} = [0, 0, 10, 0]$. Suppose <code>&quot;Alice&quot;</code> at position <code>1000</code> stores $k_{\text{Alice}} = [0, 0, 2, 0]$, and at position <code>1002</code> the pronoun <code>&quot;she&quot;</code> emits query $q_{\text{she}} = [0, 0, 2, 0]$. Across $\Delta = 2$, the genuine coreference logit is only $q_{\text{she}}^\top k_{\text{Alice}} = \mathbf{+4}$, whereas <code>&lt;BOS&gt;</code> scores $q_{\text{she}}^\top k_{\text{BOS}} \approx \mathbf{+20}$—hijacking Softmax probability away from the real referent.</p>
 
-<p>Recent architectures address this interference along three routes: <strong>GPT-OSS</strong> (OpenAI, 2025) adds a learnable scalar sink logit $s_{\text{sink}}$ directly in the Softmax denominator,</p>
+<p>Recent architectures address this along three routes: <strong>GPT-OSS</strong> (OpenAI, 2025) places a learnable scalar sink logit $s_{\text{sink}}$ directly in the Softmax denominator,</p>
 
 <p>$$\alpha_{i,j} = \frac{e^{s_{i,j}}}{e^{s_{\text{sink}}} + \sum_{k\le i} e^{s_{i,k}}}$$</p>
 
-<p>so $e^{s_{\text{sink}}}$ absorbs idle probability mass without hijacking any key coordinates; <strong>Qwen Gated Attention</strong> (Qiu et al., 2025) and <strong>Qwen3-Next</strong> insert a per-head sigmoid output gate right after SDPA to suppress massive sink activations; and <strong>Partial RoPE (<code>p-RoPE</code>)</strong> (also analyzed in Su's <a href="https://spaces.ac.cn/archives/10122" target="_blank" rel="noopener">base-selection note</a>) rotates only the fastest $25\%\text{–}50\%$ of head dimensions (e.g., 25% RoPE in Qwen3-Next and 50% Half-RoPE on local SWA in Marin 535B), reserving slow dimensions for unrotated semantic matching.</p>
+<p>so $e^{s_{\text{sink}}}$ absorbs idle probability mass cleanly; <strong>Qwen Gated Attention</strong> (Qiu et al., 2025) and <strong>Qwen3-Next</strong> add a per-head sigmoid output gate right after SDPA to suppress sink spikes; and <strong>Partial RoPE (<code>p-RoPE</code>)</strong> (see Su's <a href="https://spaces.ac.cn/archives/10122" target="_blank" rel="noopener">base-selection note</a>) rotates only the fastest $25\%\text{–}50\%$ dimensions, reserving slow dimensions for unrotated semantic matching.</p>
 
 <h3 id="en-s3-3">3.3 Breaking Matrix Absorption in MLA<a class="heading-anchor" href="#en-s3-3" aria-label="Copy section link">#</a></h3>
 
@@ -810,15 +826,9 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
 <p>Tracing the bottom-right MLA panel in the diagram above (where hatched circles mark tensors <strong>cached during inference</strong>) shows how the two parallel KV paths work: first, the <strong>compressed latent branch</strong> projects input hidden state $\mathbf{h}_t$ to $\mathbf{c}_t^{KV}$ (cached), then up-projects unrotated per-head keys $\{\mathbf{k}_{t,i}^C\}$ <span class="math-paren">($W^{UK}$)</span> and values $\{\mathbf{v}_{t,i}^C\}$ <span class="math-paren">($W^{UV}$)</span> so $W^{UK}$ remains absorbable into the query weights; second, the separate <strong>Decoupled RoPE branch</strong> projects $\mathbf{h}_t$ to a <strong>head-shared (MQA-style) vector $\mathbf{k}_t^R \in \mathbb{R}^{64}$</strong> (also cached alongside $\mathbf{c}_t^{KV}$), applies RoPE, and concatenates it onto every head to form $\{[\mathbf{k}_{t,i}^C;\, \mathbf{k}_t^R]\}$, paired with per-head rotated $\{\mathbf{q}_{t,i}^R\}$ concatenated onto $\{\mathbf{q}_{t,i}^C\}$. Relative positioning thus costs only 64 extra scalars per token in the shared cache.</p>
 
-<h3 id="en-s3-4">3.4 No Direct Sequence-Start Reference<a class="heading-anchor" href="#en-s3-4" aria-label="Copy section link">#</a></h3>
-
-<p>Finally, pure relative rotation reports only pairwise spacing $m - n$ rather than absolute distance from sequence start. Think of holding a rope with 1,000 evenly spaced knots in the dark: feeling the span between your two hands tells you how many knots separate them <span class="math-paren">($m - n$)</span>, not whether you are near knot #5 or knot #995.</p>
-
-<p>In language modeling, that missing global anchor complicates tasks sensitive to document coordinates—distinguishing an opening document title from an identical sentence quoted mid-body, or tracking global narrative pacing between introduction and conclusion. Because the network must infer absolute indices indirectly from the causal mask boundary at <code>&lt;BOS&gt;</code>, every layer relies even more heavily on keeping <code>&lt;BOS&gt;</code> highly visible, closing the feedback loop that reinforces Attention Sinks. This cascade of limits directly motivates hybrid architectures that drop RoPE completely on global attention layers in favor of <strong>NoPE</strong>, examined in <a href="../beyond-rope-nope-conv-kda/">What Replaces RoPE? Implicit Position in NoPE, Short Conv, and KDA</a>.</p>
-
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 248" role="img" aria-label="Left: RoPE Long-Range Bound &amp; &lt;BOS&gt; Sink Load; Right: MLA Decoupled RoPE">
+    <svg class="tikz-svg" viewBox="0 0 800 248" role="img" aria-label="Left: RoPE Cosine-Sum Decay &amp; &lt;BOS&gt; Sink Load; Right: MLA Decoupled RoPE">
       <defs>
       <marker id="a2f2-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -837,10 +847,10 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       </marker>
     </defs>
       <rect class="tz-outer" x="12" y="12" width="776" height="224" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: RoPE Long-Range Bound &amp; &lt;BOS&gt; Sink Load; Right: MLA Decoupled RoPE</text>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: RoPE Cosine-Sum Decay &amp; &lt;BOS&gt; Sink Load; Right: MLA Decoupled RoPE</text>
 
       <rect class="tz-inner" x="24" y="48" width="366" height="176" rx="12"/>
-      <text class="tz-label" x="207" y="68" text-anchor="middle" font-size="10.5" font-weight="600">1. Long-Range Upper Bound vs. Distance</text>
+      <text class="tz-label" x="207" y="68" text-anchor="middle" font-size="10.5" font-weight="600">1. Cosine-Sum Decay Curve vs. Distance</text>
       <line x1="58" y1="166" x2="364" y2="166" stroke="var(--tz-edge-muted)" stroke-width="1" stroke-dasharray="3 3"/>
       <line x1="58" y1="184" x2="366" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
       <line x1="58" y1="78" x2="58" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
@@ -873,8 +883,16 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       <text class="tz-mono" x="731" y="128" text-anchor="middle" font-size="10">q·k + qᴿ·kᴿ</text>
     </svg>
   </div>
-  <figcaption><strong>Figure 6</strong>: RoPE long-range decay upper bound alongside MLA's decoupled RoPE branch.</figcaption>
+  <figcaption><strong>Figure 6</strong>: RoPE cosine-sum decay curve alongside MLA's decoupled RoPE branch.</figcaption>
 </figure>
+
+<h3 id="en-s3-4">3.4 No Direct Sequence-Start Reference<a class="heading-anchor" href="#en-s3-4" aria-label="Copy section link">#</a></h3>
+
+<p>Finally, pure relative rotation reports only pairwise spacing $m - n$ rather than absolute distance from sequence start. Think of holding a rope with 1,000 evenly spaced knots in the dark: feeling the span between your two hands tells you how many knots separate them <span class="math-paren">($m - n$)</span>, not whether you are near knot #5 or knot #995.</p>
+
+<p>In language modeling, that missing global anchor complicates coordinate-sensitive tasks—distinguishing an opening title from a mid-body quote or tracking narrative position. Because each layer infers absolute indices indirectly from <code>&lt;BOS&gt;</code>, it reinforces the <strong>Attention Sink feedback loop</strong>—motivating hybrid architectures that drop RoPE completely on global layers in favor of <strong>NoPE</strong>, examined in <a href="../beyond-rope-nope-conv-kda/">What Replaces RoPE? Implicit Position in NoPE, Short Conv, and KDA</a>.</p>
+
+<p>Practically speaking, pure full-head low-base RoPE with post-hoc scaling looks increasingly obsolete for 128K–1M backbones. Pairing <strong>ABF high-base pretraining with <code>25%–50%</code> Partial RoPE</strong> and a dedicated sink-mitigation mechanism (output sigmoid gates or learnable sink logits) is far cleaner than retrofitting frequencies after training, while global retrieval layers keep shifting toward NoPE or decoupled MLA.</p>
 
 <hr>
 
@@ -1024,7 +1042,7 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
         var m = Number(posSlider.value);
         posVal.textContent = String(m);
 
-        var fastStep = mode === "pi" ? 9.0 : 36.0;
+        var fastStep = mode === "pi" ? (57.3 / 4) : 57.3;
         var slowPerToken = mode === "orig" ? 0.006616 : 0.001654;
         var slowDeg = m * slowPerToken;
         var isOod = slowDeg > 27.2;
@@ -1041,23 +1059,25 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
         if (isEn) {
           fastDegEl.textContent = "Step angle: " + fastStep.toFixed(1) + "°";
-          fastNoteEl.textContent = mode === "pi" ? "4x smaller step; local syntax blurs" : "Adjacent tokens separated cleanly";
+          fastNoteEl.textContent = mode === "pi" ? "4x smaller step; local syntax blurs" : (mode === "yarn" ? "High bands intact + temp 1/√t = 1.14" : "Adjacent tokens separated cleanly");
           slowDegEl.textContent = "Cumulative: " + slowDeg.toFixed(1) + "°";
           slowNoteEl.textContent = isOod ? "Beyond 0°–27.1° trained arc" : "Inside 0°–27.1° trained arc";
           statusEl.className = "tb-lab-readout rope-status";
           if (isOod) { statusEl.classList.add("is-ood"); statusEl.textContent = "Slow hand OOD beyond 4K"; }
           else if (mode === "pi") { statusEl.classList.add("is-blur"); statusEl.textContent = "Slow safe; fast hand 4x compressed"; }
-          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "Fast sharp + slow inside 4K arc"; }
+          else if (mode === "yarn") { statusEl.classList.add("is-safe"); statusEl.textContent = "YaRN: band ramp + √(1/t)=1.14"; }
+          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "NTK ×4.1 base: slow back in arc"; }
           else { statusEl.classList.add("is-safe"); statusEl.textContent = "Within 4K training arc"; }
         } else {
           fastDegEl.textContent = "每词夹角：" + fastStep.toFixed(1) + "°";
-          fastNoteEl.textContent = mode === "pi" ? "夹角缩窄 4 倍，近邻区分度下降" : "相邻两词清晰可分";
+          fastNoteEl.textContent = mode === "pi" ? "夹角缩窄 4 倍，近邻区分度下降" : (mode === "yarn" ? "保留高频原速 + 温度 1/√t = 1.14" : "相邻两词清晰可分");
           slowDegEl.textContent = "累计角度：" + slowDeg.toFixed(1) + "°";
           slowNoteEl.textContent = isOod ? "超出训练角度区间 (>27.1°)" : "仍在 0°~27.1° 已知弧段内";
           statusEl.className = "tb-lab-readout rope-status";
           if (isOod) { statusEl.classList.add("is-ood"); statusEl.textContent = "低频角度越出 4K 训练区间"; }
           else if (mode === "pi") { statusEl.classList.add("is-blur"); statusEl.textContent = "低频安全，高频夹角缩小 4 倍"; }
-          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "高频保持原速 + 低频回到 4K 区间"; }
+          else if (mode === "yarn") { statusEl.classList.add("is-safe"); statusEl.textContent = "YaRN 分段斜坡 + 温度 1.14"; }
+          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "NTK ×4.1 base：低频回到 4K 区间"; }
           else { statusEl.classList.add("is-safe"); statusEl.textContent = "4K 训练范围内"; }
         }
         fastDegEl.setAttribute("fill", mode === "pi" ? "var(--accent-amber)" : "var(--accent-sage)");
@@ -1098,7 +1118,7 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       var st = lab.querySelector(".act-status");
 
       function upd() {
-        var h1 = Number(h1s.value), h2 = Number(h2s.value), eps = 0.05;
+        var h1 = Number(h1s.value), h2 = Number(h2s.value), eps = 0.01;
         h1v.textContent = h1.toFixed(2); h2v.textContent = h2.toFixed(2);
         var sum2 = h1 + h2, N = 3, R = 0;
         if (h1 >= 1 - eps) { N = 1; R = 1 - 0; }
@@ -1116,9 +1136,9 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
         etb.setAttribute("width", String(Math.round(et * 60))); ett.textContent = et.toFixed(2);
 
         st.className = "tb-lab-readout act-status";
-        if (Math.abs(sum2 - (1 - eps)) < 0.03) {
+        if (Math.abs(sum2 - (1 - eps)) < 0.025) {
           st.classList.add("is-ood");
-          st.textContent = isEn ? ("On N=2 cliff (h1+h2=" + sum2.toFixed(2) + ", ∂ρ/∂h_N=0)") : ("处于 N=2 断崖边界 (h₁+h₂=" + sum2.toFixed(2) + ")");
+          st.textContent = isEn ? ("On N=2 cliff (h1+h2=" + sum2.toFixed(2) + ", ∂ρ/∂h_N=0)") : ("处于 N=2 断崖临界 (h₁+h₂=" + sum2.toFixed(2) + ")");
         } else {
           st.classList.add("is-safe");
           st.textContent = isEn ? ("ACT ρ=" + rho.toFixed(2) + " vs Ponder E[T]=" + et.toFixed(2)) : ("ACT ρ=" + rho.toFixed(2) + " vs Ponder E[T]=" + et.toFixed(2));
@@ -1127,9 +1147,10 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       lab.querySelectorAll("[data-act-preset]").forEach(function (b) {
         b.addEventListener("click", function () {
           var m = b.getAttribute("data-act-preset");
-          if (m === "before") { h1s.value = "0.45"; h2s.value = "0.49"; }
-          else if (m === "after") { h1s.value = "0.45"; h2s.value = "0.51"; }
+          if (m === "before") { h1s.value = "0.45"; h2s.value = "0.53"; }
+          else if (m === "after") { h1s.value = "0.45"; h2s.value = "0.55"; }
           else { h1s.value = "0.35"; h2s.value = "0.40"; }
+          lab.querySelectorAll("[data-act-preset]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
           upd();
         });
       });
@@ -1140,9 +1161,9 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       var isEn = lab.getAttribute("data-lang-lab") === "en";
       var model = "llama8b", fp8 = false;
       var specs = {
-        llama8b: { P: 8.03, L: 32, kv: 8, hd: 128, mla: 0 },
-        llama70b: { P: 70.6, L: 80, kv: 8, hd: 128, mla: 0 },
-        dsv3: { P: 671.0, L: 61, kv: 1, hd: 576, mla: 1 }
+        llama8b: { P: 8.03, Pact: 8.03, L: 32, kv: 8, hd: 128, mla: 0 },
+        llama70b: { P: 70.6, Pact: 70.6, L: 80, kv: 8, hd: 128, mla: 0 },
+        dsv3: { P: 671.0, Pact: 37.0, L: 61, kv: 1, hd: 576, mla: 1 }
       };
       var bs = lab.querySelector(".vram-b-slider"), ss = lab.querySelector(".vram-s-slider"), rs = lab.querySelector(".vram-r-slider");
       var bv = lab.querySelector(".vram-b-val"), sv = lab.querySelector(".vram-s-val"), rv = lab.querySelector(".vram-r-val");
@@ -1150,8 +1171,8 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       var bl = lab.querySelector(".vram-bar-lbl"), cl = lab.querySelector(".vram-cross-lbl"), ll = lab.querySelector(".vram-loop-lbl"), st = lab.querySelector(".vram-status");
 
       function upd() {
-        var B = Number(bs.value), Sk = Number(ss.value), S = Sk * 1024, R = Number(rs.value);
-        bv.textContent = String(B); sv.textContent = Sk + "K"; rv.textContent = String(R);
+        var B = Number(bs.value), Sk = Number(ss.value), S = Sk * 1024, K = Number(rs.value);
+        bv.textContent = String(B); sv.textContent = Sk + "K"; rv.textContent = String(K);
         var sp = specs[model], bw = fp8 ? 1 : 2, bkv = fp8 ? 1 : 2;
         var w_gb = sp.P * bw, w_gib = (sp.P * 1e9 * bw) / (1024 ** 3);
         var kappa = sp.mla ? sp.L * 576 * bkv : 2 * sp.L * sp.kv * sp.hd * bkv;
@@ -1159,12 +1180,14 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
         var tot = Math.max(w_gib + kv_gib, 0.1);
         var w_px = Math.max(8, Math.round((w_gib / tot) * 696)), kv_px = Math.max(8, Math.round((kv_gib / tot) * 696));
         wb.setAttribute("width", String(w_px)); kvb.setAttribute("x", String(28 + w_px + 2)); kvb.setAttribute("width", String(kv_px));
-        var cross_k = Math.round(((sp.P * 1e9 * bw) / kappa) / 1000);
-        bl.textContent = (isEn ? "Weights: " : "权重: ") + w_gib.toFixed(1) + " GiB (" + w_gb.toFixed(1) + " GB SI) · KV: " + kv_gib.toFixed(1) + " GiB · Total: " + (w_gib + kv_gib).toFixed(1) + " GiB";
-        cl.textContent = (isEn ? "KV Crossover (B·S)* ≈ " : "KV 交叉点 (B·S)* ≈ ") + cross_k.toLocaleString() + "K tokens";
-        var loop_gb = w_gb;
-        ll.textContent = isEn ? ("Batch=1 Loop R=" + R + " exceeds 50 MB L2 → still reads ~" + loop_gb.toFixed(1) + " GB/tok from HBM (vs " + (w_gb / R).toFixed(1) + " GB checkpoint)")
-                              : ("单请求 Loop R=" + R + " 权重远超 50 MB L2 → 仍须从 HBM 读取约 " + loop_gb.toFixed(1) + " GB/词（静态权重占 " + (w_gb / R).toFixed(1) + " GB）");
+        var cross_k = Math.round(((sp.P * 1e9 * bw) / kappa) / 1024);
+        bl.textContent = (isEn ? "Weights: " : "权重: ") + w_gib.toFixed(2) + " GiB (" + w_gb.toFixed(1) + " GB SI) · KV: " + kv_gib.toFixed(2) + " GiB · Total: " + (w_gib + kv_gib).toFixed(2) + " GiB";
+        cl.textContent = (isEn ? "KV Crossover (B·S)* ≈ " : "KV 交叉点 (B·S)* ≈ ") + cross_k.toLocaleString() + (isEn ? "K binary tokens" : "K 二进制词元");
+        var act_gb = sp.Pact * bw;
+        var core_gb = act_gb / K;
+        var moe_note = model === "dsv3" ? (isEn ? " [37B active MoE]" : " [37B 激活专家]") : "";
+        ll.textContent = isEn ? ("Batch=1 Loop K=" + K + moe_note + " (core " + core_gb.toFixed(2) + " GB > 50 MB L2) → reads ~" + act_gb.toFixed(1) + " GB/tok from HBM")
+                              : ("单请求 Loop K=" + K + moe_note + "（共享核 " + core_gb.toFixed(2) + " GB > 50 MB L2）→ 仍须从 HBM 读取约 " + act_gb.toFixed(1) + " GB/词");
         st.className = "tb-lab-readout vram-status";
         if (kv_gib > w_gib) { st.classList.add("is-ood"); st.textContent = isEn ? "KV > Weights" : "KV 反超权重"; }
         else { st.classList.add("is-safe"); st.textContent = isEn ? "Weights dominate" : "静态权重主导"; }
@@ -1192,17 +1215,22 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       var bs = lab.querySelector(".roof-b-slider"), as = lab.querySelector(".roof-a-slider");
       var bv = lab.querySelector(".roof-b-val"), av = lab.querySelector(".roof-a-val");
       var df = lab.querySelector(".roof-dot-full"), ds = lab.querySelector(".roof-dot-skip");
+      var rline = lab.querySelector(".roof-line");
       var rl = lab.querySelector(".roof-ridge-line"), rtx = lab.querySelector(".roof-ridge-txt");
       var hb = lab.querySelector(".roof-hbm-bar"), cb = lab.querySelector(".roof-comp-bar"), sb = lab.querySelector(".roof-skip-bar");
       var stx = lab.querySelector(".roof-speed-txt"), st = lab.querySelector(".roof-status");
 
       function bx(b) { return 64 + (Math.log10(Math.max(1, b)) / Math.log10(1024)) * 296; }
-      function py(b, crit) { var r = Math.min(1, b / crit); return 132 - Math.pow(r, 0.35) * 84; }
+      function py(b, crit) {
+        var dec = Math.min(3.0, Math.max(0.0, Math.log10(crit / Math.max(1, b))));
+        return 48 + dec * (92.0 / 3.0);
+      }
 
       function upd() {
         var B = Number(bs.value), alpha = Number(as.value), aB = alpha * B, c = cfgs[hw];
         bv.textContent = String(B); av.textContent = alpha.toFixed(2);
-        var rx = bx(c.crit);
+        var rx = bx(c.crit), y1 = py(1, c.crit);
+        if (rline) rline.setAttribute("points", "64," + y1.toFixed(1) + " " + rx.toFixed(1) + ",48 360,48");
         rl.setAttribute("x1", rx.toFixed(1)); rl.setAttribute("x2", rx.toFixed(1));
         rtx.setAttribute("x", rx.toFixed(1)); rtx.textContent = "B_crit = " + c.crit;
         df.setAttribute("cx", bx(B).toFixed(1)); df.setAttribute("cy", py(B, c.crit).toFixed(1));
@@ -1239,6 +1267,8 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
 
     document.querySelectorAll(".pcie-lab-widget").forEach(function (lab) {
       var isEn = lab.getAttribute("data-lang-lab") === "en";
+      var pmode = "decode";
+      var mtitle = lab.querySelector(".pcie-mode-title");
       var ts = lab.querySelector(".pcie-t-slider"), ss = lab.querySelector(".pcie-s-slider");
       var tv = lab.querySelector(".pcie-t-val"), sv = lab.querySelector(".pcie-s-val");
       var gb = lab.querySelector(".pcie-gpu-bar"), gtx = lab.querySelector(".pcie-gpu-txt");
@@ -1250,18 +1280,26 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
         var T = Number(ts.value), shadow = Number(ss.value);
         tv.textContent = String(T); sv.textContent = String(shadow);
         var bytes = T * 1024 * 2;
-        var wire_us = (bytes / (50 * 1e9)) * 1e6;
-        var ddr_us = (bytes / (10 * 1e9)) * 1e6;
+        var nvlink_us = pmode === "tp8" ? 36.0 : 0.0;
+        var ddr_bw_gbs = pmode === "dp8" ? 2.5 : 15.0;
+        var wire_us = (bytes / (50 * 1e9)) * 1e6 + nvlink_us;
+        var ddr_us = (bytes / (ddr_bw_gbs * 1e9)) * 1e6;
         var tot_us = wire_us + ddr_us;
         var mx = Math.max(shadow, tot_us, 500);
-        var gw = Math.max(12, Math.round((shadow / mx) * 440));
-        var ww = Math.max(6, Math.round((wire_us / mx) * 440));
-        var dw = Math.max(8, Math.round((ddr_us / mx) * 440));
+        var gw = Math.max(12, Math.round((shadow / mx) * 400));
+        var ww = Math.max(6, Math.round((wire_us / mx) * 400));
+        var dw = Math.max(8, Math.round((ddr_us / mx) * 400));
         gb.setAttribute("width", String(gw)); gtx.setAttribute("x", String(160 + gw)); gtx.textContent = shadow + " μs";
         wb.setAttribute("width", String(ww)); wtx.setAttribute("x", String(160 + ww));
-        wtx.textContent = wire_us.toFixed(1) + " μs (" + (bytes / 1048576).toFixed(2) + " MiB @ 50 GB/s)";
+        var wire_lbl = (bytes / 1048576).toFixed(2) + " MiB @ 50 GB/s" + (nvlink_us > 0 ? " + 36 μs NVLink" : "");
+        wtx.textContent = wire_us.toFixed(1) + " μs (" + wire_lbl + ")";
         db.setAttribute("width", String(dw)); dtx.setAttribute("x", String(160 + dw));
-        dtx.textContent = "~" + Math.round(ddr_us) + " μs random gather → Total ~" + Math.round(tot_us) + " μs";
+        dtx.textContent = "~" + Math.round(ddr_us) + " μs DDR5 (" + ddr_bw_gbs.toFixed(1) + " GB/s) → Total ~" + Math.round(tot_us) + " μs";
+        if (mtitle) {
+          if (pmode === "tp8") mtitle.textContent = isEn ? "TP=8: Shared input_ids (1/8 Host Gather + NVLink AllGather)" : "TP=8：同输入分片 1/8 PCIe 拉取 + NVLink AllGather";
+          else if (pmode === "dp8") mtitle.textContent = isEn ? "DP=8: 8 Independent Requests Contending on Host DDR5 (2.5 GB/s/rank)" : "DP=8：8 路独立请求争夺主机 DDR5 通道（单卡跌至 ~2.5 GB/s）";
+          else mtitle.textContent = isEn ? "GPU Compute Shadow vs. CPU DDR5 Random Gather + PCIe Gen5 H2D" : "GPU 计算遮盖窗口 vs. CPU DDR5 随机 Gather + PCIe Gen5 单向 H2D";
+        }
         st.className = "tb-lab-readout pcie-status";
         if (tot_us <= shadow) {
           st.classList.add("is-safe");
@@ -1273,15 +1311,18 @@ v = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>,
       }
       lab.querySelectorAll("[data-pcie-preset]").forEach(function (b) {
         b.addEventListener("click", function () {
-          var m = b.getAttribute("data-pcie-preset");
-          if (m === "decode") { ts.value = "64"; ss.value = "800"; }
-          else if (m === "chunk") { ts.value = "2048"; ss.value = "1600"; }
-          else { ts.value = "8192"; ss.value = "5800"; }
+          pmode = b.getAttribute("data-pcie-preset");
+          if (pmode === "decode") { ts.value = "64"; ss.value = "300"; }
+          else if (pmode === "tp8") { ts.value = "1024"; ss.value = "800"; }
+          else if (pmode === "dp8") { ts.value = "8192"; ss.value = "5800"; }
+          else { ts.value = "100000"; ss.value = "5800"; }
           lab.querySelectorAll("[data-pcie-preset]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
           upd();
         });
       });
-      ts.addEventListener("input", upd); ss.addEventListener("input", upd); upd();
+      ts.addEventListener("input", function () { pmode = "custom"; upd(); });
+      ss.addEventListener("input", upd);
+      upd();
     });
 
   });

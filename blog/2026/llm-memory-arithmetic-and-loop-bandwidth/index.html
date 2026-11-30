@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261130j" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261130j" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261130k" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261130k" defer></script>
   <title>Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode · Feiyang Liu</title>
   <meta name="description" content="SI decimal vs binary GiB allocation, 2T MoE TP/EP sharding, 3-regime KV crossovers, and the L2 limit on looped decode.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130j">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130k">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode", "alternativeHeadline": "大模型推理显存算术：TP/EP 分片、KV 交叉点与循环解码带宽", "description": "Reconciling decimal parameter footprints against binary PyTorch GiB allocation, sizing 2T MoE across TP/EP/DCP and PD disaggregation, mapping 3-regime KV crossover points, and deriving the L2-eviction bound on batch-1 looped decoding.", "datePublished": "2026-11-28T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/llm-memory-arithmetic-and-loop-bandwidth/"}, "image": ["https://zaychikliu.github.io/assets/img/og/llm-memory-arithmetic-and-loop-bandwidth.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["MoE", "LoopLM", "TP/EP", "KV Cache", "HBM Bandwidth"]}</script>
 </head>
 <body>
@@ -51,7 +51,7 @@
   <header class="post-head">
     <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
     <h1 id="post-title">Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode</h1>
-    <p class="post-meta" data-date-en="28 November 2026" data-date-zh="2026 年 11 月 28 日" data-updated-en="Updated Nov 30, 2026" data-updated-zh="更新于 2026 年 11 月 30 日" data-read-en="11 min read" data-read-zh="约 12 分钟"><time datetime="2026-11-28">28 November 2026</time> · Updated Nov 30, 2026 · 11 min read</p>
+    <p class="post-meta" data-date-en="28 November 2026" data-date-zh="2026 年 11 月 28 日" data-updated-en="Updated Nov 30, 2026" data-updated-zh="更新于 2026 年 11 月 30 日" data-read-en="12 min read" data-read-zh="约 12 分钟"><time datetime="2026-11-28">28 November 2026</time> · Updated Nov 30, 2026 · 12 min read</p>
     <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a> <a class="post-tag-pill" href="../../?tag=LoopLM" data-tag="LoopLM">#LoopLM</a> <a class="post-tag-pill" href="../../?tag=TP/EP" data-tag="TP/EP">#TP/EP</a> <a class="post-tag-pill" href="../../?tag=KV%20Cache" data-tag="KV Cache">#KV Cache</a> <a class="post-tag-pill" href="../../?tag=HBM%20Bandwidth" data-tag="HBM Bandwidth">#HBM Bandwidth</a></div>
     <div class="lang-switch" role="group" aria-label="Article language">
       <button type="button" data-lang="en" aria-pressed="true">English</button>
@@ -62,7 +62,7 @@
     <ul>
       <li>Decimal B-counts vs binary GiB diverge by 7.4%; TP shards per-layer matrices while EP shards MoE weights across ranks.</li>
       <li>KV cache crosses weight memory across $B \cdot S$ regimes from multi-thousand to $10^5$+ depending on GQA, MLA, and FP8.</li>
-      <li>Once model weights exceed L2 capacity, batch-1 looped decoding multiplies HBM weight traffic by $R$.</li>
+      <li>Once a shared core $M_W/K$ exceeds 50 MB L2, batch-1 looped decoding still reads $K \cdot (M_W/K) = M_W$ total bytes from HBM—zero bandwidth savings over an unrolled model.</li>
     </ul>
   </aside>
     <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
@@ -70,7 +70,7 @@
     <ul>
       <li>SI 计数下 1B 参数与 PyTorch 二进制 GiB 存在 7.4% 偏差；TP 切分单头/单专家宽而 EP 仅分摊稀疏专家。</li>
       <li>GQA + 长上下文使 KV Cache 在 $B \cdot S \approx 3\text{k}$ 至 $100\text{k}+$ 时与权重体积交叉，随量化与 MLA 位移。</li>
-      <li>Loop 推理在 $B=1$ Decode 时重读超出 L2 容量的权重，HBM 搬运量按循环次数 $R$ 线性放大。</li>
+      <li>当共享核心 $M_W/K$ 超出 50 MB L2 后，Loop 解码每词仍须重读 $K \cdot (M_W/K) = M_W$ 总字节，无法靠共享省 HBM 带宽。</li>
     </ul>
   </aside>
   </header>
@@ -80,6 +80,8 @@
       <li><a href="#zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 的静态体积</a></li>
       <li><a href="#zh-s2">2. 多卡 TP/EP/DCP 分片、通信公式与混合精度训练态</a></li>
       <li><a href="#zh-s3">3. KV Cache 在何时反超静态权重？</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 KV 体积公式与三场景交叉点</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 MLA 与混合线性架构如何重塑交叉点</a></li>
       <li><a href="#zh-s4">4. 循环解码的 HBM 带宽困境：权重缩成 $1/K$，为何读取一点没少？</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
@@ -89,6 +91,8 @@
       <li><a href="#en-s1">1. Decimal SI vs. Binary IEC Units and 2T MoE Footprint</a></li>
       <li><a href="#en-s2">2. TP/EP/DCP Sharding, Collectives, and Training Optimizer States</a></li>
       <li><a href="#en-s3">3. When KV Cache Overtakes Static Weights</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 KV Volume Formula and Three Deployment Crossovers</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 How MLA and Hybrid Linear Attention Shift the Crossover</a></li>
       <li><a href="#en-s4">4. The Looped Decode HBM Bandwidth Bottleneck</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
@@ -100,6 +104,8 @@
       <li><a href="#zh-s1">1. 十进制 SI 与二进制 IEC 换算，以及 2T MoE 的静态体积</a></li>
       <li><a href="#zh-s2">2. 多卡 TP/EP/DCP 分片、通信公式与混合精度训练态</a></li>
       <li><a href="#zh-s3">3. KV Cache 在何时反超静态权重？</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 KV 体积公式与三场景交叉点</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 MLA 与混合线性架构如何重塑交叉点</a></li>
       <li><a href="#zh-s4">4. 循环解码的 HBM 带宽困境：权重缩成 $1/K$，为何读取一点没少？</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
@@ -110,6 +116,8 @@
       <li><a href="#en-s1">1. Decimal SI vs. Binary IEC Units and 2T MoE Footprint</a></li>
       <li><a href="#en-s2">2. TP/EP/DCP Sharding, Collectives, and Training Optimizer States</a></li>
       <li><a href="#en-s3">3. When KV Cache Overtakes Static Weights</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 KV Volume Formula and Three Deployment Crossovers</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 How MLA and Hybrid Linear Attention Shift the Crossover</a></li>
       <li><a href="#en-s4">4. The Looped Decode HBM Bandwidth Bottleneck</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
@@ -176,52 +184,13 @@
   </table>
 </div>
 
-<p>若视角从推理切换至<strong>混合精度训练</strong>，在不计激活值且进入跨卡切分前，每个可训练参数需持有：$\mathbf{2\text{ B}}$ BF16 前向权重、$\mathbf{2\text{ B}}$ BF16 梯度、$\mathbf{4\text{ B}}$ FP32 主权重，以及 AdamW 的 $\mathbf{4\text{ B}}$ 一阶动量与 $\mathbf{4\text{ B}}$ 二阶动量，合计 <strong>$\mathbf{16\text{ B/param}}$</strong>（若用 4 B FP32 主梯度累加缓冲替代 2 B BF16 梯度则为 <strong>$\mathbf{18\text{ B/param}}$</strong>，两份梯度并存则达 <strong>$\mathbf{20\text{ B/param}}$</strong>）。对于 2T 模型，未切分静态训练态即达 <strong>$32\text{–}40\text{ TB}$</strong>。工程上通过 <strong>ZeRO / FSDP</strong> 跨 $N_d$ 个数据并行副本分片压低单卡占用，而 <strong>FP8 混合精度训练</strong>则进一步压缩前向工作态：</p>
-
-<ul>
-  <li><strong>ZeRO-1 / 2 / 3（BF16 口径）</strong>：ZeRO-1 仅切分优化器状态，单卡占 $4 + 12/N_d\text{ B/param}$；ZeRO-2 切分梯度与优化器状态，占 $2 + 14/N_d\text{ B/param}$；ZeRO-3（FSDP）三者全切，降至 $16/N_d\text{ B/param}$（FP32 梯度累加时为 $18/N_d$）。</li>
-  <li><strong>FP8 混合精度优化器状态</strong>：将前向工作权重压缩至 $1\text{ B/param}$、梯度压至 $1\text{–}2\text{ B/param}$，但 FP32 主权重与 AdamW 一/二阶动量（共 $12\text{ B/param}$）通常仍保留高精度以防下溢，因此未切分总静态态从 $16\text{ B}$ 降至约 <strong>$14\text{–}15\text{ B/param}$</strong>（除非进一步把动量状态量化至 BF16/FP8）。</li>
-</ul>
-
-<figure class="tb-figure">
-  <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 240" role="img" aria-label="左：混合精度 AdamW 训练静态显存 (16 B/param)；右：300K 二进制长文 KV Cache 占用">
-      <defs>
-      <marker id="c1f0-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
-      </marker>
-      <marker id="c1f0-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
-      </marker>
-      <marker id="c1f0-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
-      </marker>
-      <marker id="c1f0-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
-      </marker>
-      <marker id="c1f0-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
-      </marker>
-    </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="216" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：混合精度 AdamW 训练静态显存 (16 B/param)；右：300K 二进制长文 KV Cache 占用</text>
-
-      <rect class="tz-inner" x="24" y="48" width="360" height="168" rx="12"/>
-      <text class="tz-label" x="204" y="68" text-anchor="middle" font-size="10.5" font-weight="600">① 16 B/param 训练期静态显存构成</text>
-      <rect class="tz-node" x="44" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="64.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="64.0" y="148" text-anchor="middle" font-size="8.8">BF16 W</text><rect class="tz-inner" x="84" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="104.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="104.0" y="166" text-anchor="middle" font-size="8.8">Grad</text><rect class="tz-op" x="124" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="164.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="164.0" y="148" text-anchor="middle" font-size="8.8">FP32 Master</text><rect class="tz-warn" x="204" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="244.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="244.0" y="166" text-anchor="middle" font-size="8.8">Adam m</text><rect class="tz-node" x="284" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="324.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="324.0" y="148" text-anchor="middle" font-size="8.8">Adam v</text>
-      <text class="tz-sub" x="204" y="186" text-anchor="middle" font-size="9.5">FP32 梯度累加替换 BF16 梯度 → 18 B/param（并存 20 B）</text>
-
-      <rect class="tz-inner" x="398" y="48" width="378" height="168" rx="12"/>
-      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.5" font-weight="600">② B=1, S=300K (307,200 tok) KV Cache (GiB)</text>
-      <text class="tz-label" x="412" y="94" font-size="9" font-weight="600">2T 100L GQA-8</text><rect class="tz-warn" x="520" y="80" width="188" height="18" rx="3"/><text class="tz-mono" x="716" y="93" font-size="9">117.2 GiB</text><text class="tz-label" x="412" y="120" font-size="9" font-weight="600">70B 80L GQA-8</text><rect class="tz-warn" x="520" y="106" width="150" height="18" rx="3"/><text class="tz-mono" x="678" y="119" font-size="9">93.8 GiB</text><text class="tz-label" x="412" y="146" font-size="9" font-weight="600">100L MLA (576)</text><rect class="tz-op" x="520" y="132" width="53" height="18" rx="3"/><text class="tz-mono" x="581" y="145" font-size="9">33.0 GiB</text><text class="tz-label" x="412" y="172" font-size="9" font-weight="600">DS-V3 61L MLA</text><rect class="tz-op" x="520" y="158" width="32" height="18" rx="3"/><text class="tz-mono" x="560" y="171" font-size="9">20.1 GiB</text><text class="tz-label" x="412" y="198" font-size="9" font-weight="600">DS-V3 FP8</text><rect class="tz-node" x="520" y="184" width="16" height="18" rx="3"/><text class="tz-mono" x="544" y="197" font-size="9">10.1 GiB</text>
-    </svg>
-  </div>
-  <figcaption><strong>图 1</strong>：混合精度 AdamW 16 B/param 显存构成与 300K 二进制长文下各架构 KV Cache 对比。</figcaption>
-</figure>
+<p>若从推理切回<strong>混合精度训练</strong>，在不计激活值且未跨卡切分前，每个可训练参数需持有 BF16 权重（<code>2 B</code>）、梯度（<code>2 B</code>；若保留 FP32 主梯度缓冲则为 <code>4 B</code>）、FP32 主权重（<code>4 B</code>）与 AdamW 一/二阶动量（<code>8 B</code>），合计 <strong>$\mathbf{16\text{–}18\text{ B/param}}$</strong>（2T 模型未切分即达 $32\text{–}36\text{ TB}$）。工程上靠 <strong>ZeRO-1 / 2 / 3（FSDP）</strong> 跨 $N_d$ 副本分片至 $4 + 12/N_d$、$2 + 14/N_d$ 或 $16/N_d\text{ B/param}$，而 <strong>FP8 训练</strong>仅压低前向权重与梯度，FP32 主态与动量仍占约 <strong>$14\text{–}15\text{ B/param}$</strong>。</p>
 
 <hr>
 
 <h2 id="zh-s3">3. KV Cache 在何时反超静态权重？<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s3-1">3.1 KV 体积公式与三场景交叉点<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
 
 <p>在长上下文与大批量并发推理场景中，<strong>KV Cache 的显存消耗不取决于模型总参数量 $P$，而只取决于有效深度 $L$、每层键值特征维度与单元素位宽 $b_{\text{kv}}$</strong>。对于 GQA 和 MLA 架构，单个 token 在全网消耗的 KV Cache 字节数 $\kappa$ 分别为：</p>
 
@@ -252,6 +221,42 @@
     </tbody>
   </table>
 </div>
+
+<figure class="tb-lab vram-lab-widget" data-lang-lab="zh">
+      <div class="tb-lab-head">
+        <span class="tb-lab-badge">交互计算器 · 显存占用、SI/IEC 换算与 KV 交叉点</span>
+        <div class="tb-lab-modes">
+          <button type="button" class="tb-lab-btn" data-vram-model="llama8b" aria-pressed="true">LLaMA-3 8B (GQA-8)</button>
+          <button type="button" class="tb-lab-btn" data-vram-model="llama70b" aria-pressed="false">LLaMA-3 70B (GQA-8)</button>
+          <button type="button" class="tb-lab-btn" data-vram-model="dsv3" aria-pressed="false">DeepSeek-V3 (671B / 37B act)</button>
+          <button type="button" class="tb-lab-btn" data-vram-prec="fp8" aria-pressed="false">权重/KV FP8</button>
+        </div>
+      </div>
+      <div class="tb-figure-scroll">
+        <svg class="tikz-svg" viewBox="0 0 760 176" role="img" aria-label="交互计算器 · 显存占用、SI/IEC 换算与 KV 交叉点">
+          <rect class="tz-outer" x="8" y="8" width="744" height="160" rx="14"/>
+          <text x="30" y="36" font-size="11.5" font-weight="600" fill="var(--ink)">静态权重 (IEC GiB) vs. 动态 KV Cache (IEC GiB)</text>
+          <rect class="tz-inner" x="26" y="48" width="708" height="36" rx="8"/>
+          <rect class="vram-w-bar" x="28" y="50" width="240" height="32" rx="6" fill="var(--accent)"/>
+          <rect class="vram-kv-bar" x="270" y="50" width="120" height="32" rx="6" fill="var(--accent-amber)"/>
+          <text class="vram-bar-lbl" x="36" y="106" font-size="11" font-weight="600" fill="var(--ink)">Weights: 14.96 GiB (16.1 GB SI) · KV Cache: 16.0 GiB · Total: 31.0 GiB</text>
+          <text class="vram-cross-lbl" x="36" y="128" font-size="10.5" fill="var(--ink-secondary)">KV Crossover (B·S)* ≈ 120K binary tokens</text>
+          <text class="vram-loop-lbl" x="36" y="150" font-size="10.5" fill="var(--accent-sage)">Loop Decode (K× core &gt; 50 MB L2): reads 16.1 GB/tok total from HBM</text>
+        </svg>
+      </div>
+      <div class="tb-lab-controls">
+        <span>并发 B <strong class="vram-b-val">1</strong></span>
+        <input class="tb-lab-slider vram-b-slider" type="range" min="1" max="128" step="1" value="1" aria-label="Batch size B">
+        <span>序列长度 S <strong class="vram-s-val">128K</strong></span>
+        <input class="tb-lab-slider vram-s-slider" type="range" min="4" max="256" step="4" value="128" aria-label="Sequence length S in K tokens">
+        <span>循环轮数 K <strong class="vram-r-val">4</strong></span>
+        <input class="tb-lab-slider vram-r-slider" type="range" min="1" max="8" step="1" value="4" aria-label="Loop count K">
+        <span class="tb-lab-readout is-blur vram-status">KV &gt; Weights</span>
+      </div>
+      <figcaption><strong>图 1</strong>：切换模型、精度（BF16/FP8）与批大小 B / 上下文 S，实时查看权重与 KV Cache 何时反转及 Loop 解码 HBM 总读量。</figcaption>
+    </figure>
+
+<h3 id="zh-s3-2">3.2 MLA 与混合线性架构如何重塑交叉点<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
 
 <p>这里存在一个重要的<strong>二阶协同效应</strong>：表格 C 之所以显示 Loop 省显存收效微弱，前提是 KV 仍以标准全尺寸 GQA 存储。一旦模型通过 <strong>MLA</strong>、<strong>Gated DeltaNet（GDN）</strong> 或 <strong>Kimi Delta Attention（KDA）</strong> 将 KV Cache 削减 $80\%\text{–}95\%$（或将线性层状态锁死为常数），交叉点 $(B\cdot S)^*$ 会被重新向右推高一个数量级——<strong>静态权重会再次成为显存主导项，从而在长上下文下重新激活 Loop 权重压缩的显存收益</strong>。</p>
 
@@ -294,39 +299,41 @@
 
 <p>上方 GQA 解码延迟曲线直观验证了 KV 读取流量对延迟的主导效应：在 1 到 8 组（GQA-4 / GQA-8）区间内，蓝色 GQA 曲线的单样本耗时几乎贴着橙色 MQA 下界（约 $0.6\text{ s}$），直到分组数拉高到 32 与 64（退化回红色 MHA 虚线）才陡升至近 $2.4\text{ s}$——说明在带宽受限的推理期，压缩 $\kappa$ 直接转化为端到端延迟下降。</p>
 
-<figure class="tb-lab vram-lab-widget" data-lang-lab="zh">
-      <div class="tb-lab-head">
-        <span class="tb-lab-badge">交互计算器 · 显存占用、SI/IEC 换算与 KV 交叉点</span>
-        <div class="tb-lab-modes">
-          <button type="button" class="tb-lab-btn" data-vram-model="llama8b" aria-pressed="true">LLaMA-3 8B (GQA-8)</button>
-          <button type="button" class="tb-lab-btn" data-vram-model="llama70b" aria-pressed="false">LLaMA-3 70B (GQA-8)</button>
-          <button type="button" class="tb-lab-btn" data-vram-model="dsv3" aria-pressed="false">DeepSeek-V3 (MLA 671B)</button>
-          <button type="button" class="tb-lab-btn" data-vram-prec="fp8" aria-pressed="false">权重/KV FP8</button>
-        </div>
-      </div>
-      <div class="tb-figure-scroll">
-        <svg class="tikz-svg" viewBox="0 0 760 176" role="img" aria-label="交互计算器 · 显存占用、SI/IEC 换算与 KV 交叉点">
-          <rect class="tz-outer" x="8" y="8" width="744" height="160" rx="14"/>
-          <text x="30" y="36" font-size="11.5" font-weight="600" fill="var(--ink)">静态权重 (IEC GiB) vs. 动态 KV Cache (IEC GiB)</text>
-          <rect class="tz-inner" x="26" y="48" width="708" height="36" rx="8"/>
-          <rect class="vram-w-bar" x="28" y="50" width="240" height="32" rx="6" fill="var(--accent)"/>
-          <rect class="vram-kv-bar" x="270" y="50" width="120" height="32" rx="6" fill="var(--accent-amber)"/>
-          <text class="vram-bar-lbl" x="36" y="106" font-size="11" font-weight="600" fill="var(--ink)">Weights: 15.0 GiB (16.1 GB SI) · KV Cache: 16.0 GiB · Total: 31.0 GiB</text>
-          <text class="vram-cross-lbl" x="36" y="128" font-size="10.5" fill="var(--ink-secondary)">KV Crossover (B·S)* = 120,000 tokens</text>
-          <text class="vram-loop-lbl" x="36" y="150" font-size="10.5" fill="var(--accent-sage)">Loop Decode (R× weights &gt; 50 MB L2): reads weights R× from HBM</text>
-        </svg>
-      </div>
-      <div class="tb-lab-controls">
-        <span>并发 B <strong class="vram-b-val">1</strong></span>
-        <input class="tb-lab-slider vram-b-slider" type="range" min="1" max="128" step="1" value="1" aria-label="Batch size B">
-        <span>序列长度 S <strong class="vram-s-val">128K</strong></span>
-        <input class="tb-lab-slider vram-s-slider" type="range" min="4" max="256" step="4" value="128" aria-label="Sequence length S in K tokens">
-        <span>循环轮数 R <strong class="vram-r-val">4</strong></span>
-        <input class="tb-lab-slider vram-r-slider" type="range" min="1" max="8" step="1" value="4" aria-label="Loop count R">
-        <span class="tb-lab-readout is-blur vram-status">KV &gt; Weights</span>
-      </div>
-      <figcaption><strong>图 4</strong>：切换模型、精度（BF16/FP8）与批大小 B / 上下文 S，实时查看权重与 KV Cache 何时反转及 Loop 解码 HBM 读写倍数。</figcaption>
-    </figure>
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 240" role="img" aria-label="左：混合精度 AdamW 训练静态显存 (16 B/param)；右：300K 二进制长文 KV Cache 占用">
+      <defs>
+      <marker id="c1f0-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c1f0-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c1f0-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c1f0-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c1f0-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="216" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：混合精度 AdamW 训练静态显存 (16 B/param)；右：300K 二进制长文 KV Cache 占用</text>
+
+      <rect class="tz-inner" x="24" y="48" width="360" height="168" rx="12"/>
+      <text class="tz-label" x="204" y="68" text-anchor="middle" font-size="10.5" font-weight="600">① 16 B/param 训练期静态显存构成</text>
+      <rect class="tz-node" x="44" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="64.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="64.0" y="148" text-anchor="middle" font-size="8.8">BF16 W</text><rect class="tz-inner" x="84" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="104.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="104.0" y="166" text-anchor="middle" font-size="8.8">Grad</text><rect class="tz-op" x="124" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="164.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="164.0" y="148" text-anchor="middle" font-size="8.8">FP32 Master</text><rect class="tz-warn" x="204" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="244.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="244.0" y="166" text-anchor="middle" font-size="8.8">Adam m</text><rect class="tz-node" x="284" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="324.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="324.0" y="148" text-anchor="middle" font-size="8.8">Adam v</text>
+      <text class="tz-sub" x="204" y="186" text-anchor="middle" font-size="9.5">FP32 梯度累加替换 BF16 梯度 → 18 B/param（并存 20 B）</text>
+
+      <rect class="tz-inner" x="398" y="48" width="378" height="168" rx="12"/>
+      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.5" font-weight="600">② B=1, S=300K (307,200 tok) KV Cache (GiB)</text>
+      <text class="tz-label" x="412" y="94" font-size="9" font-weight="600">2T 100L GQA-8</text><rect class="tz-warn" x="520" y="80" width="188" height="18" rx="3"/><text class="tz-mono" x="716" y="93" font-size="9">117.2 GiB</text><text class="tz-label" x="412" y="120" font-size="9" font-weight="600">70B 80L GQA-8</text><rect class="tz-warn" x="520" y="106" width="150" height="18" rx="3"/><text class="tz-mono" x="678" y="119" font-size="9">93.8 GiB</text><text class="tz-label" x="412" y="146" font-size="9" font-weight="600">100L MLA (576)</text><rect class="tz-op" x="520" y="132" width="53" height="18" rx="3"/><text class="tz-mono" x="581" y="145" font-size="9">33.0 GiB</text><text class="tz-label" x="412" y="172" font-size="9" font-weight="600">DS-V3 61L MLA</text><rect class="tz-op" x="520" y="158" width="32" height="18" rx="3"/><text class="tz-mono" x="560" y="171" font-size="9">20.1 GiB</text><text class="tz-label" x="412" y="198" font-size="9" font-weight="600">DS-V3 FP8</text><rect class="tz-node" x="520" y="184" width="16" height="18" rx="3"/><text class="tz-mono" x="544" y="197" font-size="9">10.1 GiB</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 4</strong>：混合精度 AdamW 16 B/param 显存构成与 300K 二进制长文下各架构 KV Cache 对比。</figcaption>
+</figure>
 
 <hr>
 
@@ -344,24 +351,24 @@
 
 <ul>
   <li><strong>单卡 <code>1× H200</code>（<code>141 GB</code> / <code>140.4 GiB</code> 可用，峰值 <code>4.8 TB/s</code>）</strong>：刚好容纳 $130.4\text{ GiB}$ 权重并仅剩约 $10\text{ GiB}$ 给 KV，纯权重流式读取下限为 $140\text{ GB} / 4.8\text{ TB/s} \approx \mathbf{29.2\text{ ms/tok}}$；计入 $16\text{K}$ 上下文 KV<span class="math-paren">（$5.0\text{ GiB} = 5.37\text{ GB}$）</span>后理论下限为 $\mathbf{30.3\text{ ms/tok}}$，按 Hopper/HBM3e 实测 $80\%\text{–}90\%$ 持续带宽折算约 $34\text{–}38\text{ ms/tok}$。</li>
-  <li><strong>4 卡 <code>TP=4</code> H100（合计 <code>318.6 GiB</code>，聚合 <code>13.4 TB/s</code>）</strong>：理论纯权重流式下限降至 $140\text{ GB} / 13.4\text{ TB/s} \approx \mathbf{10.45\text{ ms/tok}}$（实测带宽约 $12\text{–}13\text{ ms/tok}$），但同时必须叠加 80 层共 160 次 NVLink <code>AllReduce</code> 同步延迟。</li>
+  <li><strong>4 卡 <code>TP=4</code> H100（合计 <code>318.6 GiB</code>，聚合 <code>13.4 TB/s</code>）</strong>：同等加载 <code>140 GB</code> 权重 + <code>5.37 GB</code> 16K KV 的理论下限为 $(140 + 5.37) / 13.4 \approx \mathbf{10.85\text{ ms/tok}}$（其中纯权重 $10.45\text{ ms}$ + KV $0.40\text{ ms}$，实测约 $12\text{–}13.5\text{ ms/tok}$），另加 80 层共 160 次 NVLink <code>AllReduce</code> 同步延迟。</li>
 </ul>
 
-<p>下方 14 行脚本整合了 LLaMA-3 8B 交叉点、70B <code>H200</code> vs. <code>4× H100</code> 解码耗时与 NVLink <code>AllReduce</code> 通信量估算：</p>
+<p>下方 14 行脚本同口径核对 LLaMA-3 8B 交叉点与 70B（含 <code>16K</code> KV）在 <code>1× H200</code> vs. <code>4× H100 TP=4</code> 上的 Decode 耗时及 <code>AllReduce</code> 通信量：</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
-  <pre><code class="language-python"><span class="tok-com"># VRAM, KV crossover, TP AllReduce &amp; Loop decode HBM check</span>
+  <pre><code class="language-python"><span class="tok-com"># VRAM, KV crossover, TP AllReduce &amp; Loop decode check</span>
 gb_to_gib = <span class="tok-num">1e9</span> / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
 mw_gib = <span class="tok-num">8.03</span> * <span class="tok-num">2</span> * gb_to_gib  <span class="tok-com"># 8.03B BF16 -&gt; 14.96 GiB</span>
-kappa = <span class="tok-num">2</span> * <span class="tok-num">32</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> * <span class="tok-num">2</span>   <span class="tok-com"># 128 KiB/token (GQA-8 BF16)</span>
+kappa = <span class="tok-num">2</span> * <span class="tok-num">32</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> * <span class="tok-num">2</span>   <span class="tok-com"># 128 KiB/token (GQA-8)</span>
 bs_star = mw_gib * (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>) / kappa
 kv_128k = <span class="tok-num">131072</span> * kappa / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
 
-<span class="tok-com"># 70B BF16 (140 GB) + 16K KV (5.37 GB) on 1x H200 vs 4x H100</span>
-t_h200 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / <span class="tok-num">4.8</span>  <span class="tok-com"># 1x H200 (141 GB, 4.8 TB/s)</span>
-t_tp4 = <span class="tok-num">140.0</span> / (<span class="tok-num">4</span> * <span class="tok-num">3.35</span>)     <span class="tok-com"># 4x H100 (TP=4, 13.4 TB/s)</span>
-ar_b = <span class="tok-num">2</span> * (<span class="tok-num">3</span> / <span class="tok-num">4</span>) * (<span class="tok-num">8192</span> * <span class="tok-num">2</span>) * <span class="tok-num">2</span> * <span class="tok-num">80</span>  <span class="tok-com"># B=1, 80L x 2 AR</span>
+<span class="tok-com"># 70B BF16 (140 GB) + 16K KV (5.37 GB): 1x H200 vs 4x H100</span>
+t_h200 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / <span class="tok-num">4.8</span>       <span class="tok-com"># 141 GB, 4.8 TB/s</span>
+t_tp4 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / (<span class="tok-num">4</span> * <span class="tok-num">3.35</span>) <span class="tok-com"># TP=4, 13.4 TB/s</span>
+ar_b = <span class="tok-num">2</span> * (<span class="tok-num">3</span> / <span class="tok-num">4</span>) * (<span class="tok-num">8192</span> * <span class="tok-num">2</span>) * <span class="tok-num">2</span> * <span class="tok-num">80</span>  <span class="tok-com"># 80L x 2 AR</span>
 ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</span>    <span class="tok-com"># 450 GB/s unidir NVLink4</span>
 <span class="tok-bi">print</span>(f<span class="tok-str">&quot;8B cross={bs_star/1024:.1f}Ki, 128K={kv_128k:.1f}GiB&quot;</span>)
 <span class="tok-bi">print</span>(f<span class="tok-str">&quot;H200={t_h200:.1f}ms, TP4={t_tp4:.1f}ms + AR={ar_ms:.3f}ms&quot;</span>)</code></pre>
@@ -373,6 +380,8 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
   <li><strong>将权重全部驻留于片上 SRAM</strong>：例如 <strong>Cerebras WSE</strong>（单晶圆数十 GB 片上存储）或 <strong>Groq LPU</strong>。但须看清片上 SRAM 的密度代价——单颗 Groq LPU 仅配备约 <strong>$230\text{ MB}$ 片上 SRAM</strong>，要装下 70B FP8 模型（约 $70\text{ GB}$）需要跨越机柜互联 <strong>$70\text{ GB} / 0.23\text{ GB} \approx \mathbf{300+}$ 颗 LPU 芯片</strong>，以大规模跨芯互联换取免外部 HBM 访存。</li>
   <li><strong>常规 GPU 上的错位跨轮批处理</strong>：依靠调度器将相邻位置的不同循环轮次打包进同一次前向传播共同消费权重——例如<a href="../kv-efficient-architectures-and-loop-cache/?lang=zh">跨层与跨轮怎么共享 KV Cache：SWA、YOCO、PLT 与 FlashLoop</a>分析的 <strong>Parallel Loop Transformer（PLT）</strong>，让读取 1 遍核心权重 $M_W / K$ 的流式开销同时完成 $K$ 个步长的计算。</li>
 </ol>
+
+<p>综合整张显存与带宽清单，部署侧的三条落点非常明确：<strong>（1）先算 $(B\cdot S)^*$ 再决定优化对象</strong>：云端高并发先用 MLA / 线性注意力把 KV 压下去，端侧短并发再用 Loop 或 4-bit 权重量化砍权重；<strong>（2）权重量化比无条件循环更快</strong>：把权重从 BF16 压到 W4A16 直接把带宽流量和交叉点同步下移 $4\times$；<strong>（3）别指望普通 GPU 上靠权值共享自动降延迟</strong>：只要共享核超出 50 MB L2，每轮都会重新流式加载 HBM。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -406,8 +415,8 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       <line x1="62" y1="168" x2="366" y2="84" stroke="var(--tz-warn-stroke)" stroke-width="2.2"/>
       <circle cx="123" cy="151" r="4.5" fill="var(--crimson)"/>
       <circle cx="290" cy="105" r="4.5" fill="var(--crimson)"/>
-      <text class="tz-op-text" x="124" y="98" font-size="8.5">BF16 (15 GiB)</text>
-      <text class="tz-sub" x="215" y="146" font-size="8.5">4-bit (4 GiB)</text>
+      <text class="tz-op-text" x="124" y="98" font-size="8.5">BF16 (14.96 GiB)</text>
+      <text class="tz-sub" x="215" y="146" font-size="8.5">4-bit (4.0 GiB)</text>
       <text class="tz-warn-text" x="348" y="80" text-anchor="end" font-size="8.5">KV</text>
       <text class="tz-mono" x="123" y="182" text-anchor="middle" font-size="8.5">32K</text>
       <text class="tz-mono" x="290" y="182" text-anchor="middle" font-size="8.5">120K</text>
@@ -418,17 +427,17 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 
       <rect class="tz-node" x="422" y="90" width="106" height="54" rx="8"/>
       <text class="tz-label" x="475" y="112" text-anchor="middle" font-size="9.5" font-weight="600">HBM 核心权重</text>
-      <text class="tz-mono" x="475" y="130" text-anchor="middle" font-size="9">M_W/R (&gt;1 GB)</text>
+      <text class="tz-mono" x="475" y="130" text-anchor="middle" font-size="9">M_W/K (&gt;1 GB)</text>
 
       <path class="tz-edge-warn" d="M 528 117 L 566 117" marker-end="url(#c1f1-zh-arr-warn)"/>
-      <text class="tz-warn-text" x="547" y="106" text-anchor="middle" font-size="8.5">× R 轮</text>
+      <text class="tz-warn-text" x="547" y="106" text-anchor="middle" font-size="8.5">× K 轮</text>
 
       <rect class="tz-warn" x="566" y="90" width="196" height="54" rx="8"/>
       <text class="tz-warn-text" x="664" y="112" text-anchor="middle" font-size="9.5">每轮均 L2 未命中并重读 HBM</text>
       <text class="tz-mono" x="664" y="130" text-anchor="middle" font-size="9">50 MB L2 (溢出)</text>
 
-      <text class="tz-sub" x="592" y="168" text-anchor="middle" font-size="9.2">共享核心 M_W/R ≫ 50 MB H100 片上 L2 缓存</text>
-      <text class="tz-mono" x="592" y="192" text-anchor="middle" font-size="9.5" font-weight="600">总读取 = R · (M_W/R) = M_W（未减少）</text>
+      <text class="tz-sub" x="592" y="168" text-anchor="middle" font-size="9.2">共享核心 M_W/K ≫ 50 MB H100 片上 L2 缓存</text>
+      <text class="tz-mono" x="592" y="192" text-anchor="middle" font-size="9.5" font-weight="600">总读取 = K · (M_W/K) = M_W（未减少）</text>
     </svg>
   </div>
   <figcaption><strong>图 5</strong>：LLaMA-3 8B 在 BF16 (120K) 与 4-bit (32K) 下的 KV 交叉点及 L2 溢出导致的 HBM 重读（参考 Kipply, 2022 与 DeepMind Scaling Book）。</figcaption>
@@ -507,52 +516,13 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
   </table>
 </div>
 
-<p>Switching to <strong>mixed-precision training</strong> multiplies static memory nearly tenfold before activations. Unsharded, each trainable parameter occupies <strong>2 B</strong> (BF16 weight) + <strong>2 B</strong> (BF16 gradient) + <strong>4 B</strong> (FP32 master weight) + <strong>4 B</strong> (AdamW $m$) + <strong>4 B</strong> (AdamW $v$) = <strong>16 B/param</strong> (<strong>18 B/param</strong> with a 4 B FP32 master gradient accumulation buffer, or <strong>20 B/param</strong> if both BF16 and FP32 gradients stay resident)—totaling <strong>$32\text{–}40\text{ TB}$</strong> for a 2T model. In practice, <strong>ZeRO/FSDP</strong> and <strong>FP8 training</strong> compress per-GPU residency:</p>
-
-<ul>
-  <li><strong>ZeRO-1 / 2 / 3 (BF16 across $N_d$ DP ranks)</strong>: ZeRO-1 shards optimizer states <span class="math-paren">($4 + 12/N_d\text{ B/param}$)</span>; ZeRO-2 shards gradients + optimizer states <span class="math-paren">($2 + 14/N_d\text{ B/param}$)</span>; ZeRO-3 / FSDP shards all three ($16/N_d\text{ B/param}$, or $18/N_d$ with FP32 grad accum).</li>
-  <li><strong>FP8 mixed-precision training</strong>: shrinks forward weights to $1\text{ B/param}$ and gradients to $1\text{–}2\text{ B/param}$, while FP32 master weights and AdamW moments <span class="math-paren">($12\text{ B/param}$)</span> typically stay in FP32 to prevent underflow, cutting unsharded residency from $16\text{ B}$ to <strong>$\sim 14\text{–}15\text{ B/param}$</strong> (unless optimizer states themselves are quantized).</li>
-</ul>
-
-<figure class="tb-figure">
-  <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 240" role="img" aria-label="Left: 16 B/param Training State Breakdown; Right: 300K Binary Context KV Cache (GiB)">
-      <defs>
-      <marker id="c1f0-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
-      </marker>
-      <marker id="c1f0-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
-      </marker>
-      <marker id="c1f0-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
-      </marker>
-      <marker id="c1f0-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
-      </marker>
-      <marker id="c1f0-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
-      </marker>
-    </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="216" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: 16 B/param Training State Breakdown; Right: 300K Binary Context KV Cache (GiB)</text>
-
-      <rect class="tz-inner" x="24" y="48" width="360" height="168" rx="12"/>
-      <text class="tz-label" x="204" y="68" text-anchor="middle" font-size="10.5" font-weight="600">1. Mixed-Precision AdamW (16 B/param)</text>
-      <rect class="tz-node" x="44" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="64.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="64.0" y="148" text-anchor="middle" font-size="8.8">BF16 W</text><rect class="tz-inner" x="84" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="104.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="104.0" y="166" text-anchor="middle" font-size="8.8">Grad</text><rect class="tz-op" x="124" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="164.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="164.0" y="148" text-anchor="middle" font-size="8.8">FP32 Master</text><rect class="tz-warn" x="204" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="244.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="244.0" y="166" text-anchor="middle" font-size="8.8">Adam m</text><rect class="tz-node" x="284" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="324.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="324.0" y="148" text-anchor="middle" font-size="8.8">Adam v</text>
-      <text class="tz-sub" x="204" y="186" text-anchor="middle" font-size="9.5">Replacing 2 B grad with FP32 accum → 18 B/param (20 B if both)</text>
-
-      <rect class="tz-inner" x="398" y="48" width="378" height="168" rx="12"/>
-      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.5" font-weight="600">2. B=1, S=300K KV Footprint (GiB)</text>
-      <text class="tz-label" x="412" y="94" font-size="9" font-weight="600">2T 100L GQA-8</text><rect class="tz-warn" x="520" y="80" width="188" height="18" rx="3"/><text class="tz-mono" x="716" y="93" font-size="9">117.2 GiB</text><text class="tz-label" x="412" y="120" font-size="9" font-weight="600">70B 80L GQA-8</text><rect class="tz-warn" x="520" y="106" width="150" height="18" rx="3"/><text class="tz-mono" x="678" y="119" font-size="9">93.8 GiB</text><text class="tz-label" x="412" y="146" font-size="9" font-weight="600">100L MLA (576)</text><rect class="tz-op" x="520" y="132" width="53" height="18" rx="3"/><text class="tz-mono" x="581" y="145" font-size="9">33.0 GiB</text><text class="tz-label" x="412" y="172" font-size="9" font-weight="600">DS-V3 61L MLA</text><rect class="tz-op" x="520" y="158" width="32" height="18" rx="3"/><text class="tz-mono" x="560" y="171" font-size="9">20.1 GiB</text><text class="tz-label" x="412" y="198" font-size="9" font-weight="600">DS-V3 FP8</text><rect class="tz-node" x="520" y="184" width="16" height="18" rx="3"/><text class="tz-mono" x="544" y="197" font-size="9">10.1 GiB</text>
-    </svg>
-  </div>
-  <figcaption><strong>Figure 1</strong>: 16 B/param AdamW training state breakdown and 300K binary context KV Cache footprints.</figcaption>
-</figure>
+<p>Switching to <strong>mixed-precision training</strong> raises static residency before activations to <strong>16–18 B/param</strong> unsharded: <code>2 B</code> BF16 weights, <code>2 B</code> BF16 gradients (<code>4 B</code> with FP32 master gradient accumulation), <code>4 B</code> FP32 master weights, and <code>8 B</code> for AdamW first/second moments—totaling $32\text{–}36\text{ TB}$ for a 2T model. Across $N_d$ data-parallel ranks, <strong>ZeRO-1 / 2 / 3 (FSDP)</strong> shards static residency down to $4 + 12/N_d$, $2 + 14/N_d$, or $16/N_d\text{ B/param}$, while <strong>FP8 training</strong> mainly compresses forward weights and gradients, leaving unsharded total residency near <strong>$14\text{–}15\text{ B/param}$</strong>.</p>
 
 <hr>
 
 <h2 id="en-s3">3. When KV Cache Overtakes Static Weights<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s3-1">3.1 KV Volume Formula and Three Deployment Crossovers<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
 
 <p>In long-context and high-concurrency serving, dynamic KV Cache growth obeys a rule decoupled from parameter count: <strong>per-token KV memory $\kappa$ depends not on total model parameters $P$, but strictly on effective layer count $L$, KV state dimension, and cache bit-width $b_{\text{kv}}$</strong>:</p>
 
@@ -583,6 +553,42 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
     </tbody>
   </table>
 </div>
+
+<figure class="tb-lab vram-lab-widget" data-lang-lab="en">
+      <div class="tb-lab-head">
+        <span class="tb-lab-badge">Interactive Calculator · VRAM, SI/IEC Units &amp; KV Crossover</span>
+        <div class="tb-lab-modes">
+          <button type="button" class="tb-lab-btn" data-vram-model="llama8b" aria-pressed="true">LLaMA-3 8B (GQA-8)</button>
+          <button type="button" class="tb-lab-btn" data-vram-model="llama70b" aria-pressed="false">LLaMA-3 70B (GQA-8)</button>
+          <button type="button" class="tb-lab-btn" data-vram-model="dsv3" aria-pressed="false">DeepSeek-V3 (671B / 37B act)</button>
+          <button type="button" class="tb-lab-btn" data-vram-prec="fp8" aria-pressed="false">FP8 Precision</button>
+        </div>
+      </div>
+      <div class="tb-figure-scroll">
+        <svg class="tikz-svg" viewBox="0 0 760 176" role="img" aria-label="Interactive Calculator · VRAM, SI/IEC Units &amp; KV Crossover">
+          <rect class="tz-outer" x="8" y="8" width="744" height="160" rx="14"/>
+          <text x="30" y="36" font-size="11.5" font-weight="600" fill="var(--ink)">Static Weights (IEC GiB) vs. Dynamic KV Cache (IEC GiB)</text>
+          <rect class="tz-inner" x="26" y="48" width="708" height="36" rx="8"/>
+          <rect class="vram-w-bar" x="28" y="50" width="240" height="32" rx="6" fill="var(--accent)"/>
+          <rect class="vram-kv-bar" x="270" y="50" width="120" height="32" rx="6" fill="var(--accent-amber)"/>
+          <text class="vram-bar-lbl" x="36" y="106" font-size="11" font-weight="600" fill="var(--ink)">Weights: 14.96 GiB (16.1 GB SI) · KV Cache: 16.0 GiB · Total: 31.0 GiB</text>
+          <text class="vram-cross-lbl" x="36" y="128" font-size="10.5" fill="var(--ink-secondary)">KV Crossover (B·S)* ≈ 120K binary tokens</text>
+          <text class="vram-loop-lbl" x="36" y="150" font-size="10.5" fill="var(--accent-sage)">Loop Decode (K× core &gt; 50 MB L2): reads 16.1 GB/tok total from HBM</text>
+        </svg>
+      </div>
+      <div class="tb-lab-controls">
+        <span>Batch B <strong class="vram-b-val">1</strong></span>
+        <input class="tb-lab-slider vram-b-slider" type="range" min="1" max="128" step="1" value="1" aria-label="Batch size B">
+        <span>Seq Len S <strong class="vram-s-val">128K</strong></span>
+        <input class="tb-lab-slider vram-s-slider" type="range" min="4" max="256" step="4" value="128" aria-label="Sequence length S in K tokens">
+        <span>Loops K <strong class="vram-r-val">4</strong></span>
+        <input class="tb-lab-slider vram-r-slider" type="range" min="1" max="8" step="1" value="4" aria-label="Loop count K">
+        <span class="tb-lab-readout is-blur vram-status">KV &gt; Weights</span>
+      </div>
+      <figcaption><strong>Figure 1</strong>: Adjust model, precision (BF16/FP8), batch B, length S, and loop count K to inspect the exact binary KV crossover and HBM traffic.</figcaption>
+    </figure>
+
+<h3 id="en-s3-2">3.2 How MLA and Hybrid Linear Attention Shift the Crossover<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
 
 <p>Notice an important <strong>second-order synergy</strong>: Regime C assumes KV stays in full-size GQA. Once architectural compression—such as <strong>MLA</strong>, <strong>Gated DeltaNet (GDN)</strong>, or <strong>Kimi Delta Attention (KDA)</strong>—slashes KV Cache by <strong>80%–95%</strong> (or bounds linear-layer state to constant $O(1)$ size), the crossover $(B\cdot S)^*$ shifts dramatically back to the right, <strong>making weights dominate VRAM again and reviving the memory leverage of Looped weight tying</strong> even at long contexts.</p>
 
@@ -625,39 +631,41 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 
 <p>The GQA latency curve above visualizes how KV-read bandwidth governs decode latency: between <code>groups = 1</code> and <code>8</code> (MQA to GQA-8), blue GQA latency hugs the orange MQA floor near <code>~0.6 s</code>, before climbing sharply at <code>32</code> and <code>64</code> groups to meet the dashed MHA ceiling near <code>~2.4 s</code>.</p>
 
-<figure class="tb-lab vram-lab-widget" data-lang-lab="en">
-      <div class="tb-lab-head">
-        <span class="tb-lab-badge">Interactive Calculator · VRAM, SI/IEC Units &amp; KV Crossover</span>
-        <div class="tb-lab-modes">
-          <button type="button" class="tb-lab-btn" data-vram-model="llama8b" aria-pressed="true">LLaMA-3 8B (GQA-8)</button>
-          <button type="button" class="tb-lab-btn" data-vram-model="llama70b" aria-pressed="false">LLaMA-3 70B (GQA-8)</button>
-          <button type="button" class="tb-lab-btn" data-vram-model="dsv3" aria-pressed="false">DeepSeek-V3 (MLA 671B)</button>
-          <button type="button" class="tb-lab-btn" data-vram-prec="fp8" aria-pressed="false">FP8 Precision</button>
-        </div>
-      </div>
-      <div class="tb-figure-scroll">
-        <svg class="tikz-svg" viewBox="0 0 760 176" role="img" aria-label="Interactive Calculator · VRAM, SI/IEC Units &amp; KV Crossover">
-          <rect class="tz-outer" x="8" y="8" width="744" height="160" rx="14"/>
-          <text x="30" y="36" font-size="11.5" font-weight="600" fill="var(--ink)">Static Weights (IEC GiB) vs. Dynamic KV Cache (IEC GiB)</text>
-          <rect class="tz-inner" x="26" y="48" width="708" height="36" rx="8"/>
-          <rect class="vram-w-bar" x="28" y="50" width="240" height="32" rx="6" fill="var(--accent)"/>
-          <rect class="vram-kv-bar" x="270" y="50" width="120" height="32" rx="6" fill="var(--accent-amber)"/>
-          <text class="vram-bar-lbl" x="36" y="106" font-size="11" font-weight="600" fill="var(--ink)">Weights: 15.0 GiB (16.1 GB SI) · KV Cache: 16.0 GiB · Total: 31.0 GiB</text>
-          <text class="vram-cross-lbl" x="36" y="128" font-size="10.5" fill="var(--ink-secondary)">KV Crossover (B·S)* = 120,000 tokens</text>
-          <text class="vram-loop-lbl" x="36" y="150" font-size="10.5" fill="var(--accent-sage)">Loop Decode (R× weights &gt; 50 MB L2): reads weights R× from HBM</text>
-        </svg>
-      </div>
-      <div class="tb-lab-controls">
-        <span>Batch B <strong class="vram-b-val">1</strong></span>
-        <input class="tb-lab-slider vram-b-slider" type="range" min="1" max="128" step="1" value="1" aria-label="Batch size B">
-        <span>Seq Len S <strong class="vram-s-val">128K</strong></span>
-        <input class="tb-lab-slider vram-s-slider" type="range" min="4" max="256" step="4" value="128" aria-label="Sequence length S in K tokens">
-        <span>Loops R <strong class="vram-r-val">4</strong></span>
-        <input class="tb-lab-slider vram-r-slider" type="range" min="1" max="8" step="1" value="4" aria-label="Loop count R">
-        <span class="tb-lab-readout is-blur vram-status">KV &gt; Weights</span>
-      </div>
-      <figcaption><strong>Figure 4</strong>: Adjust model, precision (BF16/FP8), batch B, length S, and loop count R to inspect the exact KV crossover point and HBM traffic.</figcaption>
-    </figure>
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 240" role="img" aria-label="Left: 16 B/param Training State Breakdown; Right: 300K Binary Context KV Cache (GiB)">
+      <defs>
+      <marker id="c1f0-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c1f0-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c1f0-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c1f0-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c1f0-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="216" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: 16 B/param Training State Breakdown; Right: 300K Binary Context KV Cache (GiB)</text>
+
+      <rect class="tz-inner" x="24" y="48" width="360" height="168" rx="12"/>
+      <text class="tz-label" x="204" y="68" text-anchor="middle" font-size="10.5" font-weight="600">1. Mixed-Precision AdamW (16 B/param)</text>
+      <rect class="tz-node" x="44" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="64.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="64.0" y="148" text-anchor="middle" font-size="8.8">BF16 W</text><rect class="tz-inner" x="84" y="92" width="40" height="34" rx="3"/><text class="tz-mono" x="104.0" y="113" text-anchor="middle" font-size="9">2B</text><text class="tz-sub" x="104.0" y="166" text-anchor="middle" font-size="8.8">Grad</text><rect class="tz-op" x="124" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="164.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="164.0" y="148" text-anchor="middle" font-size="8.8">FP32 Master</text><rect class="tz-warn" x="204" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="244.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="244.0" y="166" text-anchor="middle" font-size="8.8">Adam m</text><rect class="tz-node" x="284" y="92" width="80" height="34" rx="3"/><text class="tz-mono" x="324.0" y="113" text-anchor="middle" font-size="9">4B</text><text class="tz-sub" x="324.0" y="148" text-anchor="middle" font-size="8.8">Adam v</text>
+      <text class="tz-sub" x="204" y="186" text-anchor="middle" font-size="9.5">Replacing 2 B grad with FP32 accum → 18 B/param (20 B if both)</text>
+
+      <rect class="tz-inner" x="398" y="48" width="378" height="168" rx="12"/>
+      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.5" font-weight="600">2. B=1, S=300K KV Footprint (GiB)</text>
+      <text class="tz-label" x="412" y="94" font-size="9" font-weight="600">2T 100L GQA-8</text><rect class="tz-warn" x="520" y="80" width="188" height="18" rx="3"/><text class="tz-mono" x="716" y="93" font-size="9">117.2 GiB</text><text class="tz-label" x="412" y="120" font-size="9" font-weight="600">70B 80L GQA-8</text><rect class="tz-warn" x="520" y="106" width="150" height="18" rx="3"/><text class="tz-mono" x="678" y="119" font-size="9">93.8 GiB</text><text class="tz-label" x="412" y="146" font-size="9" font-weight="600">100L MLA (576)</text><rect class="tz-op" x="520" y="132" width="53" height="18" rx="3"/><text class="tz-mono" x="581" y="145" font-size="9">33.0 GiB</text><text class="tz-label" x="412" y="172" font-size="9" font-weight="600">DS-V3 61L MLA</text><rect class="tz-op" x="520" y="158" width="32" height="18" rx="3"/><text class="tz-mono" x="560" y="171" font-size="9">20.1 GiB</text><text class="tz-label" x="412" y="198" font-size="9" font-weight="600">DS-V3 FP8</text><rect class="tz-node" x="520" y="184" width="16" height="18" rx="3"/><text class="tz-mono" x="544" y="197" font-size="9">10.1 GiB</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 4</strong>: 16 B/param AdamW training state breakdown and 300K binary context KV Cache footprints.</figcaption>
+</figure>
 
 <hr>
 
@@ -675,24 +683,24 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 
 <ul>
   <li><strong>Single <code>1× H200</code> (<code>141 GB</code> / <code>140.4 GiB</code> usable, <code>4.8 TB/s</code> peak)</strong>: fits <code>130.4 GiB</code> of weights on one GPU with ~<code>10 GiB</code> left for KV, giving a weight-only floor of $140\text{ GB} / 4.8\text{ TB/s} \approx \mathbf{29.2\text{ ms/tok}}$ (or <strong><code>30.3 ms/tok</code></strong> with <code>16K</code> BF16 KV = <code>5.37 GB</code>, landing around <code>34–38 ms/tok</code> at <code>80%–90%</code> sustained HBM3e bandwidth).</li>
-  <li><strong><code>TP=4</code> across <code>4× H100</code> (<code>318.6 GiB</code> total, <code>13.4 TB/s</code> aggregate HBM3)</strong>: lowers the theoretical weight-read floor to $140\text{ GB} / 13.4\text{ TB/s} \approx \mathbf{10.45\text{ ms/tok}}$ (<code>~12–13 ms/tok</code> sustained), <strong>plus</strong> the latency of 160 sequential NVLink <code>AllReduce</code> barriers across 80 layers.</li>
+  <li><strong><code>TP=4</code> across <code>4× H100</code> (<code>318.6 GiB</code> total, <code>13.4 TB/s</code> aggregate HBM3)</strong>: streaming the same <code>140 GB</code> weights + <code>5.37 GB</code> 16K KV puts the theoretical floor at $(140 + 5.37)/13.4 \approx \mathbf{10.85\text{ ms/tok}}$ (<code>10.45 ms</code> weights + <code>0.40 ms</code> KV, <code>~12–13.5 ms/tok</code> sustained), <strong>plus</strong> 160 sequential NVLink <code>AllReduce</code> barriers across 80 layers.</li>
 </ul>
 
-<p>The 14-line script below checks the 8B crossover, <code>1× H200</code> vs. <code>TP=4 H100</code> 70B decode times, and NVLink <code>AllReduce</code> byte transfer:</p>
+<p>The 14-line script below puts <code>1× H200</code> and <code>TP=4 H100</code> on equal footing with <code>16K</code> KV, alongside the 8B crossover and NVLink <code>AllReduce</code> byte transfer:</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
-  <pre><code class="language-python"><span class="tok-com"># VRAM, KV crossover, TP AllReduce &amp; Loop decode HBM check</span>
+  <pre><code class="language-python"><span class="tok-com"># VRAM, KV crossover, TP AllReduce &amp; Loop decode check</span>
 gb_to_gib = <span class="tok-num">1e9</span> / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
 mw_gib = <span class="tok-num">8.03</span> * <span class="tok-num">2</span> * gb_to_gib  <span class="tok-com"># 8.03B BF16 -&gt; 14.96 GiB</span>
-kappa = <span class="tok-num">2</span> * <span class="tok-num">32</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> * <span class="tok-num">2</span>   <span class="tok-com"># 128 KiB/token (GQA-8 BF16)</span>
+kappa = <span class="tok-num">2</span> * <span class="tok-num">32</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> * <span class="tok-num">2</span>   <span class="tok-com"># 128 KiB/token (GQA-8)</span>
 bs_star = mw_gib * (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>) / kappa
 kv_128k = <span class="tok-num">131072</span> * kappa / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
 
-<span class="tok-com"># 70B BF16 (140 GB) + 16K KV (5.37 GB) on 1x H200 vs 4x H100</span>
-t_h200 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / <span class="tok-num">4.8</span>  <span class="tok-com"># 1x H200 (141 GB, 4.8 TB/s)</span>
-t_tp4 = <span class="tok-num">140.0</span> / (<span class="tok-num">4</span> * <span class="tok-num">3.35</span>)     <span class="tok-com"># 4x H100 (TP=4, 13.4 TB/s)</span>
-ar_b = <span class="tok-num">2</span> * (<span class="tok-num">3</span> / <span class="tok-num">4</span>) * (<span class="tok-num">8192</span> * <span class="tok-num">2</span>) * <span class="tok-num">2</span> * <span class="tok-num">80</span>  <span class="tok-com"># B=1, 80L x 2 AR</span>
+<span class="tok-com"># 70B BF16 (140 GB) + 16K KV (5.37 GB): 1x H200 vs 4x H100</span>
+t_h200 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / <span class="tok-num">4.8</span>       <span class="tok-com"># 141 GB, 4.8 TB/s</span>
+t_tp4 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / (<span class="tok-num">4</span> * <span class="tok-num">3.35</span>) <span class="tok-com"># TP=4, 13.4 TB/s</span>
+ar_b = <span class="tok-num">2</span> * (<span class="tok-num">3</span> / <span class="tok-num">4</span>) * (<span class="tok-num">8192</span> * <span class="tok-num">2</span>) * <span class="tok-num">2</span> * <span class="tok-num">80</span>  <span class="tok-com"># 80L x 2 AR</span>
 ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</span>    <span class="tok-com"># 450 GB/s unidir NVLink4</span>
 <span class="tok-bi">print</span>(f<span class="tok-str">&quot;8B cross={bs_star/1024:.1f}Ki, 128K={kv_128k:.1f}GiB&quot;</span>)
 <span class="tok-bi">print</span>(f<span class="tok-str">&quot;H200={t_h200:.1f}ms, TP4={t_tp4:.1f}ms + AR={ar_ms:.3f}ms&quot;</span>)</code></pre>
@@ -704,6 +712,8 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
   <li><strong>Pinning weights in on-chip SRAM</strong>: Specialized architectures such as <strong>Cerebras WSE</strong> (tens of GB of wafer-scale SRAM) or <strong>Groq LPUs</strong> avoid off-chip HBM reads altogether. However, SRAM capacity density is low: a single Groq LPU carries only <strong><code>~230 MB</code> of on-chip SRAM</strong>, so serving a <strong>70B FP8</strong> model (<code>~70 GB</code>) requires <strong><code>~300+</code> interconnected LPUs</strong> (<code>70 GB / 0.23 GB ≈ 304</code>, plus KV/workspace) across racks.</li>
   <li><strong>Cross-iteration GPU batching</strong>: Scheduling techniques such as <strong>Parallel Loop Transformer (PLT)</strong>—analyzed in <a href="../kv-efficient-architectures-and-loop-cache/">Sharing KV Cache Across Depth and Loops: SWA, YOCO, PLT, and FlashLoop</a>—batch different loop passes across consecutive sequence positions so one HBM read of size $M_W / K$ advances $K$ iterations simultaneously.</li>
 </ol>
+
+<p>Taken together, the capacity–bandwidth ledger yields three practical rules: <strong>(1) compute $(B\cdot S)^*$ before optimizing</strong>—cloud high-concurrency needs MLA or linear attention to shrink KV before weight sharing helps, while edge short-context benefits from weight tying or W4A16 directly; <strong>(2) weight quantization beats unconditioned looping for latency</strong>—dropping BF16 to W4A16 cuts both weight bytes and the crossover fourfold; and <strong>(3) never expect loop weight tying to cut single-GPU latency on its own</strong> once the shared core exceeds 50 MB L2.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -737,8 +747,8 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       <line x1="62" y1="168" x2="366" y2="84" stroke="var(--tz-warn-stroke)" stroke-width="2.2"/>
       <circle cx="123" cy="151" r="4.5" fill="var(--crimson)"/>
       <circle cx="290" cy="105" r="4.5" fill="var(--crimson)"/>
-      <text class="tz-op-text" x="124" y="98" font-size="8.5">BF16 (15 GiB)</text>
-      <text class="tz-sub" x="215" y="146" font-size="8.5">4-bit (4 GiB)</text>
+      <text class="tz-op-text" x="124" y="98" font-size="8.5">BF16 (14.96 GiB)</text>
+      <text class="tz-sub" x="215" y="146" font-size="8.5">4-bit (4.0 GiB)</text>
       <text class="tz-warn-text" x="348" y="80" text-anchor="end" font-size="8.5">KV</text>
       <text class="tz-mono" x="123" y="182" text-anchor="middle" font-size="8.5">32K</text>
       <text class="tz-mono" x="290" y="182" text-anchor="middle" font-size="8.5">120K</text>
@@ -749,17 +759,17 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 
       <rect class="tz-node" x="422" y="90" width="106" height="54" rx="8"/>
       <text class="tz-label" x="475" y="112" text-anchor="middle" font-size="9.5" font-weight="600">HBM Core Weight</text>
-      <text class="tz-mono" x="475" y="130" text-anchor="middle" font-size="9">M_W/R (&gt;1 GB)</text>
+      <text class="tz-mono" x="475" y="130" text-anchor="middle" font-size="9">M_W/K (&gt;1 GB)</text>
 
       <path class="tz-edge-warn" d="M 528 117 L 566 117" marker-end="url(#c1f1-en-arr-warn)"/>
-      <text class="tz-warn-text" x="547" y="106" text-anchor="middle" font-size="8.5">× R</text>
+      <text class="tz-warn-text" x="547" y="106" text-anchor="middle" font-size="8.5">× K</text>
 
       <rect class="tz-warn" x="566" y="90" width="196" height="54" rx="8"/>
       <text class="tz-warn-text" x="664" y="112" text-anchor="middle" font-size="9.5">Every pass misses L2 and streams HBM</text>
       <text class="tz-mono" x="664" y="130" text-anchor="middle" font-size="9">50 MB L2 (Miss)</text>
 
-      <text class="tz-sub" x="592" y="168" text-anchor="middle" font-size="9.2">Shared core M_W/R ≫ 50 MB H100 L2 cache</text>
-      <text class="tz-mono" x="592" y="192" text-anchor="middle" font-size="9.5" font-weight="600">Total read = R · (M_W/R) = M_W (no savings)</text>
+      <text class="tz-sub" x="592" y="168" text-anchor="middle" font-size="9.2">Shared core M_W/K ≫ 50 MB H100 L2 cache</text>
+      <text class="tz-mono" x="592" y="192" text-anchor="middle" font-size="9.5" font-weight="600">Total read = K · (M_W/K) = M_W (no savings)</text>
     </svg>
   </div>
   <figcaption><strong>Figure 5</strong>: BF16 (120K) vs. 4-bit (32K) KV crossover curves and Loop Decode HBM traffic bound (following Kipply, 2022 and DeepMind Scaling Book).</figcaption>
@@ -904,7 +914,7 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
         var m = Number(posSlider.value);
         posVal.textContent = String(m);
 
-        var fastStep = mode === "pi" ? 9.0 : 36.0;
+        var fastStep = mode === "pi" ? (57.3 / 4) : 57.3;
         var slowPerToken = mode === "orig" ? 0.006616 : 0.001654;
         var slowDeg = m * slowPerToken;
         var isOod = slowDeg > 27.2;
@@ -921,23 +931,25 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 
         if (isEn) {
           fastDegEl.textContent = "Step angle: " + fastStep.toFixed(1) + "°";
-          fastNoteEl.textContent = mode === "pi" ? "4x smaller step; local syntax blurs" : "Adjacent tokens separated cleanly";
+          fastNoteEl.textContent = mode === "pi" ? "4x smaller step; local syntax blurs" : (mode === "yarn" ? "High bands intact + temp 1/√t = 1.14" : "Adjacent tokens separated cleanly");
           slowDegEl.textContent = "Cumulative: " + slowDeg.toFixed(1) + "°";
           slowNoteEl.textContent = isOod ? "Beyond 0°–27.1° trained arc" : "Inside 0°–27.1° trained arc";
           statusEl.className = "tb-lab-readout rope-status";
           if (isOod) { statusEl.classList.add("is-ood"); statusEl.textContent = "Slow hand OOD beyond 4K"; }
           else if (mode === "pi") { statusEl.classList.add("is-blur"); statusEl.textContent = "Slow safe; fast hand 4x compressed"; }
-          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "Fast sharp + slow inside 4K arc"; }
+          else if (mode === "yarn") { statusEl.classList.add("is-safe"); statusEl.textContent = "YaRN: band ramp + √(1/t)=1.14"; }
+          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "NTK ×4.1 base: slow back in arc"; }
           else { statusEl.classList.add("is-safe"); statusEl.textContent = "Within 4K training arc"; }
         } else {
           fastDegEl.textContent = "每词夹角：" + fastStep.toFixed(1) + "°";
-          fastNoteEl.textContent = mode === "pi" ? "夹角缩窄 4 倍，近邻区分度下降" : "相邻两词清晰可分";
+          fastNoteEl.textContent = mode === "pi" ? "夹角缩窄 4 倍，近邻区分度下降" : (mode === "yarn" ? "保留高频原速 + 温度 1/√t = 1.14" : "相邻两词清晰可分");
           slowDegEl.textContent = "累计角度：" + slowDeg.toFixed(1) + "°";
           slowNoteEl.textContent = isOod ? "超出训练角度区间 (>27.1°)" : "仍在 0°~27.1° 已知弧段内";
           statusEl.className = "tb-lab-readout rope-status";
           if (isOod) { statusEl.classList.add("is-ood"); statusEl.textContent = "低频角度越出 4K 训练区间"; }
           else if (mode === "pi") { statusEl.classList.add("is-blur"); statusEl.textContent = "低频安全，高频夹角缩小 4 倍"; }
-          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "高频保持原速 + 低频回到 4K 区间"; }
+          else if (mode === "yarn") { statusEl.classList.add("is-safe"); statusEl.textContent = "YaRN 分段斜坡 + 温度 1.14"; }
+          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "NTK ×4.1 base：低频回到 4K 区间"; }
           else { statusEl.classList.add("is-safe"); statusEl.textContent = "4K 训练范围内"; }
         }
         fastDegEl.setAttribute("fill", mode === "pi" ? "var(--accent-amber)" : "var(--accent-sage)");
@@ -978,7 +990,7 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       var st = lab.querySelector(".act-status");
 
       function upd() {
-        var h1 = Number(h1s.value), h2 = Number(h2s.value), eps = 0.05;
+        var h1 = Number(h1s.value), h2 = Number(h2s.value), eps = 0.01;
         h1v.textContent = h1.toFixed(2); h2v.textContent = h2.toFixed(2);
         var sum2 = h1 + h2, N = 3, R = 0;
         if (h1 >= 1 - eps) { N = 1; R = 1 - 0; }
@@ -996,9 +1008,9 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
         etb.setAttribute("width", String(Math.round(et * 60))); ett.textContent = et.toFixed(2);
 
         st.className = "tb-lab-readout act-status";
-        if (Math.abs(sum2 - (1 - eps)) < 0.03) {
+        if (Math.abs(sum2 - (1 - eps)) < 0.025) {
           st.classList.add("is-ood");
-          st.textContent = isEn ? ("On N=2 cliff (h1+h2=" + sum2.toFixed(2) + ", ∂ρ/∂h_N=0)") : ("处于 N=2 断崖边界 (h₁+h₂=" + sum2.toFixed(2) + ")");
+          st.textContent = isEn ? ("On N=2 cliff (h1+h2=" + sum2.toFixed(2) + ", ∂ρ/∂h_N=0)") : ("处于 N=2 断崖临界 (h₁+h₂=" + sum2.toFixed(2) + ")");
         } else {
           st.classList.add("is-safe");
           st.textContent = isEn ? ("ACT ρ=" + rho.toFixed(2) + " vs Ponder E[T]=" + et.toFixed(2)) : ("ACT ρ=" + rho.toFixed(2) + " vs Ponder E[T]=" + et.toFixed(2));
@@ -1007,9 +1019,10 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       lab.querySelectorAll("[data-act-preset]").forEach(function (b) {
         b.addEventListener("click", function () {
           var m = b.getAttribute("data-act-preset");
-          if (m === "before") { h1s.value = "0.45"; h2s.value = "0.49"; }
-          else if (m === "after") { h1s.value = "0.45"; h2s.value = "0.51"; }
+          if (m === "before") { h1s.value = "0.45"; h2s.value = "0.53"; }
+          else if (m === "after") { h1s.value = "0.45"; h2s.value = "0.55"; }
           else { h1s.value = "0.35"; h2s.value = "0.40"; }
+          lab.querySelectorAll("[data-act-preset]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
           upd();
         });
       });
@@ -1020,9 +1033,9 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       var isEn = lab.getAttribute("data-lang-lab") === "en";
       var model = "llama8b", fp8 = false;
       var specs = {
-        llama8b: { P: 8.03, L: 32, kv: 8, hd: 128, mla: 0 },
-        llama70b: { P: 70.6, L: 80, kv: 8, hd: 128, mla: 0 },
-        dsv3: { P: 671.0, L: 61, kv: 1, hd: 576, mla: 1 }
+        llama8b: { P: 8.03, Pact: 8.03, L: 32, kv: 8, hd: 128, mla: 0 },
+        llama70b: { P: 70.6, Pact: 70.6, L: 80, kv: 8, hd: 128, mla: 0 },
+        dsv3: { P: 671.0, Pact: 37.0, L: 61, kv: 1, hd: 576, mla: 1 }
       };
       var bs = lab.querySelector(".vram-b-slider"), ss = lab.querySelector(".vram-s-slider"), rs = lab.querySelector(".vram-r-slider");
       var bv = lab.querySelector(".vram-b-val"), sv = lab.querySelector(".vram-s-val"), rv = lab.querySelector(".vram-r-val");
@@ -1030,8 +1043,8 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       var bl = lab.querySelector(".vram-bar-lbl"), cl = lab.querySelector(".vram-cross-lbl"), ll = lab.querySelector(".vram-loop-lbl"), st = lab.querySelector(".vram-status");
 
       function upd() {
-        var B = Number(bs.value), Sk = Number(ss.value), S = Sk * 1024, R = Number(rs.value);
-        bv.textContent = String(B); sv.textContent = Sk + "K"; rv.textContent = String(R);
+        var B = Number(bs.value), Sk = Number(ss.value), S = Sk * 1024, K = Number(rs.value);
+        bv.textContent = String(B); sv.textContent = Sk + "K"; rv.textContent = String(K);
         var sp = specs[model], bw = fp8 ? 1 : 2, bkv = fp8 ? 1 : 2;
         var w_gb = sp.P * bw, w_gib = (sp.P * 1e9 * bw) / (1024 ** 3);
         var kappa = sp.mla ? sp.L * 576 * bkv : 2 * sp.L * sp.kv * sp.hd * bkv;
@@ -1039,12 +1052,14 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
         var tot = Math.max(w_gib + kv_gib, 0.1);
         var w_px = Math.max(8, Math.round((w_gib / tot) * 696)), kv_px = Math.max(8, Math.round((kv_gib / tot) * 696));
         wb.setAttribute("width", String(w_px)); kvb.setAttribute("x", String(28 + w_px + 2)); kvb.setAttribute("width", String(kv_px));
-        var cross_k = Math.round(((sp.P * 1e9 * bw) / kappa) / 1000);
-        bl.textContent = (isEn ? "Weights: " : "权重: ") + w_gib.toFixed(1) + " GiB (" + w_gb.toFixed(1) + " GB SI) · KV: " + kv_gib.toFixed(1) + " GiB · Total: " + (w_gib + kv_gib).toFixed(1) + " GiB";
-        cl.textContent = (isEn ? "KV Crossover (B·S)* ≈ " : "KV 交叉点 (B·S)* ≈ ") + cross_k.toLocaleString() + "K tokens";
-        var loop_gb = w_gb;
-        ll.textContent = isEn ? ("Batch=1 Loop R=" + R + " exceeds 50 MB L2 → still reads ~" + loop_gb.toFixed(1) + " GB/tok from HBM (vs " + (w_gb / R).toFixed(1) + " GB checkpoint)")
-                              : ("单请求 Loop R=" + R + " 权重远超 50 MB L2 → 仍须从 HBM 读取约 " + loop_gb.toFixed(1) + " GB/词（静态权重占 " + (w_gb / R).toFixed(1) + " GB）");
+        var cross_k = Math.round(((sp.P * 1e9 * bw) / kappa) / 1024);
+        bl.textContent = (isEn ? "Weights: " : "权重: ") + w_gib.toFixed(2) + " GiB (" + w_gb.toFixed(1) + " GB SI) · KV: " + kv_gib.toFixed(2) + " GiB · Total: " + (w_gib + kv_gib).toFixed(2) + " GiB";
+        cl.textContent = (isEn ? "KV Crossover (B·S)* ≈ " : "KV 交叉点 (B·S)* ≈ ") + cross_k.toLocaleString() + (isEn ? "K binary tokens" : "K 二进制词元");
+        var act_gb = sp.Pact * bw;
+        var core_gb = act_gb / K;
+        var moe_note = model === "dsv3" ? (isEn ? " [37B active MoE]" : " [37B 激活专家]") : "";
+        ll.textContent = isEn ? ("Batch=1 Loop K=" + K + moe_note + " (core " + core_gb.toFixed(2) + " GB > 50 MB L2) → reads ~" + act_gb.toFixed(1) + " GB/tok from HBM")
+                              : ("单请求 Loop K=" + K + moe_note + "（共享核 " + core_gb.toFixed(2) + " GB > 50 MB L2）→ 仍须从 HBM 读取约 " + act_gb.toFixed(1) + " GB/词");
         st.className = "tb-lab-readout vram-status";
         if (kv_gib > w_gib) { st.classList.add("is-ood"); st.textContent = isEn ? "KV > Weights" : "KV 反超权重"; }
         else { st.classList.add("is-safe"); st.textContent = isEn ? "Weights dominate" : "静态权重主导"; }
@@ -1072,17 +1087,22 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       var bs = lab.querySelector(".roof-b-slider"), as = lab.querySelector(".roof-a-slider");
       var bv = lab.querySelector(".roof-b-val"), av = lab.querySelector(".roof-a-val");
       var df = lab.querySelector(".roof-dot-full"), ds = lab.querySelector(".roof-dot-skip");
+      var rline = lab.querySelector(".roof-line");
       var rl = lab.querySelector(".roof-ridge-line"), rtx = lab.querySelector(".roof-ridge-txt");
       var hb = lab.querySelector(".roof-hbm-bar"), cb = lab.querySelector(".roof-comp-bar"), sb = lab.querySelector(".roof-skip-bar");
       var stx = lab.querySelector(".roof-speed-txt"), st = lab.querySelector(".roof-status");
 
       function bx(b) { return 64 + (Math.log10(Math.max(1, b)) / Math.log10(1024)) * 296; }
-      function py(b, crit) { var r = Math.min(1, b / crit); return 132 - Math.pow(r, 0.35) * 84; }
+      function py(b, crit) {
+        var dec = Math.min(3.0, Math.max(0.0, Math.log10(crit / Math.max(1, b))));
+        return 48 + dec * (92.0 / 3.0);
+      }
 
       function upd() {
         var B = Number(bs.value), alpha = Number(as.value), aB = alpha * B, c = cfgs[hw];
         bv.textContent = String(B); av.textContent = alpha.toFixed(2);
-        var rx = bx(c.crit);
+        var rx = bx(c.crit), y1 = py(1, c.crit);
+        if (rline) rline.setAttribute("points", "64," + y1.toFixed(1) + " " + rx.toFixed(1) + ",48 360,48");
         rl.setAttribute("x1", rx.toFixed(1)); rl.setAttribute("x2", rx.toFixed(1));
         rtx.setAttribute("x", rx.toFixed(1)); rtx.textContent = "B_crit = " + c.crit;
         df.setAttribute("cx", bx(B).toFixed(1)); df.setAttribute("cy", py(B, c.crit).toFixed(1));
@@ -1119,6 +1139,8 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 
     document.querySelectorAll(".pcie-lab-widget").forEach(function (lab) {
       var isEn = lab.getAttribute("data-lang-lab") === "en";
+      var pmode = "decode";
+      var mtitle = lab.querySelector(".pcie-mode-title");
       var ts = lab.querySelector(".pcie-t-slider"), ss = lab.querySelector(".pcie-s-slider");
       var tv = lab.querySelector(".pcie-t-val"), sv = lab.querySelector(".pcie-s-val");
       var gb = lab.querySelector(".pcie-gpu-bar"), gtx = lab.querySelector(".pcie-gpu-txt");
@@ -1130,18 +1152,26 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
         var T = Number(ts.value), shadow = Number(ss.value);
         tv.textContent = String(T); sv.textContent = String(shadow);
         var bytes = T * 1024 * 2;
-        var wire_us = (bytes / (50 * 1e9)) * 1e6;
-        var ddr_us = (bytes / (10 * 1e9)) * 1e6;
+        var nvlink_us = pmode === "tp8" ? 36.0 : 0.0;
+        var ddr_bw_gbs = pmode === "dp8" ? 2.5 : 15.0;
+        var wire_us = (bytes / (50 * 1e9)) * 1e6 + nvlink_us;
+        var ddr_us = (bytes / (ddr_bw_gbs * 1e9)) * 1e6;
         var tot_us = wire_us + ddr_us;
         var mx = Math.max(shadow, tot_us, 500);
-        var gw = Math.max(12, Math.round((shadow / mx) * 440));
-        var ww = Math.max(6, Math.round((wire_us / mx) * 440));
-        var dw = Math.max(8, Math.round((ddr_us / mx) * 440));
+        var gw = Math.max(12, Math.round((shadow / mx) * 400));
+        var ww = Math.max(6, Math.round((wire_us / mx) * 400));
+        var dw = Math.max(8, Math.round((ddr_us / mx) * 400));
         gb.setAttribute("width", String(gw)); gtx.setAttribute("x", String(160 + gw)); gtx.textContent = shadow + " μs";
         wb.setAttribute("width", String(ww)); wtx.setAttribute("x", String(160 + ww));
-        wtx.textContent = wire_us.toFixed(1) + " μs (" + (bytes / 1048576).toFixed(2) + " MiB @ 50 GB/s)";
+        var wire_lbl = (bytes / 1048576).toFixed(2) + " MiB @ 50 GB/s" + (nvlink_us > 0 ? " + 36 μs NVLink" : "");
+        wtx.textContent = wire_us.toFixed(1) + " μs (" + wire_lbl + ")";
         db.setAttribute("width", String(dw)); dtx.setAttribute("x", String(160 + dw));
-        dtx.textContent = "~" + Math.round(ddr_us) + " μs random gather → Total ~" + Math.round(tot_us) + " μs";
+        dtx.textContent = "~" + Math.round(ddr_us) + " μs DDR5 (" + ddr_bw_gbs.toFixed(1) + " GB/s) → Total ~" + Math.round(tot_us) + " μs";
+        if (mtitle) {
+          if (pmode === "tp8") mtitle.textContent = isEn ? "TP=8: Shared input_ids (1/8 Host Gather + NVLink AllGather)" : "TP=8：同输入分片 1/8 PCIe 拉取 + NVLink AllGather";
+          else if (pmode === "dp8") mtitle.textContent = isEn ? "DP=8: 8 Independent Requests Contending on Host DDR5 (2.5 GB/s/rank)" : "DP=8：8 路独立请求争夺主机 DDR5 通道（单卡跌至 ~2.5 GB/s）";
+          else mtitle.textContent = isEn ? "GPU Compute Shadow vs. CPU DDR5 Random Gather + PCIe Gen5 H2D" : "GPU 计算遮盖窗口 vs. CPU DDR5 随机 Gather + PCIe Gen5 单向 H2D";
+        }
         st.className = "tb-lab-readout pcie-status";
         if (tot_us <= shadow) {
           st.classList.add("is-safe");
@@ -1153,15 +1183,18 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       }
       lab.querySelectorAll("[data-pcie-preset]").forEach(function (b) {
         b.addEventListener("click", function () {
-          var m = b.getAttribute("data-pcie-preset");
-          if (m === "decode") { ts.value = "64"; ss.value = "800"; }
-          else if (m === "chunk") { ts.value = "2048"; ss.value = "1600"; }
-          else { ts.value = "8192"; ss.value = "5800"; }
+          pmode = b.getAttribute("data-pcie-preset");
+          if (pmode === "decode") { ts.value = "64"; ss.value = "300"; }
+          else if (pmode === "tp8") { ts.value = "1024"; ss.value = "800"; }
+          else if (pmode === "dp8") { ts.value = "8192"; ss.value = "5800"; }
+          else { ts.value = "100000"; ss.value = "5800"; }
           lab.querySelectorAll("[data-pcie-preset]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
           upd();
         });
       });
-      ts.addEventListener("input", upd); ss.addEventListener("input", upd); upd();
+      ts.addEventListener("input", function () { pmode = "custom"; upd(); });
+      ss.addEventListener("input", upd);
+      upd();
     });
 
   });

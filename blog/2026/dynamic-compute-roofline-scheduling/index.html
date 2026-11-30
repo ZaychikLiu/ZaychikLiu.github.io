@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261130j" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261130j" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261130k" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261130k" defer></script>
   <title>Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts · Feiyang Liu</title>
   <meta name="description" content="H100 BF16 (295), W4A16 (74), and MoE per-expert Roofline ridges explain why token skipping stalls—plus MoD, CDB, and Null Experts.">
   <meta name="author" content="Feiyang Liu">
@@ -41,8 +41,8 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130j">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts", "alternativeHeadline": "为什么跳过计算在 GPU 上难提速：Roofline 拐点、MoD、CDB 与空专家", "description": "Deriving the H100 BF16 Roofline ridge point (B_crit ≈ 295), why Qwen3.8-27B middle-layer skipping and token compaction stall on HBM bandwidth and KV traps, and evaluating MoD, CDB, and FFN null experts.", "datePublished": "2026-11-29T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/dynamic-compute-roofline-scheduling/"}, "image": ["https://zaychikliu.github.io/assets/img/og/dynamic-compute-roofline-scheduling.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Roofline", "MoE", "MoD", "Early Exit", "LoopLM", "LongCat-Flash"]}</script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130k">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts", "alternativeHeadline": "为什么跳过计算在 GPU 上难提速：Roofline 拐点、MoD、CDB 与空专家", "description": "Deriving the H100 BF16 Roofline ridge point (B_crit ≈ 295), why dense middle-layer skipping and token compaction stall on HBM bandwidth and KV traps, and evaluating MoD, CDB, and FFN null experts.", "datePublished": "2026-11-29T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/dynamic-compute-roofline-scheduling/"}, "image": ["https://zaychikliu.github.io/assets/img/og/dynamic-compute-roofline-scheduling.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Roofline", "MoE", "MoD", "Early Exit", "LoopLM", "LongCat-Flash"]}</script>
 </head>
 <body>
 <main class="page">
@@ -68,7 +68,7 @@
     <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
     <div class="tldr-head">核心结论（TL;DR）</div>
     <ul>
-      <li>H100 SXM BF16 算术强度拐点约为 $295$ FLOPs/Byte（W4A16 约为 $74$）；小批跳过若不减权重搬运，无法缩短时延。</li>
+      <li>H100 SXM BF16 硬件算术强度拐点为 $295$ FLOPs/Byte，对应稠密临界批大小 $B_{\text{crit}} \approx 295$ tokens（W4A16 降至 $\approx 74$ tokens）；小批跳过不减搬运则不省时延。</li>
       <li>批内逐层重排或局部跳过会触发隐蔽的 KV 缺失、专家负载不均与同步屏障开销。</li>
       <li>MoD 静态定容、CDB 同深度合批与 FFN 空专家分别从静态拓扑与稀疏路由旁路化解动态分支。</li>
     </ul>
@@ -79,6 +79,10 @@
     <ol>
       <li><a href="#zh-s1">1. H100 Roofline 拐点：$B_{\text{crit}} \approx 295$ 之前跳过算力没有加速</a></li>
       <li><a href="#zh-s2">2. 绕开 295 拐点的五种调度路径与工程代价</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Mixture-of-Depths (MoD)：自回归 Decode 错位与 KV 空洞</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Continuous Depth Batching (CDB)：权重共享前提与二维页表</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 只在 FFN 内跳过：MoE++ 到 LongCat-Flash 的空专家</a></li>
+      <li><a href="#zh-s3">3. 生产环境的两条 Roofline 选型准则</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
@@ -86,6 +90,10 @@
     <ol>
       <li><a href="#en-s1">1. Below $B_{\text{crit}} \approx 295$, Skipping Arithmetic Saves Zero Latency</a></li>
       <li><a href="#en-s2">2. Five Scheduling Workarounds and Where Each Hits Friction</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Mixture-of-Depths (MoD): Autoregressive Decode &amp; KV Holes</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Continuous Depth Batching (CDB): Weight Tying &amp; 2D Page Tables</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Confining Dynamic Compute to FFN Null Experts (MoE++ to LongCat-Flash)</a></li>
+      <li><a href="#en-s3">3. Two Quantitative Deployment Rules</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </nav>
@@ -95,6 +103,10 @@
     <ol>
       <li><a href="#zh-s1">1. H100 Roofline 拐点：$B_{\text{crit}} \approx 295$ 之前跳过算力没有加速</a></li>
       <li><a href="#zh-s2">2. 绕开 295 拐点的五种调度路径与工程代价</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Mixture-of-Depths (MoD)：自回归 Decode 错位与 KV 空洞</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Continuous Depth Batching (CDB)：权重共享前提与二维页表</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 只在 FFN 内跳过：MoE++ 到 LongCat-Flash 的空专家</a></li>
+      <li><a href="#zh-s3">3. 生产环境的两条 Roofline 选型准则</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
@@ -103,6 +115,10 @@
     <ol>
       <li><a href="#en-s1">1. Below $B_{\text{crit}} \approx 295$, Skipping Arithmetic Saves Zero Latency</a></li>
       <li><a href="#en-s2">2. Five Scheduling Workarounds and Where Each Hits Friction</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Mixture-of-Depths (MoD): Autoregressive Decode &amp; KV Holes</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Continuous Depth Batching (CDB): Weight Tying &amp; 2D Page Tables</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Confining Dynamic Compute to FFN Null Experts (MoE++ to LongCat-Flash)</a></li>
+      <li><a href="#en-s3">3. Two Quantitative Deployment Rules</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
@@ -116,7 +132,7 @@
 
 <h2 id="zh-s1">1. H100 Roofline 拐点：$B_{\text{crit}} \approx 295$ 之前跳过算力没有加速<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
 
-<p>用一个具体的调度数值场景测试直觉（顺着 <a href="https://horace.io/brrr_intro.html" target="_blank" rel="noopener">Horace He 的 GPU Roofline 第一性原理框架</a> 核算）：假设在线推理批大小为 $B = 32$，某早退门控挑出 75% 的简单词元提前结束，仅让剩余 $\alpha B = 8$ 个难词继续进入下一层变换——FLOPs 被砍掉了 75%，这一层的实际执行时间能快多少？</p>
+<p>用一个具体的调度数值场景测试直觉（顺着 <a href="https://horace.io/brrr_intro.html" target="_blank" rel="noopener">Horace He 的 GPU Roofline 第一性原理框架</a> 与 <a href="https://jax-ml.github.io/scaling-book/" target="_blank" rel="noopener">Google DeepMind 的 Scaling Book</a> 核算）：假设在线推理批大小为 $B = 32$，某早退门控挑出 75% 的简单词元提前结束，仅让剩余 $\alpha B = 8$ 个难词继续进入下一层变换——FLOPs 被砍掉了 75%，这一层的实际执行时间能快多少？</p>
 
 <p>答案取决于线性层在 GPU 上的<strong>算术强度（Arithmetic Intensity, AI）</strong>。考虑解码阶段形状为 $[B, d_{\text{in}}] \times [d_{\text{in}}, d_{\text{out}}]$ 的稠密线性投影（$B \ll d_{\text{in}}, d_{\text{out}}$ 时激活读写远小于权重矩阵，忽略低阶项），总浮点操作为 $2 B d_{\text{in}} d_{\text{out}}$，而从 HBM 流式读取该投影权重需搬运 $b_w d_{\text{in}} d_{\text{out}}$ 字节（BF16 下 $b_w = 2$）。令 Tensor Core 计算耗时等于 HBM 权重搬运耗时，即可解出 Roofline 拐点对应的<strong>临界活跃词元数 $B_{\text{crit}}$</strong>：</p>
 
@@ -164,21 +180,27 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
           f<span class="tok-str">&quot; | W4A16:{ai4:7.1f} {t4:5.1f}us&quot;</span>)
 
 <span class="tok-kw">try</span>:
-    <span class="tok-kw">import</span> <span class="tok-bi">torch</span>
+    <span class="tok-kw">import</span> statistics, <span class="tok-bi">torch</span>
     <span class="tok-kw">if</span> <span class="tok-bi">torch</span>.cuda.is_available():
-        e0 = <span class="tok-bi">torch</span>.cuda.Event(enable_timing=<span class="tok-kw">True</span>)
-        e1 = <span class="tok-bi">torch</span>.cuda.Event(enable_timing=<span class="tok-kw">True</span>)
         kw = {<span class="tok-str">&quot;device&quot;</span>: <span class="tok-str">&quot;cuda&quot;</span>, <span class="tok-str">&quot;dtype&quot;</span>: <span class="tok-bi">torch</span>.bfloat16}
         x = <span class="tok-bi">torch</span>.randn(<span class="tok-num">32</span>, D_IN, **kw)
         w = <span class="tok-bi">torch</span>.randn(D_IN, D_OUT, **kw)
-        e0.record(); _ = x @ w; e1.record()
+        <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">5</span>):
+            _ = x @ w
         <span class="tok-bi">torch</span>.cuda.synchronize()
-        <span class="tok-bi">print</span>(f<span class="tok-str">&quot;CUDA B=32: {e0.elapsed_time(e1) * 1e3:.1f} us&quot;</span>)
+        ts = []
+        <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">20</span>):
+            e0 = <span class="tok-bi">torch</span>.cuda.Event(enable_timing=<span class="tok-kw">True</span>)
+            e1 = <span class="tok-bi">torch</span>.cuda.Event(enable_timing=<span class="tok-kw">True</span>)
+            e0.record(); _ = x @ w; e1.record()
+            <span class="tok-bi">torch</span>.cuda.synchronize()
+            ts.append(e0.elapsed_time(e1) * <span class="tok-num">1e3</span>)
+        <span class="tok-bi">print</span>(f<span class="tok-str">&quot;CUDA B=32 med: {statistics.median(ts):.1f} us&quot;</span>)
 <span class="tok-kw">except</span> ImportError:
     <span class="tok-kw">pass</span></code></pre>
 </div>
 
-<p>这一拐点直接解释了 <strong>$B = 32 \to 8$ 为什么毫无提速效果</strong>，也与受控实证探针一致：在针对 <strong>27B 稠密检查点（<code>Qwen3.8-27B</code>）</strong> 的低批 GPU 解码早退探针测试中（未配专用融合跳层算子时），直接裁掉最后若干层会导致输出崩塌，而跳过中段 7–8 层虽能保留约 90% 的输出一致率，实际墙钟推理加速比却几乎为 <strong>0</strong>。哪怕工程上配合 <strong>Logit-Lens</strong> 在中间层探测置信度并建立“难样本缓冲池（hard-sample buffer pool）”攒批处理，只要池内活跃批规模未能跨过 $B_{\text{crit}}$，Tensor Core 依然绝大部分时间都在等待权重流过 HBM 总线。</p>
+<p>这一拐点直接解释了 <strong>$B = 32 \to 8$ 为什么毫无提速效果</strong>，也与受控实证探针一致：在针对 <strong><code>27B–32B</code> 稠密检查点</strong> 的低批 GPU 解码早退探针测试中（未配专用融合跳层算子时），直接裁掉最后若干层会导致输出崩塌，而跳过中段 7–8 层虽能保留约 90% 的输出一致率，实际墙钟推理加速比却几乎为 <strong>0</strong>。哪怕工程上配合 <strong>Logit-Lens</strong> 在中间层探测置信度并建立“难样本缓冲池（hard-sample buffer pool）”攒批处理，只要池内活跃批规模未能跨过 $B_{\text{crit}}$，Tensor Core 依然绝大部分时间都在等待权重流过 HBM 总线。</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">TEXT</span><button type="button" class="code-copy-btn">复制</button></div>
@@ -271,8 +293,11 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
 <p>把讨论最频繁的 <strong>MoD、CDB 与 FFN 空专家</strong> 三条路径放进推理引擎的运行期细节里审视，它们各自面临的物理与数据结构边界非常明确：</p>
 
+<h3 id="zh-s2-1">2.1 Mixture-of-Depths (MoD)：自回归 Decode 错位与 KV 空洞<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p><strong>MoD（Raposo et al., 2024）</strong>：</p>
+
 <ul>
-  <li><strong>MoD（Raposo et al., 2024）的因果序列兼容性错位与算例</strong>：</li>
   <li><strong>预填充静态 Top-$C$ 路由</strong>：在整句并行预训练或 Prefill 阶段，调度器同时可见长度为 $S$ 的全部词元，按预设容量比 $c$ 选取 Top-$C$ 可以维持完全静态的张量形状。以一个 6 词元序列、容量比 $c = 0.5$<span class="math-paren">（$C = 3$）</span>为例：若路由器打分为 <code>[0.12, 0.25, 0.05, 0.91, 0.84, 0.30]</code>，则得分最高的第 4、5、6 个词元（<code>0.91, 0.84, 0.30</code>）进入完整变换块，而 <code>0.12, 0.25, 0.05</code> 直接沿残差直连跳过。</li>
   <li><strong>自回归 Decode 与辅助二分类器偏移</strong>：进入逐词生成的自回归 Decode 后，每条序列每次只生成 1 个新词，既不能越过因果顺序窥视未来词元来做 Top-$C$ 排序，即便像原论文那样在训练期额外监督一个<strong>辅助二分类器（auxiliary binary classifier）</strong>来因果预测跳过或计算，部署时阈值门控依然会触发变长动态分流并偏离固定配额。</li>
   <li><strong>硬性截断丢词与 KV 空洞</strong>：固定配额在高难度推理提示词上容易<strong>过早丢弃关键 token</strong>——当整段数学推导中有超过 $c S$ 个关键步骤需要完整计算时，硬性 Top-$C$ 截断会强行剥夺部分词元的变换算力；同时跳过完整层会在 KV Cache 的位置 $t$ 留下未写入的空洞。正因如此，<strong>Gemma 2 / 3 / 3n</strong> 等主干自回归语言模型普遍没有采用 MoD，反而是全词可见、无自回归 KV 空洞的 <strong>ViT、DiT 与离散扩散语言模型（dLLM）</strong> 能够顺畅落地 MoD。</li>
@@ -288,9 +313,9 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
 <p>观察上图左右两侧的机制对照：左侧展示了词元 $x_i$（路由权重 <code>w=0.41</code>）如何沿残差旁路直接绕过 Self-Attention 与 MLP，而 $x_{i+1}$（<code>w=0.65</code>）则完整流经两个子层并按路由权重加权汇入残差流；右侧热力图对比了三类模型的层间决策分布（紫色表示执行模块，橙色表示跳过）——<strong>Early-Exit</strong> 呈自顶向下的单调橙色竖条（一旦早退便不再进入后续深层），而 <strong>MoD</strong> 呈现紫橙交错的棋盘分布，允许在浅层跳过的词元在更深层重新参与计算。</p>
 
-<ul>
-  <li><strong>Continuous Depth Batching（CDB）的共享权重代数前提、Untied 规范化摩擦与四拍调度</strong>： 为什么 CDB 是权重共享 Loop 架构的专属技巧，而无法直接套用到常规非共享深层 Transformer？看合并前向的矩阵乘法即可证明：</li>
-</ul>
+<h3 id="zh-s2-2">2.2 Continuous Depth Batching (CDB)：权重共享前提与二维页表<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>为什么 CDB 是权重共享 Loop 架构的专属技巧，而无法直接套用到常规非共享深层 Transformer？看合并前向的矩阵乘法即可证明：</p>
 
 <p>$$[a_{\text{new}};\; b_{\text{mid}}] \, W_{\text{shared}}$$</p>
 
@@ -310,9 +335,9 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
 <p>然而这层收益的工程代价落在推理页表与融合算子底层：一方面，vLLM 等主流引擎里的 PagedAttention 页表默认同批内所有请求同步处于同一物理层 $\ell$，内存映射本质上是一维逻辑页表 <code>(seq_id, logical_block)</code>，而 CDB 迫使注意力内核在同一次前向里读取不同轮次的 KV 块（要求二维索引 <code>(req_id, loop_step)</code>），且会击碎基于固定层步映射的 CUDA Graph 模板；另一方面，许多循环模型虽共享主干矩阵 $W_{\text{shared}}$，却为每一轮保留了<strong>非共享的步进规范化缩放参数 $\gamma^{(t)}$ 与残差门控 $\alpha^{(t)}$（per-step untied RMSNorm）</strong>——一旦同一批次混排不同轮次 $t$，原本标准化的融合 <code>RMSNorm + Linear</code> 或残差加融合算子就会因逐行参数不同而失效，迫使内核拆开执行或额外按 <code>step_id</code> 索引重读 $\gamma^{(t)}$。</p>
 
-<ul>
-  <li><strong>将动态跳过限制在 FFN 内的收敛路线（MoE++ 到 LongCat-Flash）</strong>： 既然跳过 Attention 会破坏 KV 连续性、而低批跳过整层又受制于 295 拐点，<strong>MoE++（Jin et al., 2024）</strong> 在保留全部 Attention 连续性的前提下，于 MoE 的 FFN 路由池内混入三类零计算专家（<code>Zero</code>、<code>Copy</code> 与 <code>Const</code>）。如图所示，相比左侧仅能调度 <code>FFN_1..FFN_N</code> 的传统 Top-2 MoE，右侧 MoE++ 允许路由器将一个槽位送往真实专家（如 <code>FFN_3</code>），同时将另一槽位送往直接透传输入或输出常值的零计算分支，在单层内按词元省去部分 FFN 矩阵乘。</li>
-</ul>
+<h3 id="zh-s2-3">2.3 只在 FFN 内跳过：MoE++ 到 LongCat-Flash 的空专家<a class="heading-anchor" href="#zh-s2-3" aria-label="复制小节链接">#</a></h3>
+
+<p>既然跳过 Attention 会破坏 KV 连续性、而低批跳过整层又受制于 295 拐点，<strong>MoE++（Jin et al., 2024）</strong> 在保留全部 Attention 连续性的前提下，于 MoE 的 FFN 路由池内混入三类零计算专家（<code>Zero</code>、<code>Copy</code> 与 <code>Const</code>）。如图所示，相比左侧仅能调度 <code>FFN_1..FFN_N</code> 的传统 Top-2 MoE，右侧 MoE++ 允许路由器将一个槽位送往真实专家（如 <code>FFN_3</code>），同时将另一槽位送往直接透传输入或输出常值的零计算分支，在单层内按词元省去部分 FFN 矩阵乘。</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -326,7 +351,7 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
 <ol>
   <li><strong>训练脆弱性与路由坍塌</strong>：真实专家与零计算空专家的梯度尺度与表征贡献不对称，缺乏精细的 Z-Loss 或偏置调控极易导致路由器一味涌向空专家或局部坍塌；</li>
-  <li><strong>EP 跨卡 All-to-All 拖尾与有限省读</strong>：在专家并行（EP）集群中，不同卡接收到的真实计算专家数不再均等，负载最重的一张卡会拖慢整批 All-to-All 同步栅栏；且如前所述，只有当本卡整批中没有任何其他词元命中某个真实专家时，该专家的 HBM 权重读取才能真正省下；</li>
+  <li><strong>EP 跨卡 All-to-All 拖尾与有限省读</strong>：在专家并行（EP）集群中，不同卡接收到的真实计算专家数不再均等，负载最重的一张卡会拖慢整批 All-to-All 同步屏障；且如前所述，只有当本卡整批中没有任何其他词元命中某个真实专家时，该专家的 HBM 权重读取才能真正省下；</li>
   <li><strong>零权重与零 KV 显存节省</strong>：所有真实专家参数依然必须完整驻留 HBM，且每层 Full Attention 依然照旧写入 100% 的 KV Cache，无法减轻长上下文显存压力。</li>
 </ol>
 
@@ -339,13 +364,6 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 </figure>
 
 <p>对照 LongCat-Flash 的模块图可以看出其并行隐藏策略：底部的多头潜在注意力（MLA）输出在进入中间混合 <code>FFN Expert (1..N)</code> 与 <code>Zero-computation Expert (1..Z)</code> 的 <code>Top-k Router</code> 时，同时沿着左侧的绿色与浅黄旁路并行流经一条稠密 <code>FFN -&gt; MLA -&gt; FFN</code> 捷径分支，再在顶部残差求和处汇合输出，从而用旁路稠密计算掩盖稀疏 MoE 的 EP 通信延迟。</p>
-
-<p>落到生产环境 GPU 集群的系统选型准则上，可以用两项清晰的定量检验来替代主观经验判断：</p>
-
-<ol>
-  <li>如果在线请求的活跃批规模在大多数解码时段<strong>明显低于 Roofline 拐点（稠密 BF16/FP8 为 $\alpha B &lt; B_{\text{crit}} \approx 295$、实测约 <code>240–270</code>；W4A16 约为 <code>74</code>；稀疏 MoE 为 $\alpha B &lt; B_{\text{crit}} \cdot E/k$）</strong>：不要指望靠词级早退配合 Gather/Scatter 重排省时间；优先选用序列级固定步数、请求分桶队列，或在深度定制引擎中采用 CDB，抑或在架构层将弹性计算下沉到 FFN 空专家路由里。</li>
-  <li>只有当系统长期运行在<strong>大并发吞吐或长提示词预填充区间<span class="math-paren">（$\alpha B \gg B_{\text{crit}}$）</span></strong>，确认将前后规模钳位在 $B_{\text{crit}}$（MoE 下钳位在 $B_{\text{crit}} \cdot E/k$）以上后算力省时依然明确压过重排搬运及同步开销时，Token Compaction 与动态跳过才有转化为端到端延迟或吞吐改善的物理空间。</li>
-</ol>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -380,6 +398,19 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
 <hr>
 
+<h2 id="zh-s3">3. 生产环境的两条 Roofline 选型准则<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>落到生产环境 GPU 集群的系统选型准则上，可以用两项清晰的定量检验来替代主观经验判断：</p>
+
+<ol>
+  <li>如果在线请求的活跃批规模在大多数解码时段<strong>明显低于 Roofline 拐点（稠密 BF16/FP8 为 $\alpha B &lt; B_{\text{crit}} \approx 295$、实测约 <code>240–270</code>；W4A16 约为 <code>74</code>；稀疏 MoE 为 $\alpha B &lt; B_{\text{crit}} \cdot E/k$）</strong>：不要指望靠词级早退配合 Gather/Scatter 重排省时间；优先选用序列级固定步数、请求分桶队列，或在深度定制引擎中采用 CDB，抑或在架构层将弹性计算下沉到 FFN 空专家路由里。</li>
+  <li>只有当系统长期运行在<strong>大并发吞吐或长提示词预填充区间<span class="math-paren">（$\alpha B \gg B_{\text{crit}}$）</span></strong>，确认将前后规模钳位在 $B_{\text{crit}}$（MoE 下钳位在 $B_{\text{crit}} \cdot E/k$）以上后算力省时依然明确压过重排搬运及同步开销时，Token Compaction 与动态跳过才有转化为端到端延迟或吞吐改善的物理空间。</li>
+</ol>
+
+<p>说到底，GPU 上的动态稀疏只有一条硬标准：能否真正砍掉跨 HBM 的权重或 KV 搬运字节，而不是去削那些原本就藏在访存延迟阴影里的算力。</p>
+
+<hr>
+
 <h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
 
 <ol class="tb-refs">
@@ -400,7 +431,7 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
 <h2 id="en-s1">1. Below $B_{\text{crit}} \approx 295$, Skipping Arithmetic Saves Zero Latency<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
 
-<p>Consider a concrete decoding slice using <a href="https://horace.io/brrr_intro.html" target="_blank" rel="noopener">Horace He's GPU Roofline first-principles framework</a>: suppose an inference batch currently serves $B = 32$ sequences, and an ideal halting classifier identifies $75\%$ of tokens as converged, leaving only $\alpha B = 8$ difficult tokens to proceed into the next Transformer block. Arithmetic FLOPs drop by three-quarters; how much faster does that layer run?</p>
+<p>Consider a concrete decoding slice using <a href="https://horace.io/brrr_intro.html" target="_blank" rel="noopener">Horace He's GPU Roofline first-principles framework</a> and <a href="https://jax-ml.github.io/scaling-book/" target="_blank" rel="noopener">Google DeepMind's Scaling Book</a>: suppose an inference batch currently serves $B = 32$ sequences, and an ideal halting classifier identifies $75\%$ of tokens as converged, leaving only $\alpha B = 8$ difficult tokens to proceed into the next Transformer block. Arithmetic FLOPs drop by three-quarters; how much faster does that layer run?</p>
 
 <p>To answer precisely, compute the <strong>arithmetic intensity (AI)</strong> of a dense linear projection $[B, d_{\text{in}}] \times [d_{\text{in}}, d_{\text{out}}]$. During low-batch decode ($B \ll d_{\text{in}}, d_{\text{out}}$), activation transfers are negligible relative to matrix weights, so FLOPs total $2 B d_{\text{in}} d_{\text{out}}$ while streaming weights from HBM transfers $b_w d_{\text{in}} d_{\text{out}}$ bytes ($b_w = 2$ for BF16). Equating compute execution time with HBM transfer time locates the Roofline ridge batch size $B_{\text{crit}}$:</p>
 
@@ -448,25 +479,31 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
           f<span class="tok-str">&quot; | W4A16:{ai4:7.1f} {t4:5.1f}us&quot;</span>)
 
 <span class="tok-kw">try</span>:
-    <span class="tok-kw">import</span> <span class="tok-bi">torch</span>
+    <span class="tok-kw">import</span> statistics, <span class="tok-bi">torch</span>
     <span class="tok-kw">if</span> <span class="tok-bi">torch</span>.cuda.is_available():
-        e0 = <span class="tok-bi">torch</span>.cuda.Event(enable_timing=<span class="tok-kw">True</span>)
-        e1 = <span class="tok-bi">torch</span>.cuda.Event(enable_timing=<span class="tok-kw">True</span>)
         kw = {<span class="tok-str">&quot;device&quot;</span>: <span class="tok-str">&quot;cuda&quot;</span>, <span class="tok-str">&quot;dtype&quot;</span>: <span class="tok-bi">torch</span>.bfloat16}
         x = <span class="tok-bi">torch</span>.randn(<span class="tok-num">32</span>, D_IN, **kw)
         w = <span class="tok-bi">torch</span>.randn(D_IN, D_OUT, **kw)
-        e0.record(); _ = x @ w; e1.record()
+        <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">5</span>):
+            _ = x @ w
         <span class="tok-bi">torch</span>.cuda.synchronize()
-        <span class="tok-bi">print</span>(f<span class="tok-str">&quot;CUDA B=32: {e0.elapsed_time(e1) * 1e3:.1f} us&quot;</span>)
+        ts = []
+        <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">20</span>):
+            e0 = <span class="tok-bi">torch</span>.cuda.Event(enable_timing=<span class="tok-kw">True</span>)
+            e1 = <span class="tok-bi">torch</span>.cuda.Event(enable_timing=<span class="tok-kw">True</span>)
+            e0.record(); _ = x @ w; e1.record()
+            <span class="tok-bi">torch</span>.cuda.synchronize()
+            ts.append(e0.elapsed_time(e1) * <span class="tok-num">1e3</span>)
+        <span class="tok-bi">print</span>(f<span class="tok-str">&quot;CUDA B=32 med: {statistics.median(ts):.1f} us&quot;</span>)
 <span class="tok-kw">except</span> ImportError:
     <span class="tok-kw">pass</span></code></pre>
 </div>
 
-<p>That ridge explains why shrinking $B = 32$ down to $8$ saves essentially zero wall-clock time, and matches controlled checkpoint probing. In low-batch GPU early-exit probing on a dense 27B checkpoint (<strong><code>Qwen3.8-27B</code></strong>, without fused skip kernels), dropping final layers collapses generation immediately, whereas skipping 7–8 middle layers retains roughly $90\%$ output agreement yet yields <strong>zero wall-clock speedup</strong> on GPUs. Even when <strong>Logit-Lens</strong> probes are paired with a <strong>hard-sample buffer pool</strong> to batch uncertain tokens separately, Tensor Cores still sit idle waiting for weights across the HBM bus unless active pool occupancy surpasses $B_{\text{crit}}$.</p>
+<p>That ridge explains why shrinking $B = 32$ down to $8$ saves essentially zero wall-clock time, and matches controlled checkpoint probing. In low-batch GPU early-exit probing on dense <code>27B–32B</code> checkpoints (without custom fused skip kernels), dropping final layers collapses generation immediately, whereas skipping 7–8 middle layers retains roughly $90\%$ output agreement yet yields <strong>zero wall-clock speedup</strong> on GPUs. Even when <strong>Logit-Lens</strong> probes are paired with a <strong>hard-sample buffer pool</strong> to batch uncertain tokens separately, Tensor Cores still sit idle waiting for weights across the HBM bus unless active pool occupancy surpasses $B_{\text{crit}}$.</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">TEXT</span><button type="button" class="code-copy-btn">Copy</button></div>
-  <pre><code class="language-text">6-token batch: [&quot;Xiao&quot;, &quot;Ming&quot;, &quot;&#x27;s&quot;, &quot;cal&quot;, &quot;cu&quot;, &quot;lus&quot;]
+  <pre><code class="language-text">6-token batch: [&quot;sum&quot;, &quot;of&quot;, &quot;the&quot;, &quot;ma&quot;, &quot;trix&quot;, &quot;rows&quot;]
   halted = [True, True, True, False, True, False]
   active_idx = torch.nonzero(~halted)   # GPU-&gt;CPU sync + graph break
   H_small = H[active_idx]               # Gather [6, d] -&gt; [2, d]
@@ -478,7 +515,7 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 <ol>
   <li><strong>Host synchronization and graph breaks</strong>: <code>torch.nonzero(~halted)</code> produces a runtime-variable tensor shape, forcing a blocking GPU-to-CPU synchronization to read the active count and breaking <strong>CUDA Graph</strong> static capture—replacing ultra-low-overhead graph replay with per-kernel CPU launch latency.</li>
   <li><strong>Bandwidth dominance and extra activation I/O</strong>: Even if dynamic launch penalties were ignored, <strong>as long as even one token in the batch remains active <span class="math-paren">($1 \le \alpha B &lt; B_{\text{crit}}$)</span>, 100% of the layer's weight bytes still have to stream from HBM</strong>. Every skipped FLOP comes out of idle headroom already masked by memory latency, while <code>Gather</code>/<code>Scatter</code> compaction adds $4\alpha B d b_a$ bytes of activation I/O (moving activations of byte width $b_a$, not weights) plus synchronization delay.</li>
-  <li><strong>Early-exit KV recomputation trap and latent overthinking</strong>: Consider a two-piece sequence such as <code>[&quot;of&quot;, &quot;calculus&quot;]</code>. If <code>&quot;of&quot;</code> exits after pass 1, its pass-3 KV Cache slot stays empty or stale when <code>&quot;calculus&quot;</code> reaches pass 3—forcing either degraded distant attention or hidden KV recomputation that erodes savings. Conversely, forcing converged states through excessive loops triggers <strong>latent overthinking</strong>, where target logit margins peak early and decline in deeper iterations.</li>
+  <li><strong>Early-exit KV recomputation trap and latent overthinking</strong>: Consider a two-piece phrase such as <code>[&quot;compute&quot;, &quot;matrix&quot;]</code>. If <code>&quot;compute&quot;</code> exits after pass 1, its pass-3 KV Cache slot stays empty or stale when <code>&quot;matrix&quot;</code> reaches pass 3—forcing either degraded distant attention or hidden KV recomputation that erodes savings. Conversely, forcing converged states through excessive loops triggers <strong>latent overthinking</strong>, where target logit margins peak early and decline in deeper iterations.</li>
 </ol>
 
 <p>For token-level compaction to pay off in wall-clock runtime, clamping both pre- and post-compaction occupancy at the $B_{\text{crit}}$ bandwidth floor, reclaimed Tensor Core time must strictly exceed compaction activation I/O and host-sync costs:</p>
@@ -555,8 +592,11 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
 <p>Inspecting <strong>MoD</strong>, <strong>CDB</strong>, and <strong>FFN Null Experts</strong> inside real inference runtimes exposes concrete implementation barriers:</p>
 
+<h3 id="en-s2-1">2.1 Mixture-of-Depths (MoD): Autoregressive Decode &amp; KV Holes<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p><strong>MoD</strong> (Raposo et al., 2024):</p>
+
 <ul>
-  <li><strong>MoD (Raposo et al., 2024) clashes with causal generation and hard prompts</strong>:</li>
   <li><strong>Static Top-$C$ routing in prefill</strong>: During pretraining or Prefill, all $S$ tokens exist concurrently so Top-$C$ routing selects a clean static fraction $c S$. Consider a 6-token sequence with capacity ratio $c = 0.5$ <span class="math-paren">($C = 3$)</span> and router scores <code>[0.12, 0.25, 0.05, 0.91, 0.84, 0.30]</code>: the three highest-scoring tokens (<code>0.91, 0.84, 0.30</code>) enter the Transformer block while <code>0.12, 0.25, 0.05</code> skip via the residual connection.</li>
   <li><strong>Autoregressive decode &amp; auxiliary classifier drift</strong>: During autoregressive Decode, only one token arrives per sequence, eliminating cross-sequence Top-$C$ ranking. Even when an <strong>auxiliary binary classifier</strong> is trained alongside Top-$C$ for single-token causal decoding, threshold gating breaks static quotas and diverges from fixed-capacity training behavior.</li>
   <li><strong>Prematurely dropping tokens &amp; KV holes</strong>: Fixed quotas prematurely drop tokens on <strong>hard math prompts</strong> where more than $c S$ tokens genuinely require compute, and skipping a full layer punches an unpopulated <strong>hole in the KV Cache</strong> at position $t$. Consequently, autoregressive models like <strong>Gemma 2, 3, and 3n</strong> skip MoD, whereas non-causal architectures (<strong>ViT</strong>, <strong>DiT</strong>, and <strong>discrete diffusion LLMs</strong>) adopt it without causal KV holes.</li>
@@ -572,9 +612,9 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
 <p>The two sides of the figure contrast the routing mechanics directly: on the left, token $x_i$ (<code>w=0.41</code>) bypasses Self-Attention and MLP along the residual wire while $x_{i+1}$ (<code>w=0.65</code>) traverses both sublayers and scales back into the residual sum; on the right, the layer-by-sequence heatmaps (purple = <code>Use block</code>, orange = <code>Route around block</code>) show <strong>Early-Exit</strong> forming monotonic orange columns from the exit layer upward, whereas <strong>MoD</strong> forms a checkerboard pattern where skipped tokens re-enter computation in deeper layers.</p>
 
-<ul>
-  <li><strong>Continuous Depth Batching (CDB) requires weight sharing, per-step untied norms, and 2D page tables</strong>: Why is CDB strictly exclusive to weight-tied looped Transformers? Writing the mixed-step GEMM makes the algebraic requirement explicit:</li>
-</ul>
+<h3 id="en-s2-2">2.2 Continuous Depth Batching (CDB): Weight Tying &amp; 2D Page Tables<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Why is CDB strictly exclusive to weight-tied looped Transformers? Writing the mixed-step GEMM makes the algebraic requirement explicit:</p>
 
 <p>$$[a_{\text{new}};\; b_{\text{mid}}] \, W_{\text{shared}}$$</p>
 
@@ -594,9 +634,9 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
 <p>Two systems costs bound CDB in production runtimes. First, standard PagedAttention assumes all requests in a batch execute the same physical layer $\ell$ via 1D <code>(seq_id, logical_block)</code> lookups, whereas packing mixed loop steps requires 2D <code>(req_id, loop_step)</code> page mappings and fractures static CUDA Graph templates. Second, many looped checkpoints share $W_{\text{shared}}$ while keeping <strong>per-step untied RMSNorm scales $\gamma^{(t)}$ and residual gates $\alpha^{(t)}$</strong> across loop steps $t$—mixing pass $t=1$ and pass $t=4$ inside one <code>[a_new; b_mid]</code> batch breaks homogeneous fused <code>RMSNorm + Linear</code> kernels, forcing either unfused passes or per-row <code>step_id</code>-indexed norm gathers.</p>
 
-<ul>
-  <li><strong>Confining dynamic compute to FFN routing (MoE++ to LongCat-Flash)</strong>: To obtain per-token compute elasticity without touching causal Attention or puncturing KV caches, <strong>MoE++</strong> (Jin et al., 2024) leaves Attention intact and augments the MoE FFN router pool with three zero-computation slot types (<code>Zero</code>, <code>Copy</code>, and <code>Const</code>). As shown below, whereas vanilla Top-2 routing in panel (a) dispatches exclusively to real FFN experts (<code>FFN_1..FFN_N</code>), panel (b) lets MoE++ send one slot to a real expert (<code>FFN_3</code>) and the second to <code>Copy</code> (identity pass-through), alongside <code>Zero</code> and <code>Const</code> slots that avoid FFN matrix multiplies altogether.</li>
-</ul>
+<h3 id="en-s2-3">2.3 Confining Dynamic Compute to FFN Null Experts (MoE++ to LongCat-Flash)<a class="heading-anchor" href="#en-s2-3" aria-label="Copy section link">#</a></h3>
+
+<p>To obtain per-token compute elasticity without touching causal Attention or puncturing KV caches, <strong>MoE++</strong> (Jin et al., 2024) leaves Attention intact and augments the MoE FFN router pool with three zero-computation slot types (<code>Zero</code>, <code>Copy</code>, and <code>Const</code>). As shown below, whereas vanilla Top-2 routing in panel (a) dispatches exclusively to real FFN experts (<code>FFN_1..FFN_N</code>), panel (b) lets MoE++ send one slot to a real expert (<code>FFN_3</code>) and the second to <code>Copy</code> (identity pass-through), alongside <code>Zero</code> and <code>Const</code> slots that avoid FFN matrix multiplies altogether.</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -623,13 +663,6 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 </figure>
 
 <p>In the LongCat-Flash ScMoE block above, <code>Multi-head Latent Attention (MLA)</code> at the bottom feeds both the central <code>Top-k Router</code> (selecting across $1\dots N$ peach <code>FFN Expert</code>s and $1\dots Z$ yellow <code>Zero-computation Expert</code>s) and a parallel green/yellow dense shortcut branch (<code>FFN -&gt; MLA -&gt; FFN</code>) on the left, overlapping dense shortcut compute with sparse MoE All-to-All communication before summing at <code>Output Hidden</code>.</p>
-
-<p>Across production GPU deployments, two crisp quantitative decision rules govern dynamic depth scheduling:</p>
-
-<ol>
-  <li>When operational decode batches sit <strong>below the Roofline ridge point ($\alpha B &lt; B_{\text{crit}} \approx 295$ theoretical / ~<code>240–270</code> achieved for BF16/FP8 dense, <code>~74</code> for W4A16, or $B_{\text{crit}} \cdot E/k$ for sparse MoE)</strong>, avoid per-token early-exit compaction; rely on sequence-level pass bucketing, CDB if deeply customized, or FFN null experts that leave Attention untouched.</li>
-  <li>Reserve <strong>token-level compaction</strong> strictly for saturated large-batch prefill or extreme-concurrency queues ($\alpha B \gg B_{\text{crit}}$, or $B_{\text{crit}} \cdot E/k$ in MoE) where compute savings clamped at the ridge floor genuinely outweigh gather/scatter activation I/O and host-device synchronization.</li>
-</ol>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -661,6 +694,19 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
   </div>
   <figcaption><strong>Figure 5</strong>: Batch slot layouts across naive early exit, CDB loop refilling, and LongCat-Flash FFN null experts.</figcaption>
 </figure>
+
+<hr>
+
+<h2 id="en-s3">3. Two Quantitative Deployment Rules<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Across production GPU deployments, two crisp quantitative decision rules govern dynamic depth scheduling:</p>
+
+<ol>
+  <li>When operational decode batches sit <strong>below the Roofline ridge point ($\alpha B &lt; B_{\text{crit}} \approx 295$ theoretical / ~<code>240–270</code> achieved for BF16/FP8 dense, <code>~74</code> for W4A16, or $B_{\text{crit}} \cdot E/k$ for sparse MoE)</strong>, avoid per-token early-exit compaction; rely on sequence-level pass bucketing, CDB if deeply customized, or FFN null experts that leave Attention untouched.</li>
+  <li>Reserve <strong>token-level compaction</strong> strictly for saturated large-batch prefill or extreme-concurrency queues ($\alpha B \gg B_{\text{crit}}$, or $B_{\text{crit}} \cdot E/k$ in MoE) where compute savings clamped at the ridge floor genuinely outweigh gather/scatter activation I/O and host-device synchronization.</li>
+</ol>
+
+<p>The Roofline lesson is strict: dynamic sparsity only accelerates GPU inference when it reduces bytes read from HBM—whether weights or KV—not just arithmetic FLOPs already sitting in the idle shadow.</p>
 
 <hr>
 
@@ -802,7 +848,7 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
         var m = Number(posSlider.value);
         posVal.textContent = String(m);
 
-        var fastStep = mode === "pi" ? 9.0 : 36.0;
+        var fastStep = mode === "pi" ? (57.3 / 4) : 57.3;
         var slowPerToken = mode === "orig" ? 0.006616 : 0.001654;
         var slowDeg = m * slowPerToken;
         var isOod = slowDeg > 27.2;
@@ -819,23 +865,25 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
         if (isEn) {
           fastDegEl.textContent = "Step angle: " + fastStep.toFixed(1) + "°";
-          fastNoteEl.textContent = mode === "pi" ? "4x smaller step; local syntax blurs" : "Adjacent tokens separated cleanly";
+          fastNoteEl.textContent = mode === "pi" ? "4x smaller step; local syntax blurs" : (mode === "yarn" ? "High bands intact + temp 1/√t = 1.14" : "Adjacent tokens separated cleanly");
           slowDegEl.textContent = "Cumulative: " + slowDeg.toFixed(1) + "°";
           slowNoteEl.textContent = isOod ? "Beyond 0°–27.1° trained arc" : "Inside 0°–27.1° trained arc";
           statusEl.className = "tb-lab-readout rope-status";
           if (isOod) { statusEl.classList.add("is-ood"); statusEl.textContent = "Slow hand OOD beyond 4K"; }
           else if (mode === "pi") { statusEl.classList.add("is-blur"); statusEl.textContent = "Slow safe; fast hand 4x compressed"; }
-          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "Fast sharp + slow inside 4K arc"; }
+          else if (mode === "yarn") { statusEl.classList.add("is-safe"); statusEl.textContent = "YaRN: band ramp + √(1/t)=1.14"; }
+          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "NTK ×4.1 base: slow back in arc"; }
           else { statusEl.classList.add("is-safe"); statusEl.textContent = "Within 4K training arc"; }
         } else {
           fastDegEl.textContent = "每词夹角：" + fastStep.toFixed(1) + "°";
-          fastNoteEl.textContent = mode === "pi" ? "夹角缩窄 4 倍，近邻区分度下降" : "相邻两词清晰可分";
+          fastNoteEl.textContent = mode === "pi" ? "夹角缩窄 4 倍，近邻区分度下降" : (mode === "yarn" ? "保留高频原速 + 温度 1/√t = 1.14" : "相邻两词清晰可分");
           slowDegEl.textContent = "累计角度：" + slowDeg.toFixed(1) + "°";
           slowNoteEl.textContent = isOod ? "超出训练角度区间 (>27.1°)" : "仍在 0°~27.1° 已知弧段内";
           statusEl.className = "tb-lab-readout rope-status";
           if (isOod) { statusEl.classList.add("is-ood"); statusEl.textContent = "低频角度越出 4K 训练区间"; }
           else if (mode === "pi") { statusEl.classList.add("is-blur"); statusEl.textContent = "低频安全，高频夹角缩小 4 倍"; }
-          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "高频保持原速 + 低频回到 4K 区间"; }
+          else if (mode === "yarn") { statusEl.classList.add("is-safe"); statusEl.textContent = "YaRN 分段斜坡 + 温度 1.14"; }
+          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "NTK ×4.1 base：低频回到 4K 区间"; }
           else { statusEl.classList.add("is-safe"); statusEl.textContent = "4K 训练范围内"; }
         }
         fastDegEl.setAttribute("fill", mode === "pi" ? "var(--accent-amber)" : "var(--accent-sage)");
@@ -876,7 +924,7 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
       var st = lab.querySelector(".act-status");
 
       function upd() {
-        var h1 = Number(h1s.value), h2 = Number(h2s.value), eps = 0.05;
+        var h1 = Number(h1s.value), h2 = Number(h2s.value), eps = 0.01;
         h1v.textContent = h1.toFixed(2); h2v.textContent = h2.toFixed(2);
         var sum2 = h1 + h2, N = 3, R = 0;
         if (h1 >= 1 - eps) { N = 1; R = 1 - 0; }
@@ -894,9 +942,9 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
         etb.setAttribute("width", String(Math.round(et * 60))); ett.textContent = et.toFixed(2);
 
         st.className = "tb-lab-readout act-status";
-        if (Math.abs(sum2 - (1 - eps)) < 0.03) {
+        if (Math.abs(sum2 - (1 - eps)) < 0.025) {
           st.classList.add("is-ood");
-          st.textContent = isEn ? ("On N=2 cliff (h1+h2=" + sum2.toFixed(2) + ", ∂ρ/∂h_N=0)") : ("处于 N=2 断崖边界 (h₁+h₂=" + sum2.toFixed(2) + ")");
+          st.textContent = isEn ? ("On N=2 cliff (h1+h2=" + sum2.toFixed(2) + ", ∂ρ/∂h_N=0)") : ("处于 N=2 断崖临界 (h₁+h₂=" + sum2.toFixed(2) + ")");
         } else {
           st.classList.add("is-safe");
           st.textContent = isEn ? ("ACT ρ=" + rho.toFixed(2) + " vs Ponder E[T]=" + et.toFixed(2)) : ("ACT ρ=" + rho.toFixed(2) + " vs Ponder E[T]=" + et.toFixed(2));
@@ -905,9 +953,10 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
       lab.querySelectorAll("[data-act-preset]").forEach(function (b) {
         b.addEventListener("click", function () {
           var m = b.getAttribute("data-act-preset");
-          if (m === "before") { h1s.value = "0.45"; h2s.value = "0.49"; }
-          else if (m === "after") { h1s.value = "0.45"; h2s.value = "0.51"; }
+          if (m === "before") { h1s.value = "0.45"; h2s.value = "0.53"; }
+          else if (m === "after") { h1s.value = "0.45"; h2s.value = "0.55"; }
           else { h1s.value = "0.35"; h2s.value = "0.40"; }
+          lab.querySelectorAll("[data-act-preset]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
           upd();
         });
       });
@@ -918,9 +967,9 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
       var isEn = lab.getAttribute("data-lang-lab") === "en";
       var model = "llama8b", fp8 = false;
       var specs = {
-        llama8b: { P: 8.03, L: 32, kv: 8, hd: 128, mla: 0 },
-        llama70b: { P: 70.6, L: 80, kv: 8, hd: 128, mla: 0 },
-        dsv3: { P: 671.0, L: 61, kv: 1, hd: 576, mla: 1 }
+        llama8b: { P: 8.03, Pact: 8.03, L: 32, kv: 8, hd: 128, mla: 0 },
+        llama70b: { P: 70.6, Pact: 70.6, L: 80, kv: 8, hd: 128, mla: 0 },
+        dsv3: { P: 671.0, Pact: 37.0, L: 61, kv: 1, hd: 576, mla: 1 }
       };
       var bs = lab.querySelector(".vram-b-slider"), ss = lab.querySelector(".vram-s-slider"), rs = lab.querySelector(".vram-r-slider");
       var bv = lab.querySelector(".vram-b-val"), sv = lab.querySelector(".vram-s-val"), rv = lab.querySelector(".vram-r-val");
@@ -928,8 +977,8 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
       var bl = lab.querySelector(".vram-bar-lbl"), cl = lab.querySelector(".vram-cross-lbl"), ll = lab.querySelector(".vram-loop-lbl"), st = lab.querySelector(".vram-status");
 
       function upd() {
-        var B = Number(bs.value), Sk = Number(ss.value), S = Sk * 1024, R = Number(rs.value);
-        bv.textContent = String(B); sv.textContent = Sk + "K"; rv.textContent = String(R);
+        var B = Number(bs.value), Sk = Number(ss.value), S = Sk * 1024, K = Number(rs.value);
+        bv.textContent = String(B); sv.textContent = Sk + "K"; rv.textContent = String(K);
         var sp = specs[model], bw = fp8 ? 1 : 2, bkv = fp8 ? 1 : 2;
         var w_gb = sp.P * bw, w_gib = (sp.P * 1e9 * bw) / (1024 ** 3);
         var kappa = sp.mla ? sp.L * 576 * bkv : 2 * sp.L * sp.kv * sp.hd * bkv;
@@ -937,12 +986,14 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
         var tot = Math.max(w_gib + kv_gib, 0.1);
         var w_px = Math.max(8, Math.round((w_gib / tot) * 696)), kv_px = Math.max(8, Math.round((kv_gib / tot) * 696));
         wb.setAttribute("width", String(w_px)); kvb.setAttribute("x", String(28 + w_px + 2)); kvb.setAttribute("width", String(kv_px));
-        var cross_k = Math.round(((sp.P * 1e9 * bw) / kappa) / 1000);
-        bl.textContent = (isEn ? "Weights: " : "权重: ") + w_gib.toFixed(1) + " GiB (" + w_gb.toFixed(1) + " GB SI) · KV: " + kv_gib.toFixed(1) + " GiB · Total: " + (w_gib + kv_gib).toFixed(1) + " GiB";
-        cl.textContent = (isEn ? "KV Crossover (B·S)* ≈ " : "KV 交叉点 (B·S)* ≈ ") + cross_k.toLocaleString() + "K tokens";
-        var loop_gb = w_gb;
-        ll.textContent = isEn ? ("Batch=1 Loop R=" + R + " exceeds 50 MB L2 → still reads ~" + loop_gb.toFixed(1) + " GB/tok from HBM (vs " + (w_gb / R).toFixed(1) + " GB checkpoint)")
-                              : ("单请求 Loop R=" + R + " 权重远超 50 MB L2 → 仍须从 HBM 读取约 " + loop_gb.toFixed(1) + " GB/词（静态权重占 " + (w_gb / R).toFixed(1) + " GB）");
+        var cross_k = Math.round(((sp.P * 1e9 * bw) / kappa) / 1024);
+        bl.textContent = (isEn ? "Weights: " : "权重: ") + w_gib.toFixed(2) + " GiB (" + w_gb.toFixed(1) + " GB SI) · KV: " + kv_gib.toFixed(2) + " GiB · Total: " + (w_gib + kv_gib).toFixed(2) + " GiB";
+        cl.textContent = (isEn ? "KV Crossover (B·S)* ≈ " : "KV 交叉点 (B·S)* ≈ ") + cross_k.toLocaleString() + (isEn ? "K binary tokens" : "K 二进制词元");
+        var act_gb = sp.Pact * bw;
+        var core_gb = act_gb / K;
+        var moe_note = model === "dsv3" ? (isEn ? " [37B active MoE]" : " [37B 激活专家]") : "";
+        ll.textContent = isEn ? ("Batch=1 Loop K=" + K + moe_note + " (core " + core_gb.toFixed(2) + " GB > 50 MB L2) → reads ~" + act_gb.toFixed(1) + " GB/tok from HBM")
+                              : ("单请求 Loop K=" + K + moe_note + "（共享核 " + core_gb.toFixed(2) + " GB > 50 MB L2）→ 仍须从 HBM 读取约 " + act_gb.toFixed(1) + " GB/词");
         st.className = "tb-lab-readout vram-status";
         if (kv_gib > w_gib) { st.classList.add("is-ood"); st.textContent = isEn ? "KV > Weights" : "KV 反超权重"; }
         else { st.classList.add("is-safe"); st.textContent = isEn ? "Weights dominate" : "静态权重主导"; }
@@ -970,17 +1021,22 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
       var bs = lab.querySelector(".roof-b-slider"), as = lab.querySelector(".roof-a-slider");
       var bv = lab.querySelector(".roof-b-val"), av = lab.querySelector(".roof-a-val");
       var df = lab.querySelector(".roof-dot-full"), ds = lab.querySelector(".roof-dot-skip");
+      var rline = lab.querySelector(".roof-line");
       var rl = lab.querySelector(".roof-ridge-line"), rtx = lab.querySelector(".roof-ridge-txt");
       var hb = lab.querySelector(".roof-hbm-bar"), cb = lab.querySelector(".roof-comp-bar"), sb = lab.querySelector(".roof-skip-bar");
       var stx = lab.querySelector(".roof-speed-txt"), st = lab.querySelector(".roof-status");
 
       function bx(b) { return 64 + (Math.log10(Math.max(1, b)) / Math.log10(1024)) * 296; }
-      function py(b, crit) { var r = Math.min(1, b / crit); return 132 - Math.pow(r, 0.35) * 84; }
+      function py(b, crit) {
+        var dec = Math.min(3.0, Math.max(0.0, Math.log10(crit / Math.max(1, b))));
+        return 48 + dec * (92.0 / 3.0);
+      }
 
       function upd() {
         var B = Number(bs.value), alpha = Number(as.value), aB = alpha * B, c = cfgs[hw];
         bv.textContent = String(B); av.textContent = alpha.toFixed(2);
-        var rx = bx(c.crit);
+        var rx = bx(c.crit), y1 = py(1, c.crit);
+        if (rline) rline.setAttribute("points", "64," + y1.toFixed(1) + " " + rx.toFixed(1) + ",48 360,48");
         rl.setAttribute("x1", rx.toFixed(1)); rl.setAttribute("x2", rx.toFixed(1));
         rtx.setAttribute("x", rx.toFixed(1)); rtx.textContent = "B_crit = " + c.crit;
         df.setAttribute("cx", bx(B).toFixed(1)); df.setAttribute("cy", py(B, c.crit).toFixed(1));
@@ -1017,6 +1073,8 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
 
     document.querySelectorAll(".pcie-lab-widget").forEach(function (lab) {
       var isEn = lab.getAttribute("data-lang-lab") === "en";
+      var pmode = "decode";
+      var mtitle = lab.querySelector(".pcie-mode-title");
       var ts = lab.querySelector(".pcie-t-slider"), ss = lab.querySelector(".pcie-s-slider");
       var tv = lab.querySelector(".pcie-t-val"), sv = lab.querySelector(".pcie-s-val");
       var gb = lab.querySelector(".pcie-gpu-bar"), gtx = lab.querySelector(".pcie-gpu-txt");
@@ -1028,18 +1086,26 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
         var T = Number(ts.value), shadow = Number(ss.value);
         tv.textContent = String(T); sv.textContent = String(shadow);
         var bytes = T * 1024 * 2;
-        var wire_us = (bytes / (50 * 1e9)) * 1e6;
-        var ddr_us = (bytes / (10 * 1e9)) * 1e6;
+        var nvlink_us = pmode === "tp8" ? 36.0 : 0.0;
+        var ddr_bw_gbs = pmode === "dp8" ? 2.5 : 15.0;
+        var wire_us = (bytes / (50 * 1e9)) * 1e6 + nvlink_us;
+        var ddr_us = (bytes / (ddr_bw_gbs * 1e9)) * 1e6;
         var tot_us = wire_us + ddr_us;
         var mx = Math.max(shadow, tot_us, 500);
-        var gw = Math.max(12, Math.round((shadow / mx) * 440));
-        var ww = Math.max(6, Math.round((wire_us / mx) * 440));
-        var dw = Math.max(8, Math.round((ddr_us / mx) * 440));
+        var gw = Math.max(12, Math.round((shadow / mx) * 400));
+        var ww = Math.max(6, Math.round((wire_us / mx) * 400));
+        var dw = Math.max(8, Math.round((ddr_us / mx) * 400));
         gb.setAttribute("width", String(gw)); gtx.setAttribute("x", String(160 + gw)); gtx.textContent = shadow + " μs";
         wb.setAttribute("width", String(ww)); wtx.setAttribute("x", String(160 + ww));
-        wtx.textContent = wire_us.toFixed(1) + " μs (" + (bytes / 1048576).toFixed(2) + " MiB @ 50 GB/s)";
+        var wire_lbl = (bytes / 1048576).toFixed(2) + " MiB @ 50 GB/s" + (nvlink_us > 0 ? " + 36 μs NVLink" : "");
+        wtx.textContent = wire_us.toFixed(1) + " μs (" + wire_lbl + ")";
         db.setAttribute("width", String(dw)); dtx.setAttribute("x", String(160 + dw));
-        dtx.textContent = "~" + Math.round(ddr_us) + " μs random gather → Total ~" + Math.round(tot_us) + " μs";
+        dtx.textContent = "~" + Math.round(ddr_us) + " μs DDR5 (" + ddr_bw_gbs.toFixed(1) + " GB/s) → Total ~" + Math.round(tot_us) + " μs";
+        if (mtitle) {
+          if (pmode === "tp8") mtitle.textContent = isEn ? "TP=8: Shared input_ids (1/8 Host Gather + NVLink AllGather)" : "TP=8：同输入分片 1/8 PCIe 拉取 + NVLink AllGather";
+          else if (pmode === "dp8") mtitle.textContent = isEn ? "DP=8: 8 Independent Requests Contending on Host DDR5 (2.5 GB/s/rank)" : "DP=8：8 路独立请求争夺主机 DDR5 通道（单卡跌至 ~2.5 GB/s）";
+          else mtitle.textContent = isEn ? "GPU Compute Shadow vs. CPU DDR5 Random Gather + PCIe Gen5 H2D" : "GPU 计算遮盖窗口 vs. CPU DDR5 随机 Gather + PCIe Gen5 单向 H2D";
+        }
         st.className = "tb-lab-readout pcie-status";
         if (tot_us <= shadow) {
           st.classList.add("is-safe");
@@ -1051,15 +1117,18 @@ D_IN, D_OUT = <span class="tok-num">8192</span>, <span class="tok-num">28672</sp
       }
       lab.querySelectorAll("[data-pcie-preset]").forEach(function (b) {
         b.addEventListener("click", function () {
-          var m = b.getAttribute("data-pcie-preset");
-          if (m === "decode") { ts.value = "64"; ss.value = "800"; }
-          else if (m === "chunk") { ts.value = "2048"; ss.value = "1600"; }
-          else { ts.value = "8192"; ss.value = "5800"; }
+          pmode = b.getAttribute("data-pcie-preset");
+          if (pmode === "decode") { ts.value = "64"; ss.value = "300"; }
+          else if (pmode === "tp8") { ts.value = "1024"; ss.value = "800"; }
+          else if (pmode === "dp8") { ts.value = "8192"; ss.value = "5800"; }
+          else { ts.value = "100000"; ss.value = "5800"; }
           lab.querySelectorAll("[data-pcie-preset]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
           upd();
         });
       });
-      ts.addEventListener("input", upd); ss.addEventListener("input", upd); upd();
+      ts.addEventListener("input", function () { pmode = "custom"; upd(); });
+      ss.addEventListener("input", upd);
+      upd();
     });
 
   });

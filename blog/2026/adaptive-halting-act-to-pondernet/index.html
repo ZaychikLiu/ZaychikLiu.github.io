@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261130j" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261130j" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261130k" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261130k" defer></script>
   <title>Why Adaptive Halting Is Hard to Train: From ACT to PonderNet · Feiyang Liu</title>
   <meta name="description" content="Why Adaptive Computation Time suffers zero gradients, threshold cliffs, and Jensen cancellation—and how PonderNet fixes them.">
   <meta name="author" content="Feiyang Liu">
@@ -40,7 +40,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130j">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130k">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Adaptive Halting Is Hard to Train: From ACT to PonderNet", "alternativeHeadline": "自适应停机为什么难训：从 ACT 梯度陷阱到 PonderNet", "description": "Analyzing zero gradients, threshold discontinuities, and Jensen state cancellation in Adaptive Computation Time, and deriving PonderNet's differentiable variational objective.", "datePublished": "2026-11-27T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/adaptive-halting-act-to-pondernet/"}, "image": ["https://zaychikliu.github.io/assets/img/og/adaptive-halting-act-to-pondernet.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["LoopLM", "Adaptive Compute", "ACT", "PonderNet"]}</script>
 </head>
 <body>
@@ -59,17 +59,17 @@
     <aside class="tldr-card" lang="en" data-lang-content="en">
     <div class="tldr-head">Key Takeaways (TL;DR)</div>
     <ul>
-      <li>ACT suffers flat zero-gradient plateaus away from $1-\epsilon$ and discontinuous jump cliffs when a halting score crosses threshold.</li>
-      <li>By Jensen's inequality, blending states before loss hides per-step prediction error and rewards degenerate mixing.</li>
-      <li>PonderNet replaces blended states with an exact expectation of per-step losses regularized against a geometric prior.</li>
+      <li>While sub-threshold steps get $\partial \rho / \partial h_t = -1$, ACT gives zero direct gradient to the triggering gate $h_N$ and jumps discontinuously at $1-\epsilon$.</li>
+      <li>By Jensen's inequality, blending hidden states before loss hides per-step prediction error and rewards degenerate mixing.</li>
+      <li>PonderNet replaces blended states with expected per-step loss against a geometric prior, yielding a Bellman-style advantage halting gradient.</li>
     </ul>
   </aside>
     <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
     <div class="tldr-head">核心结论（TL;DR）</div>
     <ul>
-      <li>ACT 在阈值 $1-\epsilon$ 附近同时出现零梯度区与边界跳跃间断，导致步数惩罚 $\tau N(t)$ 难以平稳回传。</li>
+      <li>ACT 在未触发停机步上 $\partial \rho / \partial h_t = -1$，但触发步门控 $h_N$ 的直接梯度恒为零且在 $1-\epsilon$ 处发生阶跃跳变。</li>
       <li>Jensen 不等式表明线性混合隐状态 $y = \sum p_t s_t$ 会掩盖单步真实预测误差，诱导“全混和折叠”。</li>
-      <li>PonderNet 以几何先验 KL 正则与逐轮期望损失 $\sum p_t \mathcal{L}(y_t, y)$ 替代混合态与非平滑截断。</li>
+      <li>PonderNet 以几何先验 KL 正则与逐轮期望损失 $\sum p_t \mathcal{L}(y_t, y)$ 替代混合态，解析梯度等价于 Bellman 优势停机规则。</li>
     </ul>
   </aside>
   </header>
@@ -132,7 +132,14 @@ P^t_{p, 2i+1} &= \cos\!\left(\frac{p}{10000^{2i/d}}\right) + \cos\!\left(\frac{t
 
 <p>$$N = \min\{ n \le T_{\max} \mid \sum_{t=1}^n h_t \ge 1 - \epsilon \}, \quad R = 1 - \sum_{t=1}^{N-1} h_t$$</p>
 
-<p>为什么 ACT 要设计成“前缀累加”而非每步独立判断 $h_t &gt; \tau$？原因有两点：第一，若某个词元在每轮都输出犹豫不决的 $h_t = 0.40$，独立阈值检查会陷入永远跨不过 $0.5$ 的无限死循环，而前缀累加保证即使每步打分都是 $0.40$，至多三步也会强制越过阈值结束；第二，与后文 PonderNet 在训练期仍展开全部分支不同，ACT 在训练与推理时都会在触发步 $N$ 处<strong>硬截断（hard truncate）</strong>，第 $N+1$ 至 $T_{\max}$ 步根本不执行计算。在多词元序列上，Universal Transformer 采用冻结语义处理未对齐停机：假如简单功能词 <code>&quot;的&quot;</code> 在第 1 步停机，它的隐状态随即冻结在原地不再更新，但仍在第 2、3 步继续循环的难词 <code>&quot;它&quot;</code> 在执行自注意力（Self-Attention）时<strong>依然可以读取 <code>&quot;的&quot;</code> 的冻结隐状态</strong>，从而保持跨词元上下文不断裂。</p>
+<p>为什么 ACT 要设计成“前缀累加”而非每步独立判断 $h_t &gt; \tau$？原因有两点：</p>
+
+<ul>
+  <li><strong>防止犹豫不决的死循环</strong>：若某个词元每轮都输出 $h_t = 0.40$，独立阈值检查会永远跨不过 $0.5$，而前缀累加保证至多三步就能强制越过阈值结束；</li>
+  <li><strong>训练推理一致的硬截断</strong>：与后文 PonderNet 在训练期仍展开全部分支不同，ACT 在训练与推理时都会在触发步 $N$ 处<strong>硬截断（hard truncate）</strong>，第 $N+1$ 至 $T_{\max}$ 步根本不执行计算。</li>
+</ul>
+
+<p>在多词元序列上，Universal Transformer 采用冻结语义处理未对齐停机：假如简单功能词 <code>&quot;的&quot;</code> 在第 1 步停机，它的隐状态随即冻结在原地不再更新；仍在第 2、3 步继续循环的难词 <code>&quot;它&quot;</code> 在执行自注意力（Self-Attention）时<strong>依然可以读取 <code>&quot;的&quot;</code> 的冻结隐状态</strong>，从而保持跨词元上下文不断裂。</p>
 
 <p>为了保证加权系数之和严格为 $1$ 并把最后一步停机时溢出的概率质量截断，ACT 定义总 ponder cost（计算惩罚）与混合输出状态为：</p>
 
@@ -184,7 +191,7 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 318" role="img" aria-label="ACT 双路数据流：继续循环回跳自判定菱形引出（左回接 + 节点，避免输出撞线）">
+    <svg class="tikz-svg" viewBox="0 0 800 318" role="img" aria-label="ACT 双路控制流：未达阈值时由判定菱形回接输入加法器">
       <defs>
       <marker id="b2f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
         <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
@@ -203,7 +210,7 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
       </marker>
     </defs>
       <rect class="tz-outer" x="12" y="12" width="776" height="294" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">ACT 双路数据流：继续循环回跳自判定菱形引出（左回接 + 节点，避免输出撞线）</text>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">ACT 双路控制流：未达阈值时由判定菱形回接输入加法器</text>
 
       <rect class="tz-node" x="26" y="96" width="84" height="40" rx="8"/>
       <text class="tz-math" x="68" y="120" text-anchor="middle" font-size="11.5">State H⁽ᵗ⁻¹⁾</text>
@@ -248,7 +255,7 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
       <path class="tz-edge-warn" d="M 654 174 L 654 148" marker-end="url(#b2f1-zh-arr-warn)"/>
 
       <rect class="tz-inner" x="26" y="258" width="740" height="36" rx="8"/>
-      <text class="tz-sub" x="396" y="280" text-anchor="middle" font-size="9.5">∂ρ/∂h_N = 0 且 ∂H_out/∂h_N = 0（触发停机的第 N 步门控门对两项损失均无直接梯度）</text>
+      <text class="tz-sub" x="396" y="280" text-anchor="middle" font-size="9.5">∂ρ/∂h_N = 0 且 ∂H_out/∂h_N = 0（触发停机的第 N 步门控对两项损失均无直接梯度）</text>
     </svg>
   </div>
   <figcaption><strong>图 3</strong>：ACT 双路控制流：继续循环路径从停机判定菱形引出回接输入加法器。</figcaption>
@@ -265,7 +272,7 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
   <p><strong>线性混合隐状态的误差抵消（边界注意）</strong>：设目标真值为标量 $y = 0$，采用平方误差 $\mathcal{L}(\hat{y}, y) = (\hat{y} - y)^2$，且两步停机权重均为 $p_1 = p_2 = 0.5$。若第 1 步输出极端错误预测 $\hat{y}_1 = +10$、第 2 步输出相反的极端错误 $\hat{y}_2 = -10$：按照 <strong>ACT 的先混合再解码</strong>路线，均值预测为 $\bar{y} = 0.5(+10) + 0.5(-10) = 0$，任务损失 $\mathcal{L}_{\text{ACT}} = (0 - 0)^2 = \mathbf{0}$，优化器得不到任何纠偏梯度；而若改为<strong>每步独立解码后再对损失求期望</strong>，真实期望损失高达 $0.5 \times 10^2 + 0.5 \times (-10)^2 = \mathbf{100}$。</p>
 </div>
 
-<p>将这两种目标函数在任意合法概率分布 $\{p_t\}_{t=1}^N$<span class="math-paren">（$\sum p_t = 1$）</span>与线性读出 $\hat{y}_t$ 下的差值展开（记均值 $\bar{y} = \sum_{t=1}^N p_t \hat{y}_t$），即可借由严格凸函数下的 <strong>Jensen 不等式</strong>把被掩盖的误差项精确分离出来：</p>
+<p>将这两种目标函数在任意合法停机分布 $\{p_t\}_{t=1}^N$<span class="math-paren">（$\sum_{t=1}^N p_t = 1$）</span>与<strong>线性读出（linear readout）</strong> $\hat{y}_t = W_u H^{(t)}$ 下的差值展开（记均值 $\bar{y} = \sum_{t=1}^N p_t \hat{y}_t$），即可借由严格凸函数下的 <strong>Jensen 不等式</strong>把被掩盖的误差项精确分离出来：</p>
 
 <p>$$\begin{aligned}
 &\underbrace{\sum_{t=1}^{N} p_t (\hat{y}_t - y)^2}_{\mathrm{Bias}^2 + \mathrm{Var}} \;-\; \underbrace{\left(\sum_{t=1}^{N} p_t \hat{y}_t - y\right)^2}_{\mathrm{Bias}^2} \\
@@ -273,7 +280,9 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 &\quad= \sum_{t=1}^{N} p_t (\hat{y}_t - \bar{y})^2 = \mathrm{Var}_{p}(\hat{y}_t) \ge 0
 \end{aligned}$$</p>
 
-<p>这一分解清楚地说明了本质区别：混合输出只惩罚<strong>均值的偏差平方</strong><span class="math-paren">（$\mathrm{Bias}^2$）</span>，而对隐状态在不同循环步之间的<strong>方差</strong><span class="math-paren">（$\mathrm{Var}_p$）</span>完全盲目。对任意凸损失函数（特别是关于预测概率分布严格凸的交叉熵 $\mathcal{L}_{\text{CE}}$），Jensen 不等式 $\mathbb{E}[\mathcal{L}(\hat{y}_t)] \ge \mathcal{L}(\mathbb{E}[\hat{y}_t])$ 严格成立，且等号仅在各步预测分布一致时取得。因此，只要把训练目标从“解码混合特征 $H_{\text{out}}$”改为“独立解码每一步并计算期望损失”，就能迫使模型在每一轮循环结束后都维持一个合法且自洽的预测分布，彻底消除多步状态间的正负抵消通道。这一“任意步可早读（anytime inference）”性质也是现代推理期动态早停的前提——只有当 $H^{(t)}$ 本身已可稳定投影到词表概率时，在推理阶段提前终止才不会输出半成品表征。</p>
+<p>这一分解说明了本质区别：混合输出只惩罚<strong>均值的偏差平方</strong><span class="math-paren">（$\mathrm{Bias}^2$）</span>，对各循环步之间的<strong>方差</strong><span class="math-paren">（$\mathrm{Var}_p$）</span>完全盲目。严格来说，对词表交叉熵 $\mathcal{L}_{\text{CE}}$，在线性读出之后若直接对概率分布做加权和 $p_{\text{mix}} = \sum p_t\,\mathrm{softmax}(\hat{y}_t)$，或者借助 log-sum-exp 构造边界，Jensen 不等式 $\mathbb{E}[\mathcal{L}(\hat{y}_t)] \ge \mathcal{L}(\mathbb{E}[\hat{y}_t])$ 同样对凸损失成立，等号仅在各步预测一致时取得（若直接混合 logit 再接 $\mathrm{softmax}$，则因 $-\log\mathrm{softmax}$ 为凸函数，均值混合反而给出期望交叉熵的下界）。</p>
+
+<p>把训练目标从“解码混合特征 $H_{\text{out}}$”改为“独立解码每一步并计算期望损失”，就能迫使模型在每一轮循环结束后都维持一个合法且自洽的预测分布，彻底消除多步状态间的正负抵消通道。这一“任意步可早读（anytime inference）”性质也是推理期动态早停的前提：只有当 $H^{(t)}$ 本身已可稳定投影到词表概率时，在推理阶段提前终止才不会输出半成品表征。</p>
 
 <figure class="tb-lab act-lab-widget" data-lang-lab="zh">
       <div class="tb-lab-head">
@@ -290,14 +299,14 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
           <text x="195" y="34" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--ink)">ACT 停机步数与权重分配</text>
           <rect class="tz-inner" x="24" y="46" width="342" height="114" rx="10"/>
           <text x="42" y="72" font-size="10.5" fill="var(--ink-secondary)">N_active</text>
-          <rect class="act-n-bar" x="120" y="57" width="160" height="20" rx="5" fill="var(--accent)"/>
-          <text class="act-n-txt" x="290" y="72" font-size="10.5" font-weight="600" fill="var(--ink)">3</text>
+          <rect class="act-n-bar" x="120" y="57" width="156" height="20" rx="5" fill="var(--accent)"/>
+          <text class="act-n-txt" x="286" y="72" font-size="10.5" font-weight="600" fill="var(--ink)">3</text>
           <text x="42" y="106" font-size="10.5" fill="var(--ink-secondary)">R = 1 − Σ</text>
-          <rect class="act-r-bar" x="120" y="91" width="50" height="20" rx="5" fill="var(--accent-amber)"/>
-          <text class="act-r-txt" x="180" y="106" font-size="10.5" font-weight="600" fill="var(--ink)">0.050</text>
+          <rect class="act-r-bar" x="120" y="91" width="4" height="20" rx="5" fill="var(--accent-amber)"/>
+          <text class="act-r-txt" x="134" y="106" font-size="10.5" font-weight="600" fill="var(--ink)">0.020</text>
           <text x="42" y="140" font-size="10.5" fill="var(--ink-secondary)">Ponder ρ</text>
-          <rect class="act-rho-bar" x="120" y="125" width="165" height="20" rx="5" fill="var(--crimson)"/>
-          <text class="act-rho-txt" x="293" y="140" font-size="10.5" font-weight="600" fill="var(--ink)">3.05</text>
+          <rect class="act-rho-bar" x="120" y="125" width="163" height="20" rx="5" fill="var(--crimson)"/>
+          <text class="act-rho-txt" x="293" y="140" font-size="10.5" font-weight="600" fill="var(--ink)">3.02</text>
 
           <text x="565" y="34" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--ink)">PonderNet 平滑几何链 (λ_t=h_t)</text>
           <rect class="tz-inner" x="394" y="46" width="342" height="114" rx="10"/>
@@ -306,72 +315,23 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
           <text class="pon-p1-txt" x="688" y="72" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">0.450</text>
           <text x="412" y="106" font-size="10.5" fill="var(--ink-secondary)">p₂</text>
           <rect class="pon-p2-bar" x="454" y="91" width="73" height="20" rx="5" fill="var(--accent-sage)"/>
-          <text class="pon-p2-txt" x="688" y="106" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">0.275</text>
+          <text class="pon-p2-txt" x="688" y="106" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">0.292</text>
           <text x="412" y="140" font-size="10.5" fill="var(--ink-secondary)">E[T]</text>
-          <rect class="pon-et-bar" x="454" y="125" width="110" height="20" rx="5" fill="var(--accent)"/>
-          <text class="pon-et-txt" x="688" y="140" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">1.83</text>
-          <text x="380" y="179" text-anchor="middle" font-size="10" fill="var(--ink-muted)">ACT 在 h₁ + h₂ = 1 − ε 处发生阶跃跳变（∂ρ/∂h_N ≡ 0）</text>
+          <rect class="pon-et-bar" x="454" y="125" width="108" height="20" rx="5" fill="var(--accent)"/>
+          <text class="pon-et-txt" x="688" y="140" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">1.81</text>
+          <text x="380" y="179" text-anchor="middle" font-size="10" fill="var(--ink-muted)">ACT 在 h₁ + h₂ = 1 − ε (0.99) 处阶跃跳变（∂ρ/∂h_N ≡ 0）</text>
         </svg>
       </div>
       <div class="tb-lab-controls">
         <span>第 1 步停机率 h₁ <strong class="act-h1-val">0.45</strong></span>
         <input class="tb-lab-slider act-h1-slider" type="range" min="0.10" max="0.80" step="0.01" value="0.45" aria-label="Step 1 halt probability">
-        <span>第 2 步停机率 h₂ <strong class="act-h2-val">0.49</strong></span>
-        <input class="tb-lab-slider act-h2-slider" type="range" min="0.10" max="0.80" step="0.01" value="0.49" aria-label="Step 2 halt probability">
-        <span>阈值边距 ε <strong class="act-eps-val">0.05</strong></span>
-        <span class="tb-lab-readout is-blur act-status">h₁=0.45 + h₂=0.50 = 0.95 (= 1−ε) → N=2 跳变临界！</span>
+        <span>第 2 步停机率 h₂ <strong class="act-h2-val">0.53</strong></span>
+        <input class="tb-lab-slider act-h2-slider" type="range" min="0.10" max="0.80" step="0.01" value="0.53" aria-label="Step 2 halt probability">
+        <span>阈值边距 ε <strong class="act-eps-val">0.01</strong></span>
+        <span class="tb-lab-readout is-blur act-status">h₁=0.45 + h₂=0.53 = 0.98 (&lt; 0.99) → N=3, ρ=3.02</span>
       </div>
-      <figcaption><strong>图 4</strong>：对比 h₁+h₂ 在 1−ε=0.95 两侧微小扰动时的 ACT ρ 悬崖跳变，以及 PonderNet 连续平滑的期望停机步数。</figcaption>
+      <figcaption><strong>图 4</strong>：对比 h₁+h₂ 在 1−ε=0.99 两侧微小扰动时的 ACT ρ 悬崖跳变，以及 PonderNet 连续平滑的期望停机步数。</figcaption>
     </figure>
-
-<figure class="tb-figure">
-  <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 242" role="img" aria-label="左：ACT 算力代价 ρ 在阈值 1−ε 处的跳跃间断；右：状态抵消 vs. PonderNet 期望 MSE">
-      <defs>
-      <marker id="b2f3-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
-      </marker>
-      <marker id="b2f3-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
-      </marker>
-      <marker id="b2f3-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
-      </marker>
-      <marker id="b2f3-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
-      </marker>
-      <marker id="b2f3-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
-      </marker>
-    </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="218" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：ACT 算力代价 ρ 在阈值 1−ε 处的跳跃间断；右：状态抵消 vs. PonderNet 期望 MSE</text>
-
-      <rect class="tz-inner" x="24" y="48" width="372" height="168" rx="12"/>
-      <text class="tz-label" x="210" y="68" text-anchor="middle" font-size="10.5" font-weight="600">① ACT 惩罚项 ρ 随前序累加和 s=Σhₜ 跳变</text>
-      <line x1="62" y1="178" x2="366" y2="178" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="62" y1="84" x2="62" y2="178" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="74" y1="98" x2="172" y2="120" stroke="var(--tz-op-stroke)" stroke-width="2.5"/>
-      <circle cx="172" cy="120" r="4" fill="var(--bg-elevated)" stroke="var(--crimson)" stroke-width="2"/>
-      <line x1="172" y1="120" x2="172" y2="160" stroke="var(--crimson)" stroke-width="1.6" stroke-dasharray="3 3"/>
-      <circle cx="172" cy="160" r="4" fill="var(--crimson)"/>
-      <line x1="172" y1="160" x2="352" y2="174" stroke="var(--tz-op-stroke)" stroke-width="2.5"/>
-      <text class="tz-mono" x="172" y="191" text-anchor="middle" font-size="9">1−ε</text>
-      <rect class="tz-warn" x="190" y="84" width="194" height="32" rx="6"/>
-      <text class="tz-warn-text" x="287" y="104" text-anchor="middle" font-size="8.5">s &gt; 1−ε → N 降 1 步，Δρ = −(1−h₂)</text>
-      <line x1="190" y1="108" x2="178" y2="134" stroke="var(--tz-warn-stroke)" stroke-width="1.2"/>
-      <text class="tz-sub" x="210" y="206" text-anchor="middle" font-size="9">累加前缀和 s = h₁ + h₂</text>
-
-      <rect class="tz-inner" x="410" y="48" width="366" height="168" rx="12"/>
-      <text class="tz-label" x="593" y="68" text-anchor="middle" font-size="10.5" font-weight="600">② 等概率预测 ±10（真实目标 y=0）</text>
-      <rect class="tz-warn" x="426" y="88" width="334" height="50" rx="8"/>
-      <text class="tz-warn-text" x="593" y="117" text-anchor="middle" font-size="9.5">ACT 先混合再算 Loss：0.5(+10)+0.5(-10)=0 → Loss=0</text>
-      <rect class="tz-op" x="426" y="152" width="334" height="50" rx="8"/>
-      <text class="tz-op-text" x="593" y="181" text-anchor="middle" font-size="9.5">PonderNet 先算 Loss 再求期望：0.5(10²)+0.5(10²)=100</text>
-    </svg>
-  </div>
-  <figcaption><strong>图 5</strong>：ACT 在 1−ε 阈值处的跳跃间断曲线，以及线性混合隐状态导致的误差抵消问题。</figcaption>
-</figure>
 
 <hr>
 
@@ -392,7 +352,13 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 &\quad= \underbrace{\sum_{n=1}^{N_{\max}} p_n \mathcal{L}_{\text{CE}}(\hat{y}_n, y)}_{\mathcal{L}_{\text{rec}}} \;+\; D_{\mathrm{KL}}\!\big(q_\phi(\cdot \mid x) \,\|\, p_G(\cdot; \lambda_p)\big)
 \end{aligned}$$</p>
 
-<p>为右侧 KL 散度项乘以权重超参 $\beta$ 控制算力惩罚强度，便得到完整的 PonderNet 损失函数 $\mathcal{L}_{\text{Ponder}} = \mathcal{L}_{\text{rec}} + \beta \, D_{\mathrm{KL}}(q_\phi \| p_G)$。用 4 步实例核对梯度流向：取 3 个可学门控 $\lambda_{1:3} = [0.20, 0.50, 0.50]$ 与强制终点 $\lambda_4 = 1.0$，边际概率精确给出 $p_1 = 0.20$，$p_2 = 0.40$，$p_3 = 0.20$，$p_4 = 0.20$，四者之和为 $1$；若第 1–4 步对应的任务交叉熵损失分别为 $[10, 5, 2, 1]$，期望重构损失直接算为 $\mathcal{L}_{\text{rec}} = 0.20\times 10 + 0.40\times 5 + 0.20\times 2 + 0.20\times 1 = \mathbf{4.60}$。因为这一期望是在有限支撑集 $\{1,\dots,N_{\max}\}$ 上<strong>精确解析求和</strong>而非依赖单次随机采样（REINFORCE 蒙特卡洛估计），模型不再受制于强化学习策略梯度的高方差困扰，每一步的损失值与梯度权重都能稳定匹配。</p>
+<p>为右侧 KL 散度项乘以权重超参 $\beta$ 控制算力惩罚强度，便得到完整的 PonderNet 损失函数 $\mathcal{L}_{\text{Ponder}} = \mathcal{L}_{\text{rec}} + \beta \, D_{\mathrm{KL}}(q_\phi \| p_G)$。对 $\mathcal{L}_{\text{rec}}$ 关于任意中间门控 $\lambda_k$<span class="math-paren">（$k &lt; N_{\max}$）</span>求导，可得一个干净的贝尔曼（Bellman）条件剩余对比：</p>
+
+<p>$$\frac{\partial \mathcal{L}_{\text{rec}}}{\partial \lambda_k} = \left(\prod_{j=1}^{k-1}(1 - \lambda_j)\right)\Big(L_k - \mathbb{E}[L_n \mid n &gt; k]\Big)$$</p>
+
+<p>其中 $L_k = \mathcal{L}_{\text{CE}}(\hat{y}_k, y)$。只有当当前步损失 $L_k$ 低于“继续往下跑的条件期望损失”时，梯度才会推动 $\lambda_k$ 增大；但同时需警惕<strong>深步梯度饥饿（gradient starvation）</strong>：一旦早期门控 $\lambda_1 \to 1$，前缀生存概率 $\prod_{j&lt;k}(1-\lambda_j)$ 会指数级衰减，直接切断深步门控 $\lambda_k$ 的反传信号。</p>
+
+<p>用 4 步实例核对数值与梯度流向：取 3 个可学门控 $\lambda_{1:3} = [0.20, 0.50, 0.50]$ 与强制终点 $\lambda_4 = 1.0$，边际概率精确给出 $p_1 = 0.20$，$p_2 = 0.40$，$p_3 = 0.20$，$p_4 = 0.20$，四者之和为 $1$；若第 1–4 步对应的任务交叉熵损失分别为 $[10, 5, 2, 1]$，期望重构损失直接算为 $\mathcal{L}_{\text{rec}} = 0.20\times 10 + 0.40\times 5 + 0.20\times 2 + 0.20\times 1 = \mathbf{4.60}$。因为这一期望是在有限支撑集 $\{1,\dots,N_{\max}\}$ 上<strong>精确解析求和</strong>而非依赖单次随机采样（REINFORCE 蒙特卡洛估计），模型不再受制于强化学习策略梯度的高方差困扰，每一步的损失值与梯度权重都能稳定匹配。</p>
 
 <div class="tb-callout is-note">
   <span class="tb-callout-label">注记</span>
@@ -407,7 +373,7 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
   <li><strong>区分训练期的“预算先验 KL”与推理期的“收敛稳定性 KL”</strong>：上述散度的标准定义对离散分布写为 $D_{\mathrm{KL}}(p \,\|\, q) = \sum_i p_i \ln(p_i / q_i)$。训练阶段 PonderNet 对比的是停机步数分布 $q_\phi$ 与静态先验 $p_G$；而在不训练显式停机头的架构（如 Huginn）中，推理期无需真值标签 <code>y</code>，直接计算相邻两轮输出词表概率之间的散度 $D_{\mathrm{KL}}(P_t \,\|\, P_{t-1})$ 来判定隐状态是否收敛。用一个三词表算例核对：当特征仍在快速演化，$P_2=[0.60, 0.10, 0.30] \to P_3=[0.95, 0.01, 0.04]$ 时，$D_{\mathrm{KL}}(P_3 \| P_2) \approx \mathbf{0.333}$（继续迭代）；当推至第 4 步仅微调为 $P_4=[0.951, 0.010, 0.039]$ 时，$D_{\mathrm{KL}}(P_4 \| P_3) \approx \mathbf{1.31\times 10^{-5}}$，分布已充分稳定，即可在测试期触发退出。</li>
 </ol>
 
-<p>下面这段可运行的 PyTorch 代码用动态 4 行循环同时计算 ACT 的停机步数 $N$ 与截断余数 $R$，不仅打印出 $h_1$ 从 <code>0.489 -&gt; 0.491</code> 触发的 <code>-0.502</code> 算力跳变，也对照验证了 ACT 在第 $N$ 步的零梯度与 PonderNet 全部可学门控的非零梯度：</p>
+<p>下面这段可运行的 PyTorch 代码用动态 4 行循环同时计算 ACT 的停机步数 $N$ 与截断余数 $R$，不仅打印出 $h_1$ 从 <code>0.489 -&gt; 0.491</code> 触发的 <code>-0.502</code> 算力跳变，也对照验证了 ACT 在第 $N$ 步的零梯度与 PonderNet 全部可学门控的非零梯度（交互式对比亦见 David Louapre 的 <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers Space</a>）：</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
@@ -453,12 +419,12 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
     <img src="../../../assets/img/blog/adaptive-halting-act-to-pondernet/banino2021-pondernet.png" alt="原论文图（Banino et al., 2021, Fig. 1）：PonderNet 与 ACT 在奇偶校验（Parity）任务上的训练集（a）、长度外推测试集（b）准确率与计算步数对比，以及总计算步数收敛曲线（c）（arXiv:2107.05407）。" width="1400" height="405" style="aspect-ratio: 1400 / 405;" loading="lazy" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
   </div>
-  <figcaption><strong>图 6</strong>：PonderNet 与 ACT 在奇偶校验（Parity）任务上的训练集（a）、长度外推测试集（b）准确率与计算步数对比，以及总计算步数收敛曲线（c）（<a href="https://arxiv.org/abs/2107.05407" target="_blank" rel="noopener">arXiv:2107.05407</a>）。（原论文 Banino et al., 2021, Fig. 1）</figcaption>
+  <figcaption><strong>图 5</strong>：PonderNet 与 ACT 在奇偶校验（Parity）任务上的训练集（a）、长度外推测试集（b）准确率与计算步数对比，以及总计算步数收敛曲线（c）（<a href="https://arxiv.org/abs/2107.05407" target="_blank" rel="noopener">arXiv:2107.05407</a>）。（原论文 Banino et al., 2021, Fig. 1）</figcaption>
 </figure>
 
-<p>图中三幅子图集中体现了两者的训练与外推差距：在分布内奇偶校验测试 <strong>(a)</strong> 上，PonderNet 以约 <code>2.7</code> 步取得约 <code>97.4%</code> 准确率（优于 ACT 约 <code>3.1</code> 步下的 <code>95.7%</code>）；在更长的未见序列长度外推 <strong>(b)</strong> 上，PonderNet 把步数自动拉长到约 <strong>5 步并维持约 93% 准确率</strong>，而 ACT 卡在约 <strong>2.1 步、准确率跌至约 51%</strong>；在收敛曲线 <strong>(c)</strong> 上，PonderNet（蓝色）在约 <code>7K–8K</code> 总计算步内平稳升至接近 <code>100%</code>，而 ACT（绿色）直到约 <strong><code>11K</code> 步才出现一次垂直跃升</strong>并一路消耗至约 <strong><code>40K</code> 总计算步</strong>，浪费了大量无效探索算力。</p>
+<p>图中三幅子图集中体现了两者的训练与外推差距：在分布内奇偶校验测试 <strong>(a)</strong> 上，PonderNet 以约 2.7 步取得约 97.4% 准确率（优于 ACT 约 3.1 步下的 95.7%）；在更长的未见序列长度外推 <strong>(b)</strong> 上，PonderNet 把步数自动拉长到约 <strong>5 步并维持约 93% 准确率</strong>，而 ACT 卡在约 <strong>2.1 步、准确率跌至约 51%</strong>；在收敛曲线 <strong>(c)</strong> 上，PonderNet（蓝色）在约 7K–8K 总计算步内平稳升至接近 100%，而 ACT（绿色）直到约 <strong>11K 步才出现一次垂直跃升</strong>并一路消耗至约 <strong>40K 总计算步</strong>，浪费了大量无效探索算力。</p>
 
-<p>PonderNet 在数学形式上消除了单序列与单 token 停机决策的梯度畸变；但只要将视点迁回同步执行的 GPU 张量核，同一 Batch 内不同词元的停机步数不对齐依然受限于 HBM 权重读写流量与批占空比，硬件层面的系统代价详见<a href="../dynamic-compute-roofline-scheduling/?lang=zh">为什么跳过计算在 GPU 上难提速：Roofline 拐点、MoD、CDB 与空专家</a>。</p>
+<p>从近两年的开源 LoopLM 实践来看，如果必须在“冻结主干再训外挂停机头（Ouro 路线）”与“无门控的隐状态 KL 收敛停机（Huginn 路线）”之间做判断，关键分界线在于停机信号能否反过来重塑主干表征：冻结主干上的门控只是读出既有的随时可读（anytime）质量，算力节省依赖推理调度器能接住不齐步长；只有当批处理系统真正跨越不对齐同步惩罚时，联合早退惩罚才值得投入训练预算。硬件层面的系统代价详见<a href="../dynamic-compute-roofline-scheduling/?lang=zh">为什么跳过计算在 GPU 上难提速：Roofline 拐点、MoD、CDB 与空专家</a>。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -494,7 +460,7 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
       <text class="tz-mono" x="629" y="202" text-anchor="middle" font-size="9.2">例：p=[0.2, 0.4, 0.4], L=[10, 5, 0] → 4.0</text>
     </svg>
   </div>
-  <figcaption><strong>图 7</strong>：PonderNet 的马尔可夫伯努利停机链与可微负 ELBO 目标。</figcaption>
+  <figcaption><strong>图 6</strong>：PonderNet 的马尔可夫伯努利停机链与可微负 ELBO 目标。</figcaption>
 </figure>
 
 <hr>
@@ -533,7 +499,14 @@ P^t_{p, 2i+1} &= \cos\!\left(\frac{p}{10000^{2i/d}}\right) + \cos\!\left(\frac{t
 
 <p>$$N = \min\{ n \le T_{\max} \mid \sum_{t=1}^n h_t \ge 1 - \epsilon \}, \quad R = 1 - \sum_{t=1}^{N-1} h_t$$</p>
 
-<p>Why does ACT accumulate scores additively instead of comparing each step $h_t &gt; \tau$ independently? First, if a token repeatedly emits an indecisive $h_t = 0.40$, a standalone threshold <code>h_t &gt; 0.5</code> stalls in an infinite hesitation loop, whereas cumulative summation guarantees halting within at most three steps. Second, unlike PonderNet (which unrolls all $N_{\max}$ steps during training), ACT <strong>hard-truncates</strong> execution after step $N$—steps $N+1 \dots T_{\max}$ are never run during training or inference. Across tokens in a sequence, the Universal Transformer handles ragged halting via frozen states: if an easy function word such as <code>&quot;the&quot;</code> halts at step 1, its hidden vector freezes in place, yet a harder token such as <code>&quot;bank&quot;</code> continuing to steps 2 and 3 <strong>still attends to <code>&quot;the&quot;</code>'s frozen representation in Self-Attention</strong>, keeping cross-token context intact.</p>
+<p>Why does ACT accumulate scores additively instead of comparing each step $h_t &gt; \tau$ independently? Two constraints drive that choice:</p>
+
+<ul>
+  <li><strong>Breaking hesitation loops</strong>: If a token repeatedly emits an indecisive $h_t = 0.40$, a standalone threshold <code>h_t &gt; 0.5</code> stalls in an infinite loop, whereas cumulative summation guarantees halting within at most three steps.</li>
+  <li><strong>Hard truncation at runtime</strong>: Unlike PonderNet (which unrolls all $N_{\max}$ steps during training), ACT <strong>hard-truncates</strong> execution after step $N$—steps $N+1 \dots T_{\max}$ are never run during training or inference.</li>
+</ul>
+
+<p>Across tokens in a sequence, the Universal Transformer handles ragged halting via frozen states: if an easy function word such as <code>&quot;the&quot;</code> halts at step 1, its hidden vector freezes in place, yet a harder token such as <code>&quot;bank&quot;</code> continuing to steps 2 and 3 <strong>still attends to <code>&quot;the&quot;</code>'s frozen representation in Self-Attention</strong>, keeping cross-token context intact.</p>
 
 <p>To make the coefficients sum exactly to one while discarding excess halting probability mass from the final step, ACT defines the scalar ponder penalty $\rho$ and mixed hidden representation $H_{\text{out}}$ as:</p>
 
@@ -552,7 +525,9 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 
 <p>Mapping Graves's RNN symbols onto Transformer notation makes the control flow clear: input $x_t$ enters through $W_x$ into ponder step states $s_t^1, \dots, s_t^N$ advanced vertically by transition operator $\mathcal{S}$, while $W_h$ emits halting scores $h_t^n$ and $W_y$ emits step outputs $y_t^n$ blended into $s_t$ and $y_t$. In a Looped Transformer, the horizontal axis $t$ becomes parallel sequence position $p$ coupled via Self-Attention, $s_t^n$ becomes token hidden vector $H^{(n)}$, $h_t^n$ maps to scalar halting gate $h_n$, and $\mathcal{S}$ is the shared Transformer block.</p>
 
-<p>Testing this rule on a concrete three-step trace illustrates the mechanics. Suppose $h = [0.40, 0.40, 0.50]$; for simple arithmetic we evaluate the boundary $\epsilon \to 0$ (threshold $1 - \epsilon = 1.0$; in practice $\epsilon &gt; 0$, such as $0.01$, ensures a single confident step $h_1 = 0.995$ can halt at $N = 1$). Running prefix sums give $0.40$ at step 1, $0.80$ at step 2, and $1.30 \ge 1.0$ at step 3. Halting therefore triggers at $N = 3$ with remainder $R = 1 - (0.40 + 0.40) = 0.20$. The blended output is $H_{\text{out}} = 0.40 H^{(1)} + 0.40 H^{(2)} + 0.20 H^{(3)}$, and the compute penalty added to $\mathcal{L}_{\text{ACT}} = \mathcal{L}_{\text{task}}(H_{\text{out}}) + \tau \rho$ is $\rho = 3 + 0.20 = 3.20$. Notice why Graves added $+R$ instead of penalizing $N$ alone: if $h_1$ is nudged from $0.40 \to 0.41$, the discrete count $N=3$ stays completely flat, whereas $\rho = N + R$ drops smoothly from $3.20 \to 3.19$, giving early steps $t &lt; N$ a nonzero gradient of $-1$.</p>
+<p>Testing this rule on a concrete three-step trace illustrates the mechanics. Suppose $h = [0.40, 0.40, 0.50]$; for simple arithmetic we evaluate the boundary $\epsilon \to 0$ (threshold $1 - \epsilon = 1.0$; in practice $\epsilon &gt; 0$, such as $0.01$, ensures a single confident step $h_1 = 0.995$ can halt at $N = 1$). Running prefix sums give $0.40$ at step 1, $0.80$ at step 2, and $1.30 \ge 1.0$ at step 3. Halting therefore triggers at $N = 3$ with remainder $R = 1 - (0.40 + 0.40) = 0.20$, producing the blended state $H_{\text{out}} = 0.40 H^{(1)} + 0.40 H^{(2)} + 0.20 H^{(3)}$ and compute penalty $\rho = 3 + 0.20 = 3.20$.</p>
+
+<p>Notice why Graves added $+R$ instead of penalizing $N$ alone: if $h_1$ is nudged from $0.40 \to 0.41$, the discrete count $N=3$ stays completely flat, whereas $\rho = N + R$ drops smoothly from $3.20 \to 3.19$, giving early steps $t &lt; N$ a nonzero gradient of $-1$ inside $\mathcal{L}_{\text{ACT}} = \mathcal{L}_{\text{task}}(H_{\text{out}}) + \tau \rho$.</p>
 
 <p>At first glance $R$ and $H_{\text{out}}$ appear smoothly differentiable. Substituting $R = 1 - \sum_{t=1}^{N-1} h_t$ back into $\rho$ and $H_{\text{out}}$ and computing partial derivatives immediately exposes a structural discontinuity: once the halting step $N$ is selected, $h_N$ itself vanishes completely from both $R$ and the blended output:</p>
 
@@ -666,7 +641,7 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
   <p><strong>Pitfall: Intermediate-State Cancellation Under State Blending</strong>: Consider a scalar target $y = 0$ under squared error $\mathcal{L}(\hat{y}, y) = (\hat{y} - y)^2$ with uniform step weights $p_1 = p_2 = 0.5$. Suppose step 1 outputs an extreme error $\hat{y}_1 = +10$ and step 2 outputs the opposite extreme $\hat{y}_2 = -10$. Scoring <strong>after blending</strong> (as in ACT) sees $\bar{y} = 0.5(+10) + 0.5(-10) = 0$, giving zero task loss ($\mathcal{L}_{\text{ACT}} = \mathbf{0}$) and zero corrective gradient despite both steps being wildly wrong—whereas scoring <strong>each step before averaging</strong> yields $0.5 \times 10^2 + 0.5 \times (-10)^2 = \mathbf{100}$.</p>
 </div>
 
-<p>Expanding the gap between expected step loss and blended-output loss for any normalized distribution $\{p_t\}_{t=1}^N$ <span class="math-paren">($\sum p_t = 1$)</span> with mean prediction $\bar{y} = \sum_{t=1}^N p_t \hat{y}_t$ yields an exact bias–variance identity via <strong>Jensen's inequality</strong>:</p>
+<p>Expanding the gap between expected step loss and blended-output loss for any normalized distribution $\{p_t\}_{t=1}^N$ <span class="math-paren">($\sum_{t=1}^N p_t = 1$)</span> under <strong>linear readout</strong> $\hat{y}_t = W_u H^{(t)}$ with mean prediction $\bar{y} = \sum_{t=1}^N p_t \hat{y}_t$ yields an exact bias–variance identity via <strong>Jensen's inequality</strong>:</p>
 
 <p>$$\begin{aligned}
 &\underbrace{\sum_{t=1}^{N} p_t (\hat{y}_t - y)^2}_{\mathrm{Bias}^2 + \mathrm{Var}} \;-\; \underbrace{\left(\sum_{t=1}^{N} p_t \hat{y}_t - y\right)^2}_{\mathrm{Bias}^2} \\
@@ -674,7 +649,9 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 &\quad= \sum_{t=1}^{N} p_t (\hat{y}_t - \bar{y})^2 = \mathrm{Var}_{p}(\hat{y}_t) \ge 0
 \end{aligned}$$</p>
 
-<p>Blended-state losses constrain only the squared bias of the mixture while remaining blind to variance across steps. For any convex loss (strictly convex over probability distributions, including next-token cross-entropy $\mathcal{L}_{\text{CE}}$)—Jensen's inequality guarantees $\mathbb{E}_{p}[\mathcal{L}(\hat{y}_t)] \ge \mathcal{L}(\mathbb{E}_{p}[\hat{y}_t])$, with equality only when intermediate predictive distributions agree. Scoring every recurrent step independently and weighting by halting probability eliminates cross-step cancellation and enforces an <strong>anytime representation</strong>: every step $H^{(t)}$ can be reliably read out by the language model head if decoding terminates early.</p>
+<p>Blended-state losses constrain only the squared bias of the mixture while remaining blind to variance across steps. For next-token cross-entropy $\mathcal{L}_{\text{CE}}$, mixing <strong>step probabilities</strong> $p_{\text{mix}} = \sum p_t\,\mathrm{softmax}(\hat{y}_t)$ preserves convexity via Jensen's inequality ($\mathbb{E}_{p}[\mathcal{L}(\hat{y}_t)] \ge \mathcal{L}(\mathbb{E}_{p}[\hat{y}_t])$, with equality only when intermediate predictions agree), whereas blending raw logits before $\mathrm{softmax}$ inverts the bound through convex $-\log\mathrm{softmax}$ and creates a log-sum-exp lower bound instead.</p>
+
+<p>Scoring every recurrent step independently and weighting by halting probability eliminates cross-step cancellation and enforces an <strong>anytime representation</strong>: every step $H^{(t)}$ can be reliably read out by the language model head if decoding terminates early.</p>
 
 <figure class="tb-lab act-lab-widget" data-lang-lab="en">
       <div class="tb-lab-head">
@@ -691,14 +668,14 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
           <text x="195" y="34" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--ink)">ACT Remainder &amp; Effective Step N</text>
           <rect class="tz-inner" x="24" y="46" width="342" height="114" rx="10"/>
           <text x="42" y="72" font-size="10.5" fill="var(--ink-secondary)">N_active</text>
-          <rect class="act-n-bar" x="120" y="57" width="160" height="20" rx="5" fill="var(--accent)"/>
-          <text class="act-n-txt" x="290" y="72" font-size="10.5" font-weight="600" fill="var(--ink)">3</text>
+          <rect class="act-n-bar" x="120" y="57" width="156" height="20" rx="5" fill="var(--accent)"/>
+          <text class="act-n-txt" x="286" y="72" font-size="10.5" font-weight="600" fill="var(--ink)">3</text>
           <text x="42" y="106" font-size="10.5" fill="var(--ink-secondary)">R = 1 − Σ</text>
-          <rect class="act-r-bar" x="120" y="91" width="50" height="20" rx="5" fill="var(--accent-amber)"/>
-          <text class="act-r-txt" x="180" y="106" font-size="10.5" font-weight="600" fill="var(--ink)">0.050</text>
+          <rect class="act-r-bar" x="120" y="91" width="4" height="20" rx="5" fill="var(--accent-amber)"/>
+          <text class="act-r-txt" x="134" y="106" font-size="10.5" font-weight="600" fill="var(--ink)">0.020</text>
           <text x="42" y="140" font-size="10.5" fill="var(--ink-secondary)">Ponder ρ</text>
-          <rect class="act-rho-bar" x="120" y="125" width="165" height="20" rx="5" fill="var(--crimson)"/>
-          <text class="act-rho-txt" x="293" y="140" font-size="10.5" font-weight="600" fill="var(--ink)">3.05</text>
+          <rect class="act-rho-bar" x="120" y="125" width="163" height="20" rx="5" fill="var(--crimson)"/>
+          <text class="act-rho-txt" x="293" y="140" font-size="10.5" font-weight="600" fill="var(--ink)">3.02</text>
 
           <text x="565" y="34" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--ink)">PonderNet Markov Chain (λ_t=h_t)</text>
           <rect class="tz-inner" x="394" y="46" width="342" height="114" rx="10"/>
@@ -707,72 +684,23 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
           <text class="pon-p1-txt" x="688" y="72" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">0.450</text>
           <text x="412" y="106" font-size="10.5" fill="var(--ink-secondary)">p₂</text>
           <rect class="pon-p2-bar" x="454" y="91" width="73" height="20" rx="5" fill="var(--accent-sage)"/>
-          <text class="pon-p2-txt" x="688" y="106" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">0.275</text>
+          <text class="pon-p2-txt" x="688" y="106" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">0.292</text>
           <text x="412" y="140" font-size="10.5" fill="var(--ink-secondary)">E[T]</text>
-          <rect class="pon-et-bar" x="454" y="125" width="110" height="20" rx="5" fill="var(--accent)"/>
-          <text class="pon-et-txt" x="688" y="140" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">1.83</text>
-          <text x="380" y="179" text-anchor="middle" font-size="10" fill="var(--ink-muted)">ACT teleports N and ρ at h₁ + h₂ = 1 − ε while ∂ρ/∂h_N = 0</text>
+          <rect class="pon-et-bar" x="454" y="125" width="108" height="20" rx="5" fill="var(--accent)"/>
+          <text class="pon-et-txt" x="688" y="140" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--ink)">1.81</text>
+          <text x="380" y="179" text-anchor="middle" font-size="10" fill="var(--ink-muted)">ACT teleports N and ρ at h₁ + h₂ = 1 − ε (0.99) while ∂ρ/∂h_N = 0</text>
         </svg>
       </div>
       <div class="tb-lab-controls">
         <span>Step 1 halt h₁ <strong class="act-h1-val">0.45</strong></span>
         <input class="tb-lab-slider act-h1-slider" type="range" min="0.10" max="0.80" step="0.01" value="0.45" aria-label="Step 1 halt probability">
-        <span>Step 2 halt h₂ <strong class="act-h2-val">0.49</strong></span>
-        <input class="tb-lab-slider act-h2-slider" type="range" min="0.10" max="0.80" step="0.01" value="0.49" aria-label="Step 2 halt probability">
-        <span>Margin ε <strong class="act-eps-val">0.05</strong></span>
-        <span class="tb-lab-readout is-blur act-status">h₁=0.45 + h₂=0.50 = 0.95 (= 1−ε) → N=2 cliff!</span>
+        <span>Step 2 halt h₂ <strong class="act-h2-val">0.53</strong></span>
+        <input class="tb-lab-slider act-h2-slider" type="range" min="0.10" max="0.80" step="0.01" value="0.53" aria-label="Step 2 halt probability">
+        <span>Margin ε <strong class="act-eps-val">0.01</strong></span>
+        <span class="tb-lab-readout is-blur act-status">h₁=0.45 + h₂=0.53 = 0.98 (&lt; 0.99) → N=3, ρ=3.02</span>
       </div>
-      <figcaption><strong>Figure 4</strong>: Nudge h₁ or h₂ across 1−ε=0.95 to observe ACT's step-function cliff in N and ρ versus PonderNet's smooth E[T].</figcaption>
+      <figcaption><strong>Figure 4</strong>: Nudge h₁ or h₂ across 1−ε=0.99 to observe ACT's step-function cliff in N and ρ versus PonderNet's smooth E[T].</figcaption>
     </figure>
-
-<figure class="tb-figure">
-  <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 242" role="img" aria-label="Left: ACT Ponder Cost Jump at 1−ε; Right: Jensen State Cancellation vs. PonderNet">
-      <defs>
-      <marker id="b2f3-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
-      </marker>
-      <marker id="b2f3-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
-      </marker>
-      <marker id="b2f3-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
-      </marker>
-      <marker id="b2f3-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
-      </marker>
-      <marker id="b2f3-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
-      </marker>
-    </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="218" rx="16"/>
-      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: ACT Ponder Cost Jump at 1−ε; Right: Jensen State Cancellation vs. PonderNet</text>
-
-      <rect class="tz-inner" x="24" y="48" width="372" height="168" rx="12"/>
-      <text class="tz-label" x="210" y="68" text-anchor="middle" font-size="10.5" font-weight="600">1. ACT Cost ρ Discontinuity at s = 1−ε</text>
-      <line x1="62" y1="178" x2="366" y2="178" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="62" y1="84" x2="62" y2="178" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <line x1="74" y1="98" x2="172" y2="120" stroke="var(--tz-op-stroke)" stroke-width="2.5"/>
-      <circle cx="172" cy="120" r="4" fill="var(--bg-elevated)" stroke="var(--crimson)" stroke-width="2"/>
-      <line x1="172" y1="120" x2="172" y2="160" stroke="var(--crimson)" stroke-width="1.6" stroke-dasharray="3 3"/>
-      <circle cx="172" cy="160" r="4" fill="var(--crimson)"/>
-      <line x1="172" y1="160" x2="352" y2="174" stroke="var(--tz-op-stroke)" stroke-width="2.5"/>
-      <text class="tz-mono" x="172" y="191" text-anchor="middle" font-size="9">1−ε</text>
-      <rect class="tz-warn" x="190" y="84" width="194" height="32" rx="6"/>
-      <text class="tz-warn-text" x="287" y="104" text-anchor="middle" font-size="8.5">s &gt; 1−ε: N drops by 1, Δρ = −(1−h₂)</text>
-      <line x1="190" y1="108" x2="178" y2="134" stroke="var(--tz-warn-stroke)" stroke-width="1.2"/>
-      <text class="tz-sub" x="210" y="206" text-anchor="middle" font-size="9">Prefix sum s = h₁ + h₂</text>
-
-      <rect class="tz-inner" x="410" y="48" width="366" height="168" rx="12"/>
-      <text class="tz-label" x="593" y="68" text-anchor="middle" font-size="10.5" font-weight="600">2. Symmetric Errors ±10 Around Target y = 0</text>
-      <rect class="tz-warn" x="426" y="88" width="334" height="50" rx="8"/>
-      <text class="tz-warn-text" x="593" y="117" text-anchor="middle" font-size="9.5">ACT Mixes First: 0.5(+10)+0.5(-10)=0 → Zero Loss</text>
-      <rect class="tz-op" x="426" y="152" width="334" height="50" rx="8"/>
-      <text class="tz-op-text" x="593" y="181" text-anchor="middle" font-size="9.5">PonderNet Expected MSE: 0.5(10²)+0.5(10²)=100</text>
-    </svg>
-  </div>
-  <figcaption><strong>Figure 5</strong>: ACT threshold jump discontinuity alongside Jensen state cancellation vs. PonderNet expected loss.</figcaption>
-</figure>
 
 <hr>
 
@@ -793,7 +721,13 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
 &\quad= \underbrace{\sum_{n=1}^{N_{\max}} p_n \mathcal{L}_{\text{CE}}(\hat{y}_n, y)}_{\mathcal{L}_{\text{rec}}} \;+\; D_{\mathrm{KL}}\!\big(q_\phi(\cdot \mid x) \,\|\, p_G(\cdot; \lambda_p)\big)
 \end{aligned}$$</p>
 
-<p>Scaling the KL regularizer by $\beta &gt; 0$ gives the complete training loss $\mathcal{L}_{\text{Ponder}} = \mathcal{L}_{\text{rec}} + \beta \, D_{\mathrm{KL}}(q_\phi \| p_G)$. Checking a 4-step numerical example with 3 learned gates $\lambda_{1:3} = [0.20, 0.50, 0.50]$, forced boundary $\lambda_4 = 1.0$, and step cross-entropy losses $[10, 5, 2, 1]$: the marginal halting weights are $p = [0.20,\; 0.40,\; 0.20,\; 0.20]$, yielding exact reconstruction loss $0.20\times 10 + 0.40\times 5 + 0.20\times 2 + 0.20\times 1 = \mathbf{4.60}$. Because PonderNet evaluates this expectation analytically over $\{1,\dots,N_{\max}\}$ rather than sampling a single discrete trajectory per forward pass as in REINFORCE, gradient variance remains low and stable.</p>
+<p>Scaling the KL regularizer by $\beta &gt; 0$ gives the complete training loss $\mathcal{L}_{\text{Ponder}} = \mathcal{L}_{\text{rec}} + \beta \, D_{\mathrm{KL}}(q_\phi \| p_G)$. Differentiating $\mathcal{L}_{\text{rec}}$ with respect to any intermediate gate $\lambda_k$ <span class="math-paren">($k &lt; N_{\max}$)</span> produces an exact Bellman continuation contrast:</p>
+
+<p>$$\frac{\partial \mathcal{L}_{\text{rec}}}{\partial \lambda_k} = \left(\prod_{j=1}^{k-1}(1 - \lambda_j)\right)\Big(L_k - \mathbb{E}[L_n \mid n &gt; k]\Big)$$</p>
+
+<p>where $L_k = \mathcal{L}_{\text{CE}}(\hat{y}_k, y)$. Halting at step $k$ is reinforced only when $L_k$ improves upon the expected future loss $\mathbb{E}[L_n \mid n &gt; k]$; conversely, once an early gate drifts toward $\lambda_1 \to 1$, the survival prefix $\prod_{j&lt;k}(1-\lambda_j)$ decays exponentially and causes <strong>deep-step gradient starvation</strong> on later gates $\lambda_k$.</p>
+
+<p>Checking a 4-step numerical example with 3 learned gates $\lambda_{1:3} = [0.20, 0.50, 0.50]$, forced boundary $\lambda_4 = 1.0$, and step cross-entropy losses $[10, 5, 2, 1]$: the marginal halting weights are $p = [0.20,\; 0.40,\; 0.20,\; 0.20]$, yielding exact reconstruction loss $0.20\times 10 + 0.40\times 5 + 0.20\times 2 + 0.20\times 1 = \mathbf{4.60}$. Because PonderNet evaluates this expectation analytically over $\{1,\dots,N_{\max}\}$ rather than sampling a single discrete trajectory per forward pass as in REINFORCE, gradient variance remains low and stable.</p>
 
 <div class="tb-callout is-note">
   <span class="tb-callout-label">Note</span>
@@ -808,7 +742,7 @@ H_{\text{out}} &= \sum_{t=1}^{N-1} h_t H^{(t)} + R H^{(N)}
   <li><strong>Training budget-prior KL vs. inference convergence KL</strong>: Formally, $D_{\mathrm{KL}}(p \,\|\, q) = \sum_i p_i \ln(p_i / q_i)$. PonderNet compares halting steps against a fixed compute prior during training, whereas gate-free architectures such as Huginn require no ground-truth label <code>y</code> at test time and halt by checking consecutive vocabulary distributions $D_{\mathrm{KL}}(P_t \,\|\, P_{t-1})$. On a 3-token vocabulary, shifting from $P_2=[0.60, 0.10, 0.30]$ to $P_3=[0.95, 0.01, 0.04]$ gives $D_{\mathrm{KL}}(P_3 \| P_2) \approx \mathbf{0.333}$ (continue iterating), whereas moving from $P_3$ to $P_4=[0.951, 0.010, 0.039]$ gives $D_{\mathrm{KL}}(P_4 \| P_3) \approx \mathbf{1.31\times 10^{-5}}$ (converged, safe exit).</li>
 </ol>
 
-<p>This runnable PyTorch snippet computes ACT's halting step $N$ and remainder $R$ dynamically in a 4-line loop, prints the <code>-0.502</code> cliff as <code>h[0]</code> crosses <code>0.489 -&gt; 0.491</code>, and compares ACT's zero gradient at step $N$ against PonderNet's non-zero gradients across all three learned gates:</p>
+<p>This runnable PyTorch snippet computes ACT's halting step $N$ and remainder $R$ dynamically in a 4-line loop, prints the <code>-0.502</code> cliff as <code>h[0]</code> crosses <code>0.489 -&gt; 0.491</code>, and compares ACT's zero gradient at step $N$ against PonderNet's non-zero gradients across all three learned gates (see also David Louapre's interactive <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers Space</a>):</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
@@ -854,12 +788,12 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
     <img src="../../../assets/img/blog/adaptive-halting-act-to-pondernet/banino2021-pondernet.png" alt="Original figure (Banino et al., 2021, Fig. 1): PonderNet vs. ACT accuracy and compute steps on parity interpolation (a), length extrapolation (b), and training convergence over total compute steps (c) (arXiv:2107.05407)." width="1400" height="405" style="aspect-ratio: 1400 / 405;" loading="lazy" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
   </div>
-  <figcaption><strong>Figure 6</strong>: PonderNet vs. ACT accuracy and compute steps on parity interpolation (a), length extrapolation (b), and training convergence over total compute steps (c) (<a href="https://arxiv.org/abs/2107.05407" target="_blank" rel="noopener">arXiv:2107.05407</a>). (Source: Banino et al., 2021, Fig. 1)</figcaption>
+  <figcaption><strong>Figure 5</strong>: PonderNet vs. ACT accuracy and compute steps on parity interpolation (a), length extrapolation (b), and training convergence over total compute steps (c) (<a href="https://arxiv.org/abs/2107.05407" target="_blank" rel="noopener">arXiv:2107.05407</a>). (Source: Banino et al., 2021, Fig. 1)</figcaption>
 </figure>
 
-<p>All three panels quantify the practical separation: on parity interpolation <strong>(a)</strong>, PonderNet hits ~<code>97.4%</code> accuracy in ~<code>2.7</code> steps versus ACT's ~<code>95.7%</code> in ~<code>3.1</code> steps; on unseen length extrapolation <strong>(b)</strong>, PonderNet reaches <strong>~93% accuracy while scaling up to ~5 compute steps</strong>, whereas ACT stalls at <strong>~51% accuracy and ~2.1 steps</strong>; and on training convergence <strong>(c)</strong>, PonderNet (blue) rises smoothly around ~<code>7K–8K</code> total compute steps, while ACT (green) hits a sharp <strong>~11K step cliff</strong> jumping from ~<code>0.2</code> to ~<code>0.98</code> and <strong>wastes ~40K total compute steps</strong>.</p>
+<p>All three panels quantify the practical separation: on parity interpolation <strong>(a)</strong>, PonderNet hits ~97.4% accuracy in ~2.7 steps versus ACT's ~95.7% in ~3.1 steps; on unseen length extrapolation <strong>(b)</strong>, PonderNet reaches <strong>~93% accuracy while scaling up to ~5 compute steps</strong>, whereas ACT stalls at <strong>~51% accuracy and ~2.1 steps</strong>; and on training convergence <strong>(c)</strong>, PonderNet (blue) rises smoothly around ~7K–8K total compute steps, while ACT (green) hits a sharp <strong>~11K step cliff</strong> jumping from ~0.2 to ~0.98 and <strong>wastes ~40K total compute steps</strong>.</p>
 
-<p>PonderNet resolves the gradient pathology of adaptive halting for individual sequences. Translating variable per-token loop counts into actual wall-clock speedups on synchronous GPU tensor cores, however, remains constrained by HBM weight traffic and batch occupancy—hardware tradeoffs formalized in <a href="../dynamic-compute-roofline-scheduling/">Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts</a>.</p>
+<p>Across recent LoopLMs, the practical divide between training a frozen-backbone exit gate (Ouro) and relying on gate-free divergence stopping (Huginn) turns on whether the halting head can reshape the backbone's internal compute allocation: a post-hoc exit gate only harvests whatever anytime quality pretraining left behind, and saving tokens dynamically only pays off if the runtime scheduler absorbs ragged exits without stalling synchronous GPU tensor cores—hardware tradeoffs formalized in <a href="../dynamic-compute-roofline-scheduling/">Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts</a>.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -895,7 +829,7 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
       <text class="tz-mono" x="629" y="202" text-anchor="middle" font-size="9.2">p=[0.2, 0.4, 0.4], L=[10, 5, 0] → L_rec=4.0</text>
     </svg>
   </div>
-  <figcaption><strong>Figure 7</strong>: PonderNet Markov halting survival chain and differentiable negative ELBO objective.</figcaption>
+  <figcaption><strong>Figure 6</strong>: PonderNet Markov halting survival chain and differentiable negative ELBO objective.</figcaption>
 </figure>
 
 <hr>
@@ -1039,7 +973,7 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
         var m = Number(posSlider.value);
         posVal.textContent = String(m);
 
-        var fastStep = mode === "pi" ? 9.0 : 36.0;
+        var fastStep = mode === "pi" ? (57.3 / 4) : 57.3;
         var slowPerToken = mode === "orig" ? 0.006616 : 0.001654;
         var slowDeg = m * slowPerToken;
         var isOod = slowDeg > 27.2;
@@ -1056,23 +990,25 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
 
         if (isEn) {
           fastDegEl.textContent = "Step angle: " + fastStep.toFixed(1) + "°";
-          fastNoteEl.textContent = mode === "pi" ? "4x smaller step; local syntax blurs" : "Adjacent tokens separated cleanly";
+          fastNoteEl.textContent = mode === "pi" ? "4x smaller step; local syntax blurs" : (mode === "yarn" ? "High bands intact + temp 1/√t = 1.14" : "Adjacent tokens separated cleanly");
           slowDegEl.textContent = "Cumulative: " + slowDeg.toFixed(1) + "°";
           slowNoteEl.textContent = isOod ? "Beyond 0°–27.1° trained arc" : "Inside 0°–27.1° trained arc";
           statusEl.className = "tb-lab-readout rope-status";
           if (isOod) { statusEl.classList.add("is-ood"); statusEl.textContent = "Slow hand OOD beyond 4K"; }
           else if (mode === "pi") { statusEl.classList.add("is-blur"); statusEl.textContent = "Slow safe; fast hand 4x compressed"; }
-          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "Fast sharp + slow inside 4K arc"; }
+          else if (mode === "yarn") { statusEl.classList.add("is-safe"); statusEl.textContent = "YaRN: band ramp + √(1/t)=1.14"; }
+          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "NTK ×4.1 base: slow back in arc"; }
           else { statusEl.classList.add("is-safe"); statusEl.textContent = "Within 4K training arc"; }
         } else {
           fastDegEl.textContent = "每词夹角：" + fastStep.toFixed(1) + "°";
-          fastNoteEl.textContent = mode === "pi" ? "夹角缩窄 4 倍，近邻区分度下降" : "相邻两词清晰可分";
+          fastNoteEl.textContent = mode === "pi" ? "夹角缩窄 4 倍，近邻区分度下降" : (mode === "yarn" ? "保留高频原速 + 温度 1/√t = 1.14" : "相邻两词清晰可分");
           slowDegEl.textContent = "累计角度：" + slowDeg.toFixed(1) + "°";
           slowNoteEl.textContent = isOod ? "超出训练角度区间 (>27.1°)" : "仍在 0°~27.1° 已知弧段内";
           statusEl.className = "tb-lab-readout rope-status";
           if (isOod) { statusEl.classList.add("is-ood"); statusEl.textContent = "低频角度越出 4K 训练区间"; }
           else if (mode === "pi") { statusEl.classList.add("is-blur"); statusEl.textContent = "低频安全，高频夹角缩小 4 倍"; }
-          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "高频保持原速 + 低频回到 4K 区间"; }
+          else if (mode === "yarn") { statusEl.classList.add("is-safe"); statusEl.textContent = "YaRN 分段斜坡 + 温度 1.14"; }
+          else if (mode === "ntk") { statusEl.classList.add("is-safe"); statusEl.textContent = "NTK ×4.1 base：低频回到 4K 区间"; }
           else { statusEl.classList.add("is-safe"); statusEl.textContent = "4K 训练范围内"; }
         }
         fastDegEl.setAttribute("fill", mode === "pi" ? "var(--accent-amber)" : "var(--accent-sage)");
@@ -1113,7 +1049,7 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
       var st = lab.querySelector(".act-status");
 
       function upd() {
-        var h1 = Number(h1s.value), h2 = Number(h2s.value), eps = 0.05;
+        var h1 = Number(h1s.value), h2 = Number(h2s.value), eps = 0.01;
         h1v.textContent = h1.toFixed(2); h2v.textContent = h2.toFixed(2);
         var sum2 = h1 + h2, N = 3, R = 0;
         if (h1 >= 1 - eps) { N = 1; R = 1 - 0; }
@@ -1131,9 +1067,9 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
         etb.setAttribute("width", String(Math.round(et * 60))); ett.textContent = et.toFixed(2);
 
         st.className = "tb-lab-readout act-status";
-        if (Math.abs(sum2 - (1 - eps)) < 0.03) {
+        if (Math.abs(sum2 - (1 - eps)) < 0.025) {
           st.classList.add("is-ood");
-          st.textContent = isEn ? ("On N=2 cliff (h1+h2=" + sum2.toFixed(2) + ", ∂ρ/∂h_N=0)") : ("处于 N=2 断崖边界 (h₁+h₂=" + sum2.toFixed(2) + ")");
+          st.textContent = isEn ? ("On N=2 cliff (h1+h2=" + sum2.toFixed(2) + ", ∂ρ/∂h_N=0)") : ("处于 N=2 断崖临界 (h₁+h₂=" + sum2.toFixed(2) + ")");
         } else {
           st.classList.add("is-safe");
           st.textContent = isEn ? ("ACT ρ=" + rho.toFixed(2) + " vs Ponder E[T]=" + et.toFixed(2)) : ("ACT ρ=" + rho.toFixed(2) + " vs Ponder E[T]=" + et.toFixed(2));
@@ -1142,9 +1078,10 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
       lab.querySelectorAll("[data-act-preset]").forEach(function (b) {
         b.addEventListener("click", function () {
           var m = b.getAttribute("data-act-preset");
-          if (m === "before") { h1s.value = "0.45"; h2s.value = "0.49"; }
-          else if (m === "after") { h1s.value = "0.45"; h2s.value = "0.51"; }
+          if (m === "before") { h1s.value = "0.45"; h2s.value = "0.53"; }
+          else if (m === "after") { h1s.value = "0.45"; h2s.value = "0.55"; }
           else { h1s.value = "0.35"; h2s.value = "0.40"; }
+          lab.querySelectorAll("[data-act-preset]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
           upd();
         });
       });
@@ -1155,9 +1092,9 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
       var isEn = lab.getAttribute("data-lang-lab") === "en";
       var model = "llama8b", fp8 = false;
       var specs = {
-        llama8b: { P: 8.03, L: 32, kv: 8, hd: 128, mla: 0 },
-        llama70b: { P: 70.6, L: 80, kv: 8, hd: 128, mla: 0 },
-        dsv3: { P: 671.0, L: 61, kv: 1, hd: 576, mla: 1 }
+        llama8b: { P: 8.03, Pact: 8.03, L: 32, kv: 8, hd: 128, mla: 0 },
+        llama70b: { P: 70.6, Pact: 70.6, L: 80, kv: 8, hd: 128, mla: 0 },
+        dsv3: { P: 671.0, Pact: 37.0, L: 61, kv: 1, hd: 576, mla: 1 }
       };
       var bs = lab.querySelector(".vram-b-slider"), ss = lab.querySelector(".vram-s-slider"), rs = lab.querySelector(".vram-r-slider");
       var bv = lab.querySelector(".vram-b-val"), sv = lab.querySelector(".vram-s-val"), rv = lab.querySelector(".vram-r-val");
@@ -1165,8 +1102,8 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
       var bl = lab.querySelector(".vram-bar-lbl"), cl = lab.querySelector(".vram-cross-lbl"), ll = lab.querySelector(".vram-loop-lbl"), st = lab.querySelector(".vram-status");
 
       function upd() {
-        var B = Number(bs.value), Sk = Number(ss.value), S = Sk * 1024, R = Number(rs.value);
-        bv.textContent = String(B); sv.textContent = Sk + "K"; rv.textContent = String(R);
+        var B = Number(bs.value), Sk = Number(ss.value), S = Sk * 1024, K = Number(rs.value);
+        bv.textContent = String(B); sv.textContent = Sk + "K"; rv.textContent = String(K);
         var sp = specs[model], bw = fp8 ? 1 : 2, bkv = fp8 ? 1 : 2;
         var w_gb = sp.P * bw, w_gib = (sp.P * 1e9 * bw) / (1024 ** 3);
         var kappa = sp.mla ? sp.L * 576 * bkv : 2 * sp.L * sp.kv * sp.hd * bkv;
@@ -1174,12 +1111,14 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
         var tot = Math.max(w_gib + kv_gib, 0.1);
         var w_px = Math.max(8, Math.round((w_gib / tot) * 696)), kv_px = Math.max(8, Math.round((kv_gib / tot) * 696));
         wb.setAttribute("width", String(w_px)); kvb.setAttribute("x", String(28 + w_px + 2)); kvb.setAttribute("width", String(kv_px));
-        var cross_k = Math.round(((sp.P * 1e9 * bw) / kappa) / 1000);
-        bl.textContent = (isEn ? "Weights: " : "权重: ") + w_gib.toFixed(1) + " GiB (" + w_gb.toFixed(1) + " GB SI) · KV: " + kv_gib.toFixed(1) + " GiB · Total: " + (w_gib + kv_gib).toFixed(1) + " GiB";
-        cl.textContent = (isEn ? "KV Crossover (B·S)* ≈ " : "KV 交叉点 (B·S)* ≈ ") + cross_k.toLocaleString() + "K tokens";
-        var loop_gb = w_gb;
-        ll.textContent = isEn ? ("Batch=1 Loop R=" + R + " exceeds 50 MB L2 → still reads ~" + loop_gb.toFixed(1) + " GB/tok from HBM (vs " + (w_gb / R).toFixed(1) + " GB checkpoint)")
-                              : ("单请求 Loop R=" + R + " 权重远超 50 MB L2 → 仍须从 HBM 读取约 " + loop_gb.toFixed(1) + " GB/词（静态权重占 " + (w_gb / R).toFixed(1) + " GB）");
+        var cross_k = Math.round(((sp.P * 1e9 * bw) / kappa) / 1024);
+        bl.textContent = (isEn ? "Weights: " : "权重: ") + w_gib.toFixed(2) + " GiB (" + w_gb.toFixed(1) + " GB SI) · KV: " + kv_gib.toFixed(2) + " GiB · Total: " + (w_gib + kv_gib).toFixed(2) + " GiB";
+        cl.textContent = (isEn ? "KV Crossover (B·S)* ≈ " : "KV 交叉点 (B·S)* ≈ ") + cross_k.toLocaleString() + (isEn ? "K binary tokens" : "K 二进制词元");
+        var act_gb = sp.Pact * bw;
+        var core_gb = act_gb / K;
+        var moe_note = model === "dsv3" ? (isEn ? " [37B active MoE]" : " [37B 激活专家]") : "";
+        ll.textContent = isEn ? ("Batch=1 Loop K=" + K + moe_note + " (core " + core_gb.toFixed(2) + " GB > 50 MB L2) → reads ~" + act_gb.toFixed(1) + " GB/tok from HBM")
+                              : ("单请求 Loop K=" + K + moe_note + "（共享核 " + core_gb.toFixed(2) + " GB > 50 MB L2）→ 仍须从 HBM 读取约 " + act_gb.toFixed(1) + " GB/词");
         st.className = "tb-lab-readout vram-status";
         if (kv_gib > w_gib) { st.classList.add("is-ood"); st.textContent = isEn ? "KV > Weights" : "KV 反超权重"; }
         else { st.classList.add("is-safe"); st.textContent = isEn ? "Weights dominate" : "静态权重主导"; }
@@ -1207,17 +1146,22 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
       var bs = lab.querySelector(".roof-b-slider"), as = lab.querySelector(".roof-a-slider");
       var bv = lab.querySelector(".roof-b-val"), av = lab.querySelector(".roof-a-val");
       var df = lab.querySelector(".roof-dot-full"), ds = lab.querySelector(".roof-dot-skip");
+      var rline = lab.querySelector(".roof-line");
       var rl = lab.querySelector(".roof-ridge-line"), rtx = lab.querySelector(".roof-ridge-txt");
       var hb = lab.querySelector(".roof-hbm-bar"), cb = lab.querySelector(".roof-comp-bar"), sb = lab.querySelector(".roof-skip-bar");
       var stx = lab.querySelector(".roof-speed-txt"), st = lab.querySelector(".roof-status");
 
       function bx(b) { return 64 + (Math.log10(Math.max(1, b)) / Math.log10(1024)) * 296; }
-      function py(b, crit) { var r = Math.min(1, b / crit); return 132 - Math.pow(r, 0.35) * 84; }
+      function py(b, crit) {
+        var dec = Math.min(3.0, Math.max(0.0, Math.log10(crit / Math.max(1, b))));
+        return 48 + dec * (92.0 / 3.0);
+      }
 
       function upd() {
         var B = Number(bs.value), alpha = Number(as.value), aB = alpha * B, c = cfgs[hw];
         bv.textContent = String(B); av.textContent = alpha.toFixed(2);
-        var rx = bx(c.crit);
+        var rx = bx(c.crit), y1 = py(1, c.crit);
+        if (rline) rline.setAttribute("points", "64," + y1.toFixed(1) + " " + rx.toFixed(1) + ",48 360,48");
         rl.setAttribute("x1", rx.toFixed(1)); rl.setAttribute("x2", rx.toFixed(1));
         rtx.setAttribute("x", rx.toFixed(1)); rtx.textContent = "B_crit = " + c.crit;
         df.setAttribute("cx", bx(B).toFixed(1)); df.setAttribute("cy", py(B, c.crit).toFixed(1));
@@ -1254,6 +1198,8 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
 
     document.querySelectorAll(".pcie-lab-widget").forEach(function (lab) {
       var isEn = lab.getAttribute("data-lang-lab") === "en";
+      var pmode = "decode";
+      var mtitle = lab.querySelector(".pcie-mode-title");
       var ts = lab.querySelector(".pcie-t-slider"), ss = lab.querySelector(".pcie-s-slider");
       var tv = lab.querySelector(".pcie-t-val"), sv = lab.querySelector(".pcie-s-val");
       var gb = lab.querySelector(".pcie-gpu-bar"), gtx = lab.querySelector(".pcie-gpu-txt");
@@ -1265,18 +1211,26 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
         var T = Number(ts.value), shadow = Number(ss.value);
         tv.textContent = String(T); sv.textContent = String(shadow);
         var bytes = T * 1024 * 2;
-        var wire_us = (bytes / (50 * 1e9)) * 1e6;
-        var ddr_us = (bytes / (10 * 1e9)) * 1e6;
+        var nvlink_us = pmode === "tp8" ? 36.0 : 0.0;
+        var ddr_bw_gbs = pmode === "dp8" ? 2.5 : 15.0;
+        var wire_us = (bytes / (50 * 1e9)) * 1e6 + nvlink_us;
+        var ddr_us = (bytes / (ddr_bw_gbs * 1e9)) * 1e6;
         var tot_us = wire_us + ddr_us;
         var mx = Math.max(shadow, tot_us, 500);
-        var gw = Math.max(12, Math.round((shadow / mx) * 440));
-        var ww = Math.max(6, Math.round((wire_us / mx) * 440));
-        var dw = Math.max(8, Math.round((ddr_us / mx) * 440));
+        var gw = Math.max(12, Math.round((shadow / mx) * 400));
+        var ww = Math.max(6, Math.round((wire_us / mx) * 400));
+        var dw = Math.max(8, Math.round((ddr_us / mx) * 400));
         gb.setAttribute("width", String(gw)); gtx.setAttribute("x", String(160 + gw)); gtx.textContent = shadow + " μs";
         wb.setAttribute("width", String(ww)); wtx.setAttribute("x", String(160 + ww));
-        wtx.textContent = wire_us.toFixed(1) + " μs (" + (bytes / 1048576).toFixed(2) + " MiB @ 50 GB/s)";
+        var wire_lbl = (bytes / 1048576).toFixed(2) + " MiB @ 50 GB/s" + (nvlink_us > 0 ? " + 36 μs NVLink" : "");
+        wtx.textContent = wire_us.toFixed(1) + " μs (" + wire_lbl + ")";
         db.setAttribute("width", String(dw)); dtx.setAttribute("x", String(160 + dw));
-        dtx.textContent = "~" + Math.round(ddr_us) + " μs random gather → Total ~" + Math.round(tot_us) + " μs";
+        dtx.textContent = "~" + Math.round(ddr_us) + " μs DDR5 (" + ddr_bw_gbs.toFixed(1) + " GB/s) → Total ~" + Math.round(tot_us) + " μs";
+        if (mtitle) {
+          if (pmode === "tp8") mtitle.textContent = isEn ? "TP=8: Shared input_ids (1/8 Host Gather + NVLink AllGather)" : "TP=8：同输入分片 1/8 PCIe 拉取 + NVLink AllGather";
+          else if (pmode === "dp8") mtitle.textContent = isEn ? "DP=8: 8 Independent Requests Contending on Host DDR5 (2.5 GB/s/rank)" : "DP=8：8 路独立请求争夺主机 DDR5 通道（单卡跌至 ~2.5 GB/s）";
+          else mtitle.textContent = isEn ? "GPU Compute Shadow vs. CPU DDR5 Random Gather + PCIe Gen5 H2D" : "GPU 计算遮盖窗口 vs. CPU DDR5 随机 Gather + PCIe Gen5 单向 H2D";
+        }
         st.className = "tb-lab-readout pcie-status";
         if (tot_us <= shadow) {
           st.classList.add("is-safe");
@@ -1288,15 +1242,18 @@ p = <span class="tok-bi">torch</span>.stack([lam[<span class="tok-num">0</span>]
       }
       lab.querySelectorAll("[data-pcie-preset]").forEach(function (b) {
         b.addEventListener("click", function () {
-          var m = b.getAttribute("data-pcie-preset");
-          if (m === "decode") { ts.value = "64"; ss.value = "800"; }
-          else if (m === "chunk") { ts.value = "2048"; ss.value = "1600"; }
-          else { ts.value = "8192"; ss.value = "5800"; }
+          pmode = b.getAttribute("data-pcie-preset");
+          if (pmode === "decode") { ts.value = "64"; ss.value = "300"; }
+          else if (pmode === "tp8") { ts.value = "1024"; ss.value = "800"; }
+          else if (pmode === "dp8") { ts.value = "8192"; ss.value = "5800"; }
+          else { ts.value = "100000"; ss.value = "5800"; }
           lab.querySelectorAll("[data-pcie-preset]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
           upd();
         });
       });
-      ts.addEventListener("input", upd); ss.addEventListener("input", upd); upd();
+      ts.addEventListener("input", function () { pmode = "custom"; upd(); });
+      ss.addEventListener("input", upd);
+      upd();
     });
 
   });

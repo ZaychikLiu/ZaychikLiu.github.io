@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261130j" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261130j" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261130k" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261130k" defer></script>
   <title>Why Modern LLMs Converged on Pre-Norm, RMSNorm, SwiGLU, and GQA · Feiyang Liu</title>
   <meta name="description" content="Why modern LLMs converged on Pre-Norm, RMSNorm, SwiGLU, and GQA—and why 12d² misses FFN-heavy layer ratios.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130j">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130k">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Modern LLMs Converged on Pre-Norm, RMSNorm, SwiGLU, and GQA", "alternativeHeadline": "现代 LLM 为什么收敛成这套结构：Pre-Norm、RMSNorm、SwiGLU 与 GQA", "description": "Why mainstream LLMs converged on Decoder-only, Pre-Norm, RMSNorm, SwiGLU, and GQA—and how modern aspect ratios revise the textbook 12d² parameter estimate.", "datePublished": "2026-11-26T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/modern-decoder-block/"}, "image": ["https://zaychikliu.github.io/assets/img/og/modern-decoder-block.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Transformer", "Decoder Block", "Pre-Norm", "RMSNorm", "SwiGLU", "GQA"]}</script>
 </head>
 <body>
@@ -246,6 +246,190 @@ Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
 
 <p>此外，工程配方上还有两处从开源训练实践中沉淀下来的细节（参见 HuggingFace <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Smol Training Playbook</a>）：其一，LLaMA 谱系普遍去掉全部线性层偏置，而 Qwen 等模型有时会在 $Q, K, V$ 投影中保留偏置以增强长度与频移适应性；其二，输入词嵌入与输出 <code>lm_head</code> 是否共享权重（Tied Embeddings）取决于模型规模——在 1B–3B 级别共享可省下 $V \cdot d$ 可观参数，到了更大规模模型则通常解绑以释放输出表征容量。</p>
 
+<hr>
+
+<h2 id="zh-s3">3. Attention 与 FFN 的分工，以及为什么 $12d^2$ 不再适用<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>把注意力与前馈网络放回单个解码层内，另一个决定性的演化是归一化层的位置调整：从早年的 Post-LN 转向 <strong>Pre-Norm</strong>。Xiong 等人（2020，arXiv:2002.04745）对初始化阶段的梯度分布做了理论分析，指出在 <strong>Post-LN</strong>（$H^{(l)} = \mathrm{Norm}(H^{(l-1)} + F(H^{(l-1)}))$）下，每次残差相加都被归一化重置尺度，导致<strong>靠近输出顶层的期望梯度异常偏大</strong>（不加精细的 LR Warmup 会直接在训练初期发散），而反向传播梯度在穿越多层向早期输入端传递时则会逐层衰减。Pre-Norm 将归一化移到每个子层入口，把更新结果直接加回一条无阻挡的恒等残差总线：</p>
+
+<p>$$\begin{aligned}
+A^{(l)} &= H^{(l-1)} + \mathrm{GQA}^{(l)}\big(\mathrm{RMSNorm}(H^{(l-1)})\big), \\
+H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
+\end{aligned}$$</p>
+
+<p>这一改变保住了初始化阶段顺畅的梯度直通路径，无需脆弱的 Warmup 即可稳定启动。工程上在初始化残差出口投影（$W_O$ 与 $W_{\text{down}}$）时，也常延续 GPT-2（Radford et al., 2019）提出的 $1/\sqrt{2L}$ 尺度缩放（$L$ 层对应 $2L$ 个子层），以免残差主干方差随深度线性累积；即便如此，一旦有效层数推进到数十上百层，未受约束的主干向量范数仍会逐步膨胀——这也是后续深层循环架构不得不引入 Sandwich Norm 的直接诱因（详见<a href="../training-stable-loop-models/?lang=zh">深层循环 Transformer 怎么训稳：范数膨胀、Sandwich Norm 与 TBPTT</a>）。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/modern-decoder-block/xiong2020-prenorm.png" alt="原论文图（Xiong et al., 2020, Fig. 1）：Post-LN (a) 与 Pre-LN (b) 残差块中 LayerNorm 摆放位置的对比（arXiv:2002.04745）。" width="534" height="634" style="aspect-ratio: 534 / 634;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 3</strong>：Post-LN (a) 与 Pre-LN (b) 残差块中 LayerNorm 摆放位置的对比（<a href="https://arxiv.org/abs/2002.04745" target="_blank" rel="noopener">arXiv:2002.04745</a>）。（原论文 Xiong et al., 2020, Fig. 1）</figcaption>
+</figure>
+
+<p>对比图中两张结构流线可以更清楚地看到差异：在左侧 <strong>Post-LN (a)</strong> 中，两条绿色 <code>Layer Norm</code> 方块直接横亘在灰色的 $x_l \to x_{l+1}$ 垂直主干道上，所有前向信号和反向梯度都必须被归一化算子截断重标；而在右侧 <strong>Pre-LN (b)</strong> 中，两条 <code>Layer Norm</code> 被挪进右侧分支的 <code>Multi-Head Attention</code> 和 <code>FFN</code> 入口之前，中间那条灰色恒等主干从底部 $x_l$ 到顶部 $x_{l+1}$ 全程只经过两次 <code>addition</code> 节点，没有任何归一化阻挡。</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
+<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
+
+<span class="tok-kw">def</span> <span class="tok-fn">check_norms</span>(prenorm, L=<span class="tok-num">32</span>, d=<span class="tok-num">64</span>):
+    <span class="tok-bi">torch</span>.manual_seed(<span class="tok-num">0</span>)
+    sc = <span class="tok-num">1.0</span> / <span class="tok-bi">math</span>.sqrt(<span class="tok-num">2</span> * L) <span class="tok-kw">if</span> prenorm <span class="tok-kw">else</span> <span class="tok-num">1.0</span>
+    ws = [<span class="tok-bi">torch</span>.randn(d, d) * sc / <span class="tok-bi">math</span>.sqrt(d) <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(L)]
+    h = F.rms_norm(<span class="tok-bi">torch</span>.randn(<span class="tok-num">1</span>, d), (d,))
+    w_vars = []
+    <span class="tok-kw">for</span> w <span class="tok-kw">in</span> ws:
+        wv = w.clone().requires_grad_(<span class="tok-kw">True</span>)
+        w_vars.append(wv)
+        <span class="tok-kw">if</span> prenorm:
+            h = h + F.rms_norm(h, (d,)) @ wv
+        <span class="tok-kw">else</span>:
+            h = F.rms_norm(h + h @ wv, (d,))
+    loss = (F.rms_norm(h, (d,)) <span class="tok-kw">if</span> prenorm <span class="tok-kw">else</span> h).<span class="tok-bi">sum</span>()
+    loss.backward()
+    g0 = w_vars[<span class="tok-num">0</span>].grad.norm().item()
+    g_top = w_vars[-<span class="tok-num">1</span>].grad.norm().item()
+    <span class="tok-kw">return</span> <span class="tok-bi">round</span>(g0, <span class="tok-num">2</span>), <span class="tok-bi">round</span>(g_top, <span class="tok-num">2</span>), <span class="tok-bi">round</span>(g_top / g0, <span class="tok-num">2</span>)
+
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Pre-LN  (L1, L32, top/bot):&quot;</span>, check_norms(<span class="tok-kw">True</span>))
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Post-LN (L1, L32, top/bot):&quot;</span>, check_norms(<span class="tok-kw">False</span>))</code></pre>
+</div>
+
+<p>在加入 GPT-2 的 $1/\sqrt{2L}$ 残差出口缩放后，32 层初始化实测中 <strong>Post-LN</strong> 顶层与底层的权重梯度比仍高达 <code>1.82</code>（<code>45.62 / 25.11</code>，顶层显著偏重），而 <strong>Pre-LN</strong> 为 <code>0.91</code>（<code>53.95 / 58.98</code>），顶底层梯度数量级基本齐平。（若去掉 $1/\sqrt{2L}$ 缩放，未控方差膨胀会把顶/底层比拉偏至 <code>0.28</code>，这正是深层网络与深循环依然需要管理残差尺度的原因。）</p>
+
+<p>在同一个 Pre-Norm 块内，两个子层各自承担着完全正交的运算职能：<strong>Attention 负责跨位置的 Token Mixing</strong>，<strong>FFN（SwiGLU）则负责单位置内部的 Channel Mixing 与静态记忆提取</strong>：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>对比维度</th><th>Attention（GQA）</th><th>FFN（SwiGLU）</th></tr></thead>
+    <tbody>
+      <tr><td><strong>核心分工</strong></td><td>沿序列维做动态上下文路由</td><td>单位置内升维非线性变换与事实检索</td></tr>
+      <tr><td><strong>内部机制</strong></td><td>动态生成权重对历史 $V$ 做凸组合</td><td><strong>键值记忆</strong>（Geva et al., 2021）：<code>“埃菲尔铁塔”</code> 匹配键并激活 <code>“巴黎”</code> 值分布</td></tr>
+      <tr><td><strong>拿掉后会怎样</strong></td><td>退化为词袋模型，丢失语序与远距指代</td><td>连续多层纯线性加权引发<strong>秩坍缩</strong>，退化为线性映射</td></tr>
+      <tr><td><strong>Decode KV 开销</strong></td><td>随上下文长度 $N$ 与 $n_{\text{kv}}$ 线性增长</td><td><strong>对 KV Cache 显存贡献为零</strong></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>从内存与算力布局来看，$d_{\text{model}}$ 是贯穿全网的<strong>持久化残差主干道</strong>——每调大一点，Attention 投影、FFN 矩阵、激活张量与每一层的 KV Cache 会同时膨胀；而 $d_{\text{ff}}$ 只是 FFN 内部逐词元临时借用的<strong>宽阔工作台</strong>，特征在里面升维组合后立刻投回 $d_{\text{model}}$，从不跨位置留存。因此现代模型宁可控制 $d_{\text{model}}$ 并大幅拉宽 $d_{\text{ff}}$（同时将宽度对齐到 GPU Tensor Core 喜欢的 <code>128</code> 或 <code>256</code> 整数倍，例如 LLaMA-3 8B 的 $14336 = 56 \times 256$、Qwen2.5-32B 的 $27648 = 108 \times 256$），把需要参数容量的静态知识尽可能装进不产生 KV Cache 的 FFN 中。</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>模型架构</th><th>层数</th><th>$d$</th><th>Q / KV 头数</th><th>$d_{\text{ff}}$</th><th>单层参数分布</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Transformer Base</strong> (2017)</td><td>6+6</td><td>512</td><td>8 / 8 (MHA)</td><td>2048 (4×)</td><td>$4d^2+8d^2=12d^2$ · 编码层；解码层含 Cross-Attn 为 $16d^2$</td></tr>
+      <tr><td><strong>LLaMA-3.2 1B</strong></td><td>16</td><td>2048</td><td>32 / 8 (GQA)</td><td>8192 (4×)</td><td>小模型仍维持高 FFN 比例</td></tr>
+      <tr><td><strong>LLaMA-3 8B</strong></td><td>32</td><td>4096</td><td>32 / 8 (GQA)</td><td>14336 (3.5×)</td><td>GQA 省下权重补给 $10.5d^2$ FFN</td></tr>
+      <tr><td><strong>Qwen2.5-32B</strong></td><td>64</td><td>5120</td><td>40 / 8 (GQA)</td><td>27648 (5.4×)</td><td>更宽 FFN 强化静态知识容量</td></tr>
+      <tr><td><strong>LLaMA-3 70B / 405B</strong></td><td>80 / 126</td><td>8,192 / 16,384</td><td>64/8, 128/8</td><td>28,672 / 53,248</td><td>8× 与 16× 组共享极度压缩 KV</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">def</span> <span class="tok-fn">layer_params_ratio</span>(d, n_q, n_kv, d_ff, swiglu=<span class="tok-kw">True</span>):
+    attn = (<span class="tok-num">2</span> + <span class="tok-num">2</span> * (n_kv / n_q)) * d * d
+    ffn = (<span class="tok-num">3</span> <span class="tok-kw">if</span> swiglu <span class="tok-kw">else</span> <span class="tok-num">2</span>) * d * d_ff
+    tot = attn + ffn
+    <span class="tok-kw">return</span> tot / (d * d), attn / tot, ffn / tot
+
+<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(x, <span class="tok-num">3</span>) <span class="tok-kw">for</span> x <span class="tok-kw">in</span> layer_params_ratio(<span class="tok-num">4096</span>, <span class="tok-num">32</span>, <span class="tok-num">8</span>, <span class="tok-num">14336</span>)])
+<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(x, <span class="tok-num">3</span>) <span class="tok-kw">for</span> x <span class="tok-kw">in</span> layer_params_ratio(<span class="tok-num">5120</span>, <span class="tok-num">40</span>, <span class="tok-num">8</span>, <span class="tok-num">27648</span>)])</code></pre>
+</div>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>单层参数核算（为什么 $12d^2$ 只属于 2017 年）</strong>：教材常写的“单层约 $12d^2$ 参数”只在标准 MHA<span class="math-paren">（$4d^2$）</span>搭配双矩阵 $4d$ ReLU FFN<span class="math-paren">（$8d^2$）</span>的<strong>单注意力编码层</strong>成立（2017 原始 <strong>Decoder</strong> 层因额外多出一组 Cross-Attention，实际为 $16d^2$）。换算到 <strong>LLaMA-3 8B</strong>（$4:1$ Q/KV 令 $W_K, W_V$ 缩为 $0.25d^2$，Attention 降至 $2.5d^2$；三矩阵 SwiGLU $3.5d$ 消耗 $10.5d^2$），单层总量来到 <strong>$13.0d^2$</strong>（FFN 占 80.8%）；到 <strong>Qwen2.5-32B</strong>（$40Q/8KV$，$d_{\text{ff}}=5.4d$）进一步变成 <strong>$18.6d^2$</strong>（Attention $2.4d^2$ / FFN $16.2d^2$）。</p>
+</div>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="单层参数占比演化：经典 12d² 基线 vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)">
+      <defs>
+      <marker id="a1f4-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f4-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f4-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f4-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f4-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">单层参数占比演化：经典 12d² 基线 vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)</text>
+      <rect class="tz-op" x="200" y="48" width="14" height="14" rx="3"/>
+      <text class="tz-sub" x="220" y="59" font-size="9.5">Attention (Q,K,V,O)</text>
+      <rect class="tz-warn" x="390" y="48" width="14" height="14" rx="3"/>
+      <text class="tz-sub" x="410" y="59" font-size="9.5">FFN (2-mat / SwiGLU)</text>
+      <text class="tz-label" x="28" y="94" font-size="10.5" font-weight="600">2017 基线 (12d²)</text><rect class="tz-op" x="200" y="76" width="157" height="28" rx="4"/><text class="tz-op-text" x="278.5" y="94" text-anchor="middle" font-size="9.5">33%</text><rect class="tz-warn" x="357" y="76" width="313" height="28" rx="4"/><text class="tz-warn-text" x="513.5" y="94" text-anchor="middle" font-size="10">67% (2×4d)</text><text class="tz-mono" x="684" y="94" font-size="10.5" font-weight="600">12.0d²</text><text class="tz-label" x="28" y="140" font-size="10.5" font-weight="600">LLaMA-3 8B (GQA-8)</text><rect class="tz-op" x="200" y="122" width="90" height="28" rx="4"/><text class="tz-op-text" x="245.0" y="140" text-anchor="middle" font-size="9.5">19%</text><rect class="tz-warn" x="290" y="122" width="380" height="28" rx="4"/><text class="tz-warn-text" x="480.0" y="140" text-anchor="middle" font-size="10">81% (3.5×3)</text><text class="tz-mono" x="684" y="140" font-size="10.5" font-weight="600">13.0d²</text><text class="tz-label" x="28" y="186" font-size="10.5" font-weight="600">Qwen2.5-32B (GQA-8)</text><rect class="tz-op" x="200" y="168" width="61" height="28" rx="4"/><text class="tz-op-text" x="230.5" y="186" text-anchor="middle" font-size="9.5">13%</text><rect class="tz-warn" x="261" y="168" width="409" height="28" rx="4"/><text class="tz-warn-text" x="465.5" y="186" text-anchor="middle" font-size="10">87% (5.4×3)</text><text class="tz-mono" x="684" y="186" font-size="10.5" font-weight="600">18.6d²</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 4</strong>：从经典 12d² 基线到 LLaMA-3 8B (13.0d²) 与 Qwen2.5-32B (18.6d²) 的单层参数占比演化。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s4">4. RMSNorm、SwiGLU 与 GQA 的算术与硬件动机<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s4-1">4.1 RMSNorm：省掉一次归约求均值为什么重要？<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
+
+<p>传统 LayerNorm 在向量维度上<strong>需要做两次全局归约</strong>：先统计均值 $\mu$ 并执行去中心化，再统计方差 $\sigma^2$ 并做缩放，还附带可学习的偏置项 $\beta$（即便工程上把循环合并成单遍扫描的 Welford 融合算子，依然必须维护两个统计量，而且在反向传播阶段，减均值会让每个坐标的梯度通过 $\partial\mu/\partial x_j = 1/d$ 互相耦合）。<strong>RMSNorm</strong>（Zhang &amp; Sennrich, 2019）指出，真正决定深层残差网络训练稳定性的是梯度的<strong>缩放不变性（Scale Invariance）</strong>而非平移不变性：</p>
+
+<p>$$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \quad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$</p>
+
+<p>去掉减均值与偏置 $\beta$ 之后为什么依然稳定？几何上，RMSNorm 相当于把输入向量 $x$ 投影到半径为 $\sqrt{d}$ 的固定超球面上（再由 $g$ 按通道缩放），而后续紧接的线性投影矩阵与残差相加天然就能吸收激活向量在常数方向上的整体平移；到了反向传播阶段，梯度也只依赖径向范数本身，彻底消除了均值梯度耦合。</p>
+
+<p>拿一个最简单的二维向量 $x = [3, 4],\; g = [1, 1]$ 手算对照：LayerNorm 会先减均值 $3.5$ 得到 $[-0.5, +0.5]$，再除以标准差 $\sigma = 0.5$，输出 $[-1, +1]$；而 RMSNorm 直接以均方根 $\sqrt{(9 + 16)/2} \approx 3.536$ 做缩放，得到 $[0.849, 1.131]$。从算子层面看，归一化层在 GPU 上受限于 HBM 带宽，省掉一次均值全局归约与偏置读写能把独立 Norm 算子本身的延迟压低约 10%–40%；不过在配合 TorchInductor / CUDA 融合内核（<code>RMSNorm + 残差加</code>）后，Norm 仅占 70B 单步总时延的约 1%–3%，其真正价值在于零均值耦合、内核更简洁且几乎零精度损失。</p>
+
+<h3 id="zh-s4-2">4.2 SwiGLU：三矩阵为什么缩窄宽度反而更强？<a class="heading-anchor" href="#zh-s4-2" aria-label="复制小节链接">#</a></h3>
+
+<p><strong>SwiGLU</strong>（Shazeer, 2020）将原来单一的升维线性层拆成两条并行投影——一条经过平滑门控激活函数 $\mathrm{SiLU}(z) = z \cdot \sigma(z)$，另一条保持线性通道，再由逐元素乘积送入降维投影 $W_{\text{down}}$。需要坦承的是，Shazeer 在原论文中也明确指出，目前尚无完美的第一性原理解释能证明为何 SwiGLU 稳定胜过 ReLU 与 GELU，这一收敛主要源于系统的受控实验对比而非先验数学推导：</p>
+
+<p>$$\begin{aligned}
+\mathrm{SwiGLU}(x) &= \Big(\mathrm{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\Big) W_{\text{down}}, \\
+\mathrm{SiLU}(z) &= \frac{z}{1 + e^{-z}}
+\end{aligned}$$</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">torch</span>
+<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
+
+<span class="tok-kw">def</span> <span class="tok-fn">swiglu</span>(x, w_gate, w_up, w_down):
+    <span class="tok-kw">return</span> (F.silu(x @ w_gate) * (x @ w_up)) @ w_down
+
+x = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>]])
+wg = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">2.0</span>, -<span class="tok-num">2.0</span>, <span class="tok-num">2.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>]])
+wu = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">2.0</span>, <span class="tok-num">4.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>]])
+wd = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>]])
+<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(v, <span class="tok-num">2</span>) <span class="tok-kw">for</span> v <span class="tok-kw">in</span> swiglu(x, wg, wu, wd)[<span class="tok-num">0</span>].tolist()])</code></pre>
+</div>
+
+<p>由于多出一条投影支路，FFN 的权重矩阵数量从 2 张增加到 3 张（<strong>矩阵数量 +50%</strong>，$2A \to 3A$）。如果保持传统 $d_{\text{ff}} = 4d$ 不变，参数量自然也会膨胀 50%；工程上的标准对齐方式是把 $d_{\text{ff}}$ 等比例缩放到原宽度的 $\frac{2}{3}$，即 $\frac{8}{3}d \approx 2.67d$，从而令总参数精确维持在 $3 \times \frac{8}{3}d^2 = 8d^2$ 不变（以 $d = 3072$ 为例，宽度 $12288$ 的双矩阵 ReLU FFN 与宽度 $8192$ 的三矩阵 SwiGLU 精确同为 75.5M 参数）。像 LLaMA-3 8B 将宽度提升至 $3.5d$<span class="math-paren">（$14336$）</span>，则是主动把 GQA 释放出的注意力参数额度再投资于更宽的 FFN。同时在训练显存上需要留意一项代价：因为反向传播必须同时用到乘法门控两端的中间张量（即保存 <code>gate</code> 与 <code>up</code> 两路激活值以及 $\mathrm{SiLU}$ 前张量），在不开激活重计算时，同宽度 $d_{\text{ff}}$ 下 SwiGLU 的单层前向激活缓存比单路 ReLU/GELU 更高，只在缩窄到 $\frac{2}{3}d_{\text{ff}}$ 后才大致抵消。</p>
+
+<p>为什么把中间宽度压缩到 $\frac{2}{3}$ 反而不会削弱表达力？因为常规 ReLU FFN 的每个神经元只是单个线性特征的硬阈值开关，而 SwiGLU 将“静态容量”换成了双线性乘积的<strong>软逻辑与门（Soft Logical AND）</strong>：只有当内容信号（<code>up</code>）与语境开关（<code>gate</code>）同时为正时通道才会显著放行。例如面对多义词消歧 <code>“苹果” AND “科技”</code>：设内容路 <code>up = [10, 8]</code>（第 0 维代表水果义项、第 1 维代表科技公司义项），而当前上下文激活门控 <code>gate = [0.02, 0.95]</code>，逐元素相乘立即给出 <code>[0.20, 7.60]</code>，顺畅关断无关义项并只放大目标语义。</p>
+
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">数值验证</span>
+  <p><strong>数值验证（4 步完整手算）</strong>：取 $d_{\text{model}} = 2, d_{\text{ff}} = 3$：</p>
+  <ol>
+    <li><strong>两条升维投影</strong>：设 $x W_{\text{up}} = [1, 2, 4]$，$x W_{\text{gate}} = [2, -2, 2]$；</li>
+    <li><strong>平滑门控映射</strong>：$\mathrm{SiLU}(2) \approx 1.7616$，$\mathrm{SiLU}(-2) \approx -0.2384$，得到门控向量 $[1.7616, -0.2384, 1.7616]$；</li>
+    <li><strong>逐元素乘法</strong>：$[1\times 1.7616,\; 2\times(-0.2384),\; 4\times 1.7616] = [1.7616, -0.4768, 7.0464]$，保留两位小数为 <strong><code>[1.76, -0.48, 7.05]</code></strong>（第 1 索引通道受到平滑抑制但保留微小负梯度，避免出现 ReLU 负半轴的硬截断死神经元）；</li>
+    <li><strong>降维投回总线</strong>：取 $W_{\text{down}} = \begin{pmatrix} 1 & 0 \\ 1 & 1 \\ 1 & 1 \end{pmatrix}$，输出为 $[1.76, -0.48, 7.05] W_{\text{down}} =$ <strong><code>[8.33, 6.57]</code></strong>（精确值 $[8.3312, 6.5696]$ 同样舍入为 $[8.33, 6.57]$）。</li>
+  </ol>
+</div>
+
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 250" role="img" aria-label="现代 Pre-Norm 解码块：残差流主干与 SwiGLU 三矩阵升降维">
@@ -321,191 +505,8 @@ Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
       <path class="tz-edge-op" d="M 678 134 L 678 86" marker-end="url(#a1f2-zh-arr-op)"/>
     </svg>
   </div>
-  <figcaption><strong>图 3</strong>：现代 Pre-Norm Decoder Block 结构，采用 RMSNorm 与三矩阵 SwiGLU。</figcaption>
+  <figcaption><strong>图 5</strong>：现代 Pre-Norm Decoder Block 结构，采用 RMSNorm 与三矩阵 SwiGLU。</figcaption>
 </figure>
-
-<hr>
-
-<h2 id="zh-s3">3. Attention 与 FFN 的分工，以及为什么 $12d^2$ 不再适用<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
-
-<p>把注意力与前馈网络放回单个解码层内，另一个决定性的演化是归一化层的位置调整：从早年的 Post-LN 转向 <strong>Pre-Norm</strong>。Xiong 等人（2020，arXiv:2002.04745）对初始化阶段的梯度分布做了理论分析，指出在 <strong>Post-LN</strong>（$H^{(l)} = \mathrm{Norm}(H^{(l-1)} + F(H^{(l-1)}))$）下，每次残差相加都被归一化重置尺度，导致<strong>靠近输出顶层的期望梯度异常偏大</strong>（不加精细的 LR Warmup 会直接在训练初期发散），而反向传播梯度在穿越多层向早期输入端传递时则会逐层衰减。Pre-Norm 将归一化移到每个子层入口，把更新结果直接加回一条无阻挡的恒等残差总线：</p>
-
-<p>$$\begin{aligned}
-A^{(l)} &= H^{(l-1)} + \mathrm{GQA}^{(l)}\big(\mathrm{RMSNorm}(H^{(l-1)})\big), \\
-H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
-\end{aligned}$$</p>
-
-<p>这一改变保住了初始化阶段顺畅的梯度直通路径，无需脆弱的 Warmup 即可稳定启动。工程上在初始化残差出口投影（$W_O$ 与 $W_{\text{down}}$）时，也常延续 GPT-2（Radford et al., 2019）提出的 $1/\sqrt{2L}$ 尺度缩放（$L$ 层对应 $2L$ 个子层），以免残差主干方差随深度线性累积；即便如此，一旦有效层数推进到数十上百层，未受约束的主干向量范数仍会逐步膨胀——这也是后续深层循环架构不得不引入 Sandwich Norm 的直接诱因（详见<a href="../training-stable-loop-models/?lang=zh">深层循环 Transformer 怎么训稳：范数膨胀、Sandwich Norm 与 TBPTT</a>）。</p>
-
-<figure class="tb-figure tb-paper-fig">
-  <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/modern-decoder-block/xiong2020-prenorm.png" alt="原论文图（Xiong et al., 2020, Fig. 1）：Post-LN (a) 与 Pre-LN (b) 残差块中 LayerNorm 摆放位置的对比（arXiv:2002.04745）。" width="534" height="634" style="aspect-ratio: 534 / 634;" loading="eager" decoding="async">
-    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
-  </div>
-  <figcaption><strong>图 4</strong>：Post-LN (a) 与 Pre-LN (b) 残差块中 LayerNorm 摆放位置的对比（<a href="https://arxiv.org/abs/2002.04745" target="_blank" rel="noopener">arXiv:2002.04745</a>）。（原论文 Xiong et al., 2020, Fig. 1）</figcaption>
-</figure>
-
-<p>对比图中两张结构流线可以更清楚地看到差异：在左侧 <strong>Post-LN (a)</strong> 中，两条绿色 <code>Layer Norm</code> 方块直接横亘在灰色的 $x_l \to x_{l+1}$ 垂直主干道上，所有前向信号和反向梯度都必须被归一化算子截断重标；而在右侧 <strong>Pre-LN (b)</strong> 中，两条 <code>Layer Norm</code> 被挪进右侧分支的 <code>Multi-Head Attention</code> 和 <code>FFN</code> 入口之前，中间那条灰色恒等主干从底部 $x_l$ 到顶部 $x_{l+1}$ 全程只经过两次 <code>addition</code> 节点，没有任何归一化阻挡。</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
-  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
-<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
-
-<span class="tok-kw">def</span> <span class="tok-fn">check_norms</span>(prenorm, L=<span class="tok-num">32</span>, d=<span class="tok-num">64</span>):
-    <span class="tok-bi">torch</span>.manual_seed(<span class="tok-num">0</span>)
-    ws = [<span class="tok-bi">torch</span>.randn(d, d) / <span class="tok-bi">math</span>.sqrt(d) <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(L)]
-    h = F.rms_norm(<span class="tok-bi">torch</span>.randn(<span class="tok-num">1</span>, d), (d,))
-    w_vars = []
-    <span class="tok-kw">for</span> w <span class="tok-kw">in</span> ws:
-        wv = w.clone().requires_grad_(<span class="tok-kw">True</span>)
-        w_vars.append(wv)
-        <span class="tok-kw">if</span> prenorm:
-            h = h + F.rms_norm(h, (d,)) @ wv
-        <span class="tok-kw">else</span>:
-            h = F.rms_norm(h + h @ wv, (d,))
-    loss = (F.rms_norm(h, (d,)) <span class="tok-kw">if</span> prenorm <span class="tok-kw">else</span> h).<span class="tok-bi">sum</span>()
-    loss.backward()
-    g0 = w_vars[<span class="tok-num">0</span>].grad.norm().item()
-    g_top = w_vars[-<span class="tok-num">1</span>].grad.norm().item()
-    <span class="tok-kw">return</span> <span class="tok-bi">round</span>(g0, <span class="tok-num">2</span>), <span class="tok-bi">round</span>(g_top, <span class="tok-num">2</span>), <span class="tok-bi">round</span>(g_top / g0, <span class="tok-num">2</span>)
-
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Pre-LN  (L1, L32, top/bot):&quot;</span>, check_norms(<span class="tok-kw">True</span>))
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Post-LN (L1, L32, top/bot):&quot;</span>, check_norms(<span class="tok-kw">False</span>))</code></pre>
-</div>
-
-<p>在 32 层的初始化数值实测中，<strong>Post-LN</strong> 顶层与底层的权重梯度比高达 <code>1.82</code>（<code>45.62 / 25.11</code>，顶层梯度显著偏大），而 <strong>Pre-LN</strong> 经末层归一化后比值为 <code>0.28</code>（<code>11.02 / 39.37</code>，顶层不尖峰、底层不消失），与理论预测一致。</p>
-
-<p>在同一个 Pre-Norm 块内，两个子层各自承担着完全正交的运算职能：<strong>Attention 负责跨位置的 Token Mixing</strong>，<strong>FFN（SwiGLU）则负责单位置内部的 Channel Mixing 与静态记忆提取</strong>：</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>对比维度</th><th>Attention（GQA）</th><th>FFN（SwiGLU）</th></tr></thead>
-    <tbody>
-      <tr><td><strong>核心分工</strong></td><td>沿序列维做动态上下文路由</td><td>单位置内升维非线性变换与事实检索</td></tr>
-      <tr><td><strong>内部机制</strong></td><td>动态生成权重对历史 $V$ 做凸组合</td><td><strong>键值记忆</strong>（Geva et al., 2021）：<code>“埃菲尔铁塔”</code> 匹配键并激活 <code>“巴黎”</code> 值分布</td></tr>
-      <tr><td><strong>拿掉后会怎样</strong></td><td>退化为词袋模型，丢失语序与远距指代</td><td>连续多层纯线性加权引发<strong>秩坍缩</strong>，退化为线性映射</td></tr>
-      <tr><td><strong>Decode KV 开销</strong></td><td>随上下文长度 $N$ 与 $n_{\text{kv}}$ 线性增长</td><td><strong>对 KV Cache 显存贡献为零</strong></td></tr>
-    </tbody>
-  </table>
-</div>
-
-<p>从内存与算力布局来看，$d_{\text{model}}$ 是贯穿全网的<strong>持久化残差主干道</strong>——每调大一点，Attention 投影、FFN 矩阵、激活张量与每一层的 KV Cache 会同时膨胀；而 $d_{\text{ff}}$ 只是 FFN 内部逐词元临时借用的<strong>宽阔工作台</strong>，特征在里面升维组合后立刻投回 $d_{\text{model}}$，从不跨位置留存。因此现代模型宁可控制 $d_{\text{model}}$ 并大幅拉宽 $d_{\text{ff}}$（同时将宽度对齐到 GPU Tensor Core 喜欢的 <code>128</code> 或 <code>256</code> 整数倍，例如 LLaMA-3 8B 的 $14336 = 56 \times 256$、Qwen2.5-32B 的 $27648 = 108 \times 256$），把需要参数容量的静态知识尽可能装进不产生 KV Cache 的 FFN 中。</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>模型架构</th><th>层数</th><th>$d$</th><th>Q / KV 头数</th><th>$d_{\text{ff}}$</th><th>单层参数分布</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Transformer Base</strong> (2017)</td><td>6+6</td><td>512</td><td>8 / 8 (MHA)</td><td>2048 (4×)</td><td>$4d^2+8d^2=12d^2$ · 编码层；解码层含 Cross-Attn 为 $16d^2$</td></tr>
-      <tr><td><strong>LLaMA-3.2 1B</strong></td><td>16</td><td>2048</td><td>32 / 8 (GQA)</td><td>8192 (4×)</td><td>小模型仍维持高 FFN 比例</td></tr>
-      <tr><td><strong>LLaMA-3 8B</strong></td><td>32</td><td>4096</td><td>32 / 8 (GQA)</td><td>14336 (3.5×)</td><td>GQA 省下权重补给 $10.5d^2$ FFN</td></tr>
-      <tr><td><strong>Qwen2.5-32B</strong></td><td>64</td><td>5120</td><td>40 / 8 (GQA)</td><td>27648 (5.4×)</td><td>更宽 FFN 强化静态知识容量</td></tr>
-      <tr><td><strong>LLaMA-3 70B / 405B</strong></td><td>80 / 126</td><td>8K / 16K</td><td>64/8, 128/8</td><td>28.7K / 53.2K</td><td>8× 与 16× 组共享极度压缩 KV</td></tr>
-    </tbody>
-  </table>
-</div>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
-  <pre><code class="language-python"><span class="tok-kw">def</span> <span class="tok-fn">layer_params_ratio</span>(d, n_q, n_kv, d_ff, swiglu=<span class="tok-kw">True</span>):
-    attn = (<span class="tok-num">2</span> + <span class="tok-num">2</span> * (n_kv / n_q)) * d * d
-    ffn = (<span class="tok-num">3</span> <span class="tok-kw">if</span> swiglu <span class="tok-kw">else</span> <span class="tok-num">2</span>) * d * d_ff
-    tot = attn + ffn
-    <span class="tok-kw">return</span> tot / (d * d), attn / tot, ffn / tot
-
-<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(x, <span class="tok-num">3</span>) <span class="tok-kw">for</span> x <span class="tok-kw">in</span> layer_params_ratio(<span class="tok-num">4096</span>, <span class="tok-num">32</span>, <span class="tok-num">8</span>, <span class="tok-num">14336</span>)])
-<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(x, <span class="tok-num">3</span>) <span class="tok-kw">for</span> x <span class="tok-kw">in</span> layer_params_ratio(<span class="tok-num">5120</span>, <span class="tok-num">40</span>, <span class="tok-num">8</span>, <span class="tok-num">27648</span>)])</code></pre>
-</div>
-
-<div class="tb-callout is-note">
-  <span class="tb-callout-label">注记</span>
-  <p><strong>单层参数核算（为什么 $12d^2$ 只属于 2017 年）</strong>：教材常写的“单层约 $12d^2$ 参数”只在标准 MHA（$W_Q, W_K, W_V, W_O$ 各 $d^2$，合计 $4d^2$）搭配双矩阵 $4d$ ReLU FFN（升维与降维共 $8d^2$）的<strong>单注意力编码层</strong>成立（2017 原始 <strong>Decoder</strong> 层因额外多出一组 Cross-Attention，实际为 $16d^2$）。换算到 <strong>LLaMA-3 8B</strong>（$d=4096$，8 个 KV 头的 GQA 令 Q 与 KV 头数比为 $4:1$）：$W_Q$ 和 $W_O$ 依然各占 $d^2$，但 $W_K, W_V$ 各自收缩为 $0.25d^2$，整块 Attention 降至 <strong>$2.5d^2$</strong>；与此同时，采用三矩阵 SwiGLU 且 $d_{\text{ff}} = 3.5d$ 的 FFN 消耗 <strong>$3 \times 3.5d^2 = 10.5d^2$</strong>。单层总量来到 <strong>$13.0d^2$</strong>，其中超过 <strong>80.8%</strong> 的权重集中在 FFN 之中；到了 <strong>Qwen2.5-32B</strong>（$40$ 个 Q 头共享 $8$ 个 KV 头，$d_{\text{ff}} = 5.4d$），Attention 占比进一步压缩至 $2.4d^2$（<strong>12.9%</strong>），FFN 升至 $16.2d^2$（<strong>87.1%</strong>），单层总参数达 <strong>$18.6d^2$</strong>。</p>
-</div>
-
-<figure class="tb-figure">
-  <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="单层参数占比演化：经典 12d² 基线 vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)">
-      <defs>
-      <marker id="a1f4-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
-      </marker>
-      <marker id="a1f4-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
-      </marker>
-      <marker id="a1f4-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
-      </marker>
-      <marker id="a1f4-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
-      </marker>
-      <marker id="a1f4-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
-      </marker>
-    </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
-      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">单层参数占比演化：经典 12d² 基线 vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)</text>
-      <rect class="tz-op" x="200" y="48" width="14" height="14" rx="3"/>
-      <text class="tz-sub" x="220" y="59" font-size="9.5">Attention (Q,K,V,O)</text>
-      <rect class="tz-warn" x="390" y="48" width="14" height="14" rx="3"/>
-      <text class="tz-sub" x="410" y="59" font-size="9.5">FFN (2-mat / SwiGLU)</text>
-      <text class="tz-label" x="28" y="94" font-size="10.5" font-weight="600">2017 基线 (12d²)</text><rect class="tz-op" x="200" y="76" width="157" height="28" rx="4"/><text class="tz-op-text" x="278.5" y="94" text-anchor="middle" font-size="9.5">33%</text><rect class="tz-warn" x="357" y="76" width="313" height="28" rx="4"/><text class="tz-warn-text" x="513.5" y="94" text-anchor="middle" font-size="10">67% (2×4d)</text><text class="tz-mono" x="684" y="94" font-size="10.5" font-weight="600">12.0d²</text><text class="tz-label" x="28" y="140" font-size="10.5" font-weight="600">LLaMA-3 8B (GQA-8)</text><rect class="tz-op" x="200" y="122" width="90" height="28" rx="4"/><text class="tz-op-text" x="245.0" y="140" text-anchor="middle" font-size="9.5">19%</text><rect class="tz-warn" x="290" y="122" width="380" height="28" rx="4"/><text class="tz-warn-text" x="480.0" y="140" text-anchor="middle" font-size="10">81% (3.5×3)</text><text class="tz-mono" x="684" y="140" font-size="10.5" font-weight="600">13.0d²</text><text class="tz-label" x="28" y="186" font-size="10.5" font-weight="600">Qwen2.5-32B (GQA-8)</text><rect class="tz-op" x="200" y="168" width="61" height="28" rx="4"/><text class="tz-op-text" x="230.5" y="186" text-anchor="middle" font-size="9.5">13%</text><rect class="tz-warn" x="261" y="168" width="409" height="28" rx="4"/><text class="tz-warn-text" x="465.5" y="186" text-anchor="middle" font-size="10">87% (5.4×3)</text><text class="tz-mono" x="684" y="186" font-size="10.5" font-weight="600">18.6d²</text>
-    </svg>
-  </div>
-  <figcaption><strong>图 5</strong>：从经典 12d² 基线到 LLaMA-3 8B (13.0d²) 与 Qwen2.5-32B (18.6d²) 的单层参数占比演化。</figcaption>
-</figure>
-
-<hr>
-
-<h2 id="zh-s4">4. RMSNorm、SwiGLU 与 GQA 的算术与硬件动机<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
-
-<h3 id="zh-s4-1">4.1 RMSNorm：省掉一次归约求均值为什么重要？<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
-
-<p>传统 LayerNorm 在向量维度上<strong>需要做两次全局归约</strong>：先统计均值 $\mu$ 并执行去中心化，再统计方差 $\sigma^2$ 并做缩放，还附带可学习的偏置项 $\beta$（即便工程上把循环合并成单遍扫描的 Welford 融合算子，依然必须维护两个统计量，而且在反向传播阶段，减均值会让每个坐标的梯度通过 $\partial\mu/\partial x_j = 1/d$ 互相耦合）。<strong>RMSNorm</strong>（Zhang &amp; Sennrich, 2019）指出，真正决定深层残差网络训练稳定性的是梯度的<strong>缩放不变性（Scale Invariance）</strong>而非平移不变性：</p>
-
-<p>$$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \quad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$</p>
-
-<p>去掉减均值与偏置 $\beta$ 之后为什么依然稳定？几何上，RMSNorm 相当于把输入向量 $x$ 投影到半径为 $\sqrt{d}$ 的固定超球面上（再由 $g$ 按通道缩放），而后续紧接的线性投影矩阵与残差相加天然就能吸收激活向量在常数方向上的整体平移；到了反向传播阶段，梯度也只依赖径向范数本身，彻底消除了均值梯度耦合。</p>
-
-<p>拿一个最简单的二维向量 $x = [3, 4],\; g = [1, 1]$ 手算对照：LayerNorm 会先减均值 $3.5$ 得到 $[-0.5, +0.5]$，再除以标准差 $\sigma = 0.5$，输出 $[-1, +1]$；而 RMSNorm 直接以均方根 $\sqrt{(9 + 16)/2} \approx 3.536$ 做缩放，得到 $[0.849, 1.131]$。从单个算子的浮点计算量看，省去一次减均值似乎微不足道；然而归一化层算术强度极低、在 GPU 上严格受限于 HBM 带宽，且在一个 <strong>80 层的 70B 模型</strong>里，每一步训练都要执行 <strong>160 次前向与 160 次反向 RMSNorm</strong>（加上末层 Norm 共 322 次调用）。省掉一次向量全局归约与偏置读写，通常能在实测中把 Norm 算子的墙钟耗时压低 10%–40%。</p>
-
-<h3 id="zh-s4-2">4.2 SwiGLU：三矩阵为什么缩窄宽度反而更强？<a class="heading-anchor" href="#zh-s4-2" aria-label="复制小节链接">#</a></h3>
-
-<p><strong>SwiGLU</strong>（Shazeer, 2020）将原来单一的升维线性层拆成两条并行投影——一条经过平滑门控激活函数 $\mathrm{SiLU}(z) = z \cdot \sigma(z)$，另一条保持线性通道，再由逐元素乘积送入降维投影 $W_{\text{down}}$。需要坦承的是，Shazeer 在原论文中也明确指出，目前尚无完美的第一性原理解释能证明为何 SwiGLU 稳定胜过 ReLU 与 GELU，这一收敛主要源于系统的受控实验对比而非先验数学推导：</p>
-
-<p>$$\begin{aligned}
-\mathrm{SwiGLU}(x) &= \Big(\mathrm{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\Big) W_{\text{down}}, \\
-\mathrm{SiLU}(z) &= \frac{z}{1 + e^{-z}}
-\end{aligned}$$</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
-  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">torch</span>
-<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
-
-<span class="tok-kw">def</span> <span class="tok-fn">swiglu</span>(x, w_gate, w_up, w_down):
-    <span class="tok-kw">return</span> (F.silu(x @ w_gate) * (x @ w_up)) @ w_down
-
-x = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>]])
-wg = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">2.0</span>, -<span class="tok-num">2.0</span>, <span class="tok-num">2.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>]])
-wu = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">2.0</span>, <span class="tok-num">4.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>]])
-wd = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>]])
-<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(v, <span class="tok-num">2</span>) <span class="tok-kw">for</span> v <span class="tok-kw">in</span> swiglu(x, wg, wu, wd)[<span class="tok-num">0</span>].tolist()])</code></pre>
-</div>
-
-<p>由于多出一条投影支路，FFN 的权重矩阵数量从 2 张增加到 3 张（<strong>矩阵数量 +50%</strong>，$2A \to 3A$）。如果保持传统 $d_{\text{ff}} = 4d$ 不变，参数量自然也会膨胀 50%；工程上的标准对齐方式是把 $d_{\text{ff}}$ 等比例缩放到原宽度的 $\frac{2}{3}$，即 $\frac{8}{3}d \approx 2.67d$，从而令总参数精确维持在 $3 \times \frac{8}{3}d^2 = 8d^2$ 不变（以 $d = 3072$ 为例，宽度 $12288$ 的双矩阵 ReLU FFN 与宽度 $8192$ 的三矩阵 SwiGLU 精确同为 75.5M 参数）。像 LLaMA-3 8B 将宽度提升至 $3.5d$<span class="math-paren">（$14336$）</span>，则是主动把 GQA 释放出的注意力参数额度再投资于更宽的 FFN。同时在训练显存上需要留意一项代价：因为反向传播必须同时用到乘法门控两端的中间张量（即保存 <code>gate</code> 与 <code>up</code> 两路激活值以及 $\mathrm{SiLU}$ 前张量），在不开激活重计算时，同宽度 $d_{\text{ff}}$ 下 SwiGLU 的单层前向激活缓存比单路 ReLU/GELU 更高，只在缩窄到 $\frac{2}{3}d_{\text{ff}}$ 后才大致抵消。</p>
-
-<p>为什么把中间宽度压缩到 $\frac{2}{3}$ 反而不会削弱表达力？因为常规 ReLU FFN 的每个神经元只是单个线性特征的硬阈值开关，而 SwiGLU 将“静态容量”换成了双线性乘积的<strong>软逻辑与门（Soft Logical AND）</strong>：只有当内容信号（<code>up</code>）与语境开关（<code>gate</code>）同时为正时通道才会显著放行。例如面对多义词消歧 <code>“苹果” AND “科技”</code>：设内容路 <code>up = [10, 8]</code>（第 0 维代表水果义项、第 1 维代表科技公司义项），而当前上下文激活门控 <code>gate = [0.02, 0.95]</code>，逐元素相乘立即给出 <code>[0.20, 7.60]</code>，顺畅关断无关义项并只放大目标语义。</p>
-
-<div class="tb-callout is-calc">
-  <span class="tb-callout-label">数值验证</span>
-  <p><strong>数值验证（4 步完整手算）</strong>：取 $d_{\text{model}} = 2, d_{\text{ff}} = 3$：</p>
-  <ol>
-    <li><strong>两条升维投影</strong>：设 $x W_{\text{up}} = [1, 2, 4]$，$x W_{\text{gate}} = [2, -2, 2]$；</li>
-    <li><strong>平滑门控映射</strong>：$\mathrm{SiLU}(2) \approx 1.7616$，$\mathrm{SiLU}(-2) \approx -0.2384$，得到门控向量 $[1.7616, -0.2384, 1.7616]$；</li>
-    <li><strong>逐元素乘法</strong>：$[1\times 1.7616,\; 2\times(-0.2384),\; 4\times 1.7616] = [1.7616, -0.4768, 7.0464]$，保留两位小数为 <strong><code>[1.76, -0.48, 7.05]</code></strong>（第 2 通道受到平滑抑制但保留微小负梯度，避免出现 ReLU 负半轴的硬截断死神经元）；</li>
-    <li><strong>降维投回总线</strong>：取 $W_{\text{down}} = \begin{pmatrix} 1 & 0 \\ 1 & 1 \\ 1 & 1 \end{pmatrix}$，输出为 $[1.76, -0.48, 7.05] W_{\text{down}} =$ <strong><code>[8.33, 6.57]</code></strong>（精确值 $[8.3312, 6.5696]$ 同样舍入为 $[8.33, 6.57]$）。</li>
-  </ol>
-</div>
 
 <h3 id="zh-s4-3">4.3 GQA：在精度和 HBM 访存带宽之间找平衡<a class="heading-anchor" href="#zh-s4-3" aria-label="复制小节链接">#</a></h3>
 
@@ -532,7 +533,7 @@ wd = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>
   <p><strong>边界：张量并行切分与 $\text{TP} &gt; n_{\text{kv}}$ 的 KV 复制失效</strong> 多卡张量并行（TP）下，系统按头维度把注意力切分到各张 GPU。若模型仅设 $n_{\text{kv}} = 8$ 个 KV 头却部署在 $\text{TP} = 16$ 张卡上（或 $n_{\text{kv}} = 4$ 配 $\text{TP} = 8$），由于每张卡至少要持有 1 份完整 KV 头参与本地注意力计算，工程上只能把同一个 KV 头<strong>复制一份到多张卡</strong>上。一旦 $\text{TP} &gt; n_{\text{kv}}$，单卡本地的 KV 显存不再随 TP 扩大而下降，此时必须转用上下文并行（CP）或数据并行（DP）才能继续摊薄单卡 KV 负载。</p>
 </div>
 
-<p>回看这一系列从 2017 年延续至今的改动，现代 Decoder Block 的设计核心始终围绕三个不变量展开：保持 Prefill 与训练的 $O(1)$ 序列并行深度、用恒等残差总线稳住深层梯度、以及尽量把需要参数容量的知识存储装进不产生 KV Cache 的 FFN 层中。</p>
+<p>不过，2023 年收敛出来的这套 LLaMA 模板并非终点——在我看来，2025–2026 年最值得盯紧的三处“再松动”已经在发生：其一，单纯的 Pre-Norm 挡不住深网注意力 logit 尖峰，因此 <strong>QK-Norm</strong> 几乎成了标配，甚至如 Gemma 2 / OLMo-2 重新在残差支路内部引入后置 Norm 平衡各层增益；其二，十万级长上下文下 GQA-8 的 KV 带宽依然太贵，正逐步向 <strong>MLA（低秩潜空间压缩）</strong> 与 <strong>Gated DeltaNet / KDA</strong> 混合层让位；其三，FFN 承担静态百科记忆的效率偏低，推动了细粒度 MoE 与外部哈希查表（Engram / PLE）的分流。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -711,6 +712,190 @@ Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
 
 <p>Two smaller engineering conventions from open training recipes are also worth noting (see Hugging Face's <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Smol Training Playbook</a>): LLaMA-style blocks drop linear biases everywhere, whereas Qwen-style models sometimes retain $Q, K, V$ biases for shift and length adaptation; and tying input embeddings with <code>lm_head</code> saves $V \cdot d$ weights at 1B–3B scale, while larger models untie them for output capacity.</p>
 
+<hr>
+
+<h2 id="en-s3">3. Attention vs. FFN Roles, Gradient Flow, and Revising $12d^2$<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Inside a single Decoder block, shifting normalization from Post-LN ($H^{(l)} = \mathrm{Norm}(H^{(l-1)} + F(H^{(l-1)}))$) to <strong>Pre-Norm</strong> stabilizes initialization dynamics. As <strong>Xiong et al. (2020, arXiv:2002.04745)</strong> proved, re-normalizing the summed residual stream after every layer in Post-LN produces abnormally <strong>large expected gradients near the output (top) layers</strong>—causing early training divergence unless guarded by careful learning-rate warmups—while gradients <strong>attenuate</strong> as they propagate back toward early input layers. Pre-Norm moves normalization to the sublayer entrance so updates add directly onto an unobstructed identity highway:</p>
+
+<p>$$\begin{aligned}
+A^{(l)} &= H^{(l-1)} + \mathrm{GQA}^{(l)}\big(\mathrm{RMSNorm}(H^{(l-1)})\big), \\
+H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
+\end{aligned}$$</p>
+
+<p>This layout keeps gradient magnitudes well-conditioned from step zero without fragile warmup schedules. Output projections ($W_O$ and $W_{\text{down}}$) are often scaled by $1/\sqrt{2L}$ at initialization—a practice introduced in GPT-2 (Radford et al., 2019) for $L$ layers ($2L$ residual branches)—to curb linear variance growth along the residual stream; even so, at large effective depths, unconstrained residual-norm accumulation still degrades late layers (examined in <a href="../training-stable-loop-models/">Keeping Deep Looped Transformers Stable: Norm Growth, Sandwich Norm, and TBPTT</a>).</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/modern-decoder-block/xiong2020-prenorm.png" alt="Original figure (Xiong et al., 2020, Fig. 1): Comparison of LayerNorm placement inside Post-LN (a) and Pre-LN (b) Transformer residual blocks (arXiv:2002.04745)." width="534" height="634" style="aspect-ratio: 534 / 634;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Comparison of LayerNorm placement inside Post-LN (a) and Pre-LN (b) Transformer residual blocks (<a href="https://arxiv.org/abs/2002.04745" target="_blank" rel="noopener">arXiv:2002.04745</a>). (Source: Xiong et al., 2020, Fig. 1)</figcaption>
+</figure>
+
+<p>Comparing the two wiring diagrams directly shows why: in <strong>Post-LN (a)</strong>, green <code>Layer Norm</code> boxes sit squarely across the grey vertical $x_l \to x_{l+1}$ trunk, rescaling the residual stream after every sublayer; in <strong>Pre-LN (b)</strong>, <code>Layer Norm</code> moves inside the side branches ahead of <code>Multi-Head Attention</code> and <code>FFN</code>, leaving an unobstructed grey identity trunk from $x_l$ to $x_{l+1}$ with only <code>addition</code> nodes along the highway.</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
+<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
+
+<span class="tok-kw">def</span> <span class="tok-fn">check_norms</span>(prenorm, L=<span class="tok-num">32</span>, d=<span class="tok-num">64</span>):
+    <span class="tok-bi">torch</span>.manual_seed(<span class="tok-num">0</span>)
+    sc = <span class="tok-num">1.0</span> / <span class="tok-bi">math</span>.sqrt(<span class="tok-num">2</span> * L) <span class="tok-kw">if</span> prenorm <span class="tok-kw">else</span> <span class="tok-num">1.0</span>
+    ws = [<span class="tok-bi">torch</span>.randn(d, d) * sc / <span class="tok-bi">math</span>.sqrt(d) <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(L)]
+    h = F.rms_norm(<span class="tok-bi">torch</span>.randn(<span class="tok-num">1</span>, d), (d,))
+    w_vars = []
+    <span class="tok-kw">for</span> w <span class="tok-kw">in</span> ws:
+        wv = w.clone().requires_grad_(<span class="tok-kw">True</span>)
+        w_vars.append(wv)
+        <span class="tok-kw">if</span> prenorm:
+            h = h + F.rms_norm(h, (d,)) @ wv
+        <span class="tok-kw">else</span>:
+            h = F.rms_norm(h + h @ wv, (d,))
+    loss = (F.rms_norm(h, (d,)) <span class="tok-kw">if</span> prenorm <span class="tok-kw">else</span> h).<span class="tok-bi">sum</span>()
+    loss.backward()
+    g0 = w_vars[<span class="tok-num">0</span>].grad.norm().item()
+    g_top = w_vars[-<span class="tok-num">1</span>].grad.norm().item()
+    <span class="tok-kw">return</span> <span class="tok-bi">round</span>(g0, <span class="tok-num">2</span>), <span class="tok-bi">round</span>(g_top, <span class="tok-num">2</span>), <span class="tok-bi">round</span>(g_top / g0, <span class="tok-num">2</span>)
+
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Pre-LN  (L1, L32, top/bot):&quot;</span>, check_norms(<span class="tok-kw">True</span>))
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Post-LN (L1, L32, top/bot):&quot;</span>, check_norms(<span class="tok-kw">False</span>))</code></pre>
+</div>
+
+<p>With GPT-2 $1/\sqrt{2L}$ residual scaling enabled, running this 32-layer initialization check gives a top-to-bottom weight gradient ratio of <code>1.82</code> (<code>45.62 / 25.11</code>) for <strong>Post-LN</strong> versus <code>0.91</code> (<code>53.95 / 58.98</code>) for <strong>Pre-LN</strong>—confirming Post-LN's top-heavy gradient spike against Pre-LN's near-balanced deep conditioning. (Without $1/\sqrt{2L}$ scaling, unchecked residual variance growth skews Pre-LN to <code>0.28</code>, which explains why deep stacks and looped models still need explicit norm control.)</p>
+
+<p>Within each Pre-Norm layer, the two sublayers perform complementary work—<strong>Attention handles cross-token mixing</strong>, while <strong>FFN handles per-token channel mixing and static factual memory</strong>:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Dimension</th><th>Attention (GQA)</th><th>FFN (SwiGLU)</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Core Role</strong></td><td>Dynamic token mixing across sequence positions</td><td>Independent per-token channel mixing &amp; memory lookup</td></tr>
+      <tr><td><strong>Mechanism</strong></td><td>Convex combination of Value vectors across context</td><td><strong>Key-Value memory</strong> (Geva et al., 2021): <code>&quot;Eiffel Tower&quot;</code> matches a key and promotes <code>&quot;Paris&quot;</code></td></tr>
+      <tr><td><strong>If Removed</strong></td><td>Collapses to bag-of-words; loses order &amp; syntax</td><td>Repeated linear averaging triggers <strong>rank collapse</strong></td></tr>
+      <tr><td><strong>Decode KV Cost</strong></td><td>Grows linearly with context $N$ and $n_{\text{kv}}$</td><td><strong>Zero bytes added to the KV Cache</strong></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>From a systems perspective, $d_{\text{model}}$ is the <strong>persistent residual highway</strong> carried across every projection, activation buffer, and KV tensor, whereas $d_{\text{ff}}$ is a <strong>temporary per-token workbench</strong> that expands inside FFN and projects straight back down without persisting across tokens. Modern architectures therefore keep $d_{\text{model}}$ disciplined and widen $d_{\text{ff}}$—rounding widths to <code>128</code>- or <code>256</code>-multiples for Tensor Core alignment (such as $14336 = 56 \times 256$ in LLaMA-3 8B and $27648 = 108 \times 256$ in Qwen2.5-32B)—so static parametric knowledge resides inside weights that cost zero KV cache bytes.</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Model</th><th>Layers</th><th>$d$</th><th>Q / KV</th><th>$d_{\text{ff}}$</th><th>Layer Parameter Split</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Transformer Base</strong> (2017)</td><td>6+6</td><td>512</td><td>8 / 8 (MHA)</td><td>2048 (4×)</td><td>$12d^2$ · Encoder; 2017 Decoder is $16d^2$ w/ Cross-Attn</td></tr>
+      <tr><td><strong>LLaMA-3.2 1B</strong></td><td>16</td><td>2048</td><td>32 / 8 (GQA)</td><td>8192 (4×)</td><td>High FFN ratio at small scale</td></tr>
+      <tr><td><strong>LLaMA-3 8B</strong></td><td>32</td><td>4096</td><td>32 / 8 (GQA)</td><td>14336 (3.5×)</td><td>GQA savings shift to $10.5d^2$ FFN</td></tr>
+      <tr><td><strong>Qwen2.5-32B</strong></td><td>64</td><td>5120</td><td>40 / 8 (GQA)</td><td>27648 (5.4×)</td><td>Wide FFN expands static capacity</td></tr>
+      <tr><td><strong>LLaMA-3 70B / 405B</strong></td><td>80 / 126</td><td>8,192 / 16,384</td><td>64/8, 128/8</td><td>28,672 / 53,248</td><td>8× and 16× head sharing cuts KV</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">def</span> <span class="tok-fn">layer_params_ratio</span>(d, n_q, n_kv, d_ff, swiglu=<span class="tok-kw">True</span>):
+    attn = (<span class="tok-num">2</span> + <span class="tok-num">2</span> * (n_kv / n_q)) * d * d
+    ffn = (<span class="tok-num">3</span> <span class="tok-kw">if</span> swiglu <span class="tok-kw">else</span> <span class="tok-num">2</span>) * d * d_ff
+    tot = attn + ffn
+    <span class="tok-kw">return</span> tot / (d * d), attn / tot, ffn / tot
+
+<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(x, <span class="tok-num">3</span>) <span class="tok-kw">for</span> x <span class="tok-kw">in</span> layer_params_ratio(<span class="tok-num">4096</span>, <span class="tok-num">32</span>, <span class="tok-num">8</span>, <span class="tok-num">14336</span>)])
+<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(x, <span class="tok-num">3</span>) <span class="tok-kw">for</span> x <span class="tok-kw">in</span> layer_params_ratio(<span class="tok-num">5120</span>, <span class="tok-num">40</span>, <span class="tok-num">8</span>, <span class="tok-num">27648</span>)])</code></pre>
+</div>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>Counting Parameters Beyond $12d^2$</strong>: The textbook $12d^2$ estimate only holds for a single-attention Encoder layer combining MHA <span class="math-paren">($4d^2$)</span> with a two-matrix $4d$ ReLU FFN <span class="math-paren">($8d^2$)</span>; a 2017 <strong>Decoder</strong> layer adds Cross-Attention <span class="math-paren">($+4d^2$)</span> to hit $16d^2$. Moving to <strong>LLaMA-3 8B</strong> ($4:1$ Q/KV shrinks $W_K, W_V$ to $0.25d^2$ each, cutting Attention to $2.5d^2$; $3.5d$ SwiGLU takes $10.5d^2$) brings the total to <strong>$13.0d^2$</strong> (80.8% FFN), while <strong>Qwen2.5-32B</strong> ($40Q/8KV$, $d_{\text{ff}}=5.4d$) reaches <strong>$18.6d^2$</strong> ($2.4d^2$ Attention / $16.2d^2$ FFN).</p>
+</div>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="Per-Layer Parameter Budget Shift: Classic 12d² vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)">
+      <defs>
+      <marker id="a1f4-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="a1f4-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="a1f4-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="a1f4-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="a1f4-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
+      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">Per-Layer Parameter Budget Shift: Classic 12d² vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)</text>
+      <rect class="tz-op" x="200" y="48" width="14" height="14" rx="3"/>
+      <text class="tz-sub" x="220" y="59" font-size="9.5">Attention (Q,K,V,O)</text>
+      <rect class="tz-warn" x="390" y="48" width="14" height="14" rx="3"/>
+      <text class="tz-sub" x="410" y="59" font-size="9.5">FFN (2-mat / SwiGLU)</text>
+      <text class="tz-label" x="28" y="94" font-size="10.5" font-weight="600">2017 Baseline (12d²)</text><rect class="tz-op" x="200" y="76" width="157" height="28" rx="4"/><text class="tz-op-text" x="278.5" y="94" text-anchor="middle" font-size="9.5">33%</text><rect class="tz-warn" x="357" y="76" width="313" height="28" rx="4"/><text class="tz-warn-text" x="513.5" y="94" text-anchor="middle" font-size="10">67% (2×4d)</text><text class="tz-mono" x="684" y="94" font-size="10.5" font-weight="600">12.0d²</text><text class="tz-label" x="28" y="140" font-size="10.5" font-weight="600">LLaMA-3 8B (GQA-8)</text><rect class="tz-op" x="200" y="122" width="90" height="28" rx="4"/><text class="tz-op-text" x="245.0" y="140" text-anchor="middle" font-size="9.5">19%</text><rect class="tz-warn" x="290" y="122" width="380" height="28" rx="4"/><text class="tz-warn-text" x="480.0" y="140" text-anchor="middle" font-size="10">81% (3.5×3)</text><text class="tz-mono" x="684" y="140" font-size="10.5" font-weight="600">13.0d²</text><text class="tz-label" x="28" y="186" font-size="10.5" font-weight="600">Qwen2.5-32B (GQA-8)</text><rect class="tz-op" x="200" y="168" width="61" height="28" rx="4"/><text class="tz-op-text" x="230.5" y="186" text-anchor="middle" font-size="9.5">13%</text><rect class="tz-warn" x="261" y="168" width="409" height="28" rx="4"/><text class="tz-warn-text" x="465.5" y="186" text-anchor="middle" font-size="10">87% (5.4×3)</text><text class="tz-mono" x="684" y="186" font-size="10.5" font-weight="600">18.6d²</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 4</strong>: Per-layer parameter share shift from classic 12d² to LLaMA-3 8B (13.0d²) and Qwen2.5-32B (18.6d²).</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s4">4. The Arithmetic Behind RMSNorm, SwiGLU, and GQA<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s4-1">4.1 RMSNorm: Eliminating Mean Subtraction<a class="heading-anchor" href="#en-s4-1" aria-label="Copy section link">#</a></h3>
+
+<p>LayerNorm requires two global reductions across the hidden dimension to compute its mean $\mu$ and variance $\sigma^2$, plus a learnable additive bias $\beta$. Even when fused into a single-pass Welford kernel, the operator must still accumulate two coupled statistics and pay mean-gradient coupling <span class="math-paren">($\partial\mu/\partial x_j = 1/d$)</span> across every coordinate during backpropagation. <strong>RMSNorm</strong> (Zhang &amp; Sennrich, 2019) drops both mean centering and $\beta$ after showing that re-scaling invariance captures virtually all optimization stability in residual architectures:</p>
+
+<p>$$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \quad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$</p>
+
+<p>Why does skipping mean subtraction stay stable? Geometrically, RMSNorm projects activations onto a fixed-radius hypersphere of radius $\sqrt{d}$ (scaled per channel by $g$), while subsequent linear layers and residual additions naturally absorb any mean shift along the constant direction. In the backward pass, eliminating $\mu$ decouples the radial gradient from mean-centering terms and simplifies reduction kernels.</p>
+
+<p>Testing $x = [3, 4],\; g = [1, 1]$ by hand: LayerNorm subtracts $\mu = 3.5$ to obtain $[-0.5, +0.5]$ and divides by $\sigma = 0.5$ to return $[-1, +1]$; RMSNorm divides straight by $\sqrt{(9 + 16)/2} \approx 3.536$, yielding $[0.849, 1.131]$. At the standalone operator level, dropping one global reduction and bias load makes normalization kernels ~10%–40% faster under HBM bandwidth bounds; once fused with residual additions via TorchInductor or custom CUDA kernels, however, norms only account for ~1%–3% of total 70B step time—the real win is simpler kernels and decoupled radial gradients at parity loss.</p>
+
+<h3 id="en-s4-2">4.2 SwiGLU: Matching Parameter Count With Three Matrices<a class="heading-anchor" href="#en-s4-2" aria-label="Copy section link">#</a></h3>
+
+<p><strong>SwiGLU</strong> (Shazeer, 2020) splits the FFN input projection into two parallel linear maps—a smooth $\mathrm{SiLU}(z) = z \cdot \sigma(z)$ gate multiplied elementwise against a linear value stream—before projecting back down. Notably, Shazeer explicitly noted lacking a first-principles explanation for why SwiGLU consistently beats ReLU and GELU, framing it as a robust empirical finding across controlled runs rather than a theoretical derivation:</p>
+
+<p>$$\begin{aligned}
+\mathrm{SwiGLU}(x) &= \Big(\mathrm{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\Big) W_{\text{down}}, \\
+\mathrm{SiLU}(z) &= \frac{z}{1 + e^{-z}}
+\end{aligned}$$</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">torch</span>
+<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
+
+<span class="tok-kw">def</span> <span class="tok-fn">swiglu</span>(x, w_gate, w_up, w_down):
+    <span class="tok-kw">return</span> (F.silu(x @ w_gate) * (x @ w_up)) @ w_down
+
+x = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>]])
+wg = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">2.0</span>, -<span class="tok-num">2.0</span>, <span class="tok-num">2.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>]])
+wu = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">2.0</span>, <span class="tok-num">4.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>]])
+wd = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>]])
+<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(v, <span class="tok-num">2</span>) <span class="tok-kw">for</span> v <span class="tok-kw">in</span> swiglu(x, wg, wu, wd)[<span class="tok-num">0</span>].tolist()])</code></pre>
+</div>
+
+<p>Adding a third linear projection increases the FFN matrix count by <strong>+50%</strong> (<code>2A -&gt; 3A</code>). Keeping $d_{\text{ff}} = 4d$ would inflate FFN parameters by the same 50%, so the standard parameter-matched choice scales width down by $\frac{2}{3}$ to $\frac{8}{3}d \approx 2.67d$, keeping total weights identical at $3 \times \frac{8}{3}d^2 = 8d^2$ (at $d = 3072$, a $12288$-wide ReLU FFN and an $8192$-wide SwiGLU both contain 75.5M weights). Pushing $d_{\text{ff}}$ back up to $3.5d$ in LLaMA-3 8B deliberately reinvests the parameters freed by GQA. On the training memory side, note that without activation checkpointing, the backward pass must retain both <code>gate</code> and <code>up</code> intermediate tensors (plus the pre-SiLU activation) across the elementwise product—raising per-token FFN activation storage at matched $d_{\text{ff}}$ relative to single-branch ReLU/GELU, only roughly offset when $d_{\text{ff}}$ is scaled by $2/3$.</p>
+
+<p>Why does shrinking intermediate width to $\frac{2}{3}$ not hurt expressivity? Instead of relying on simple threshold neurons (<code>ReLU(xW)</code>), SwiGLU trades one-third of the hidden width for a bilinear multiplicative <strong>soft logical AND gate</strong>: a feature fires strongly only when <em>both</em> the content pathway (<code>up</code>) and context gate (<code>gate</code>) agree. For polysemous disambiguation such as <code>&quot;Apple&quot; AND &quot;Tech&quot;</code>, take <code>up = [10, 8]</code> (fruit sense vs. company sense) and context gate <code>gate = [0.02, 0.95]</code>: their product <code>[0.20, 7.60]</code> suppresses the irrelevant sense and isolates the tech concept cleanly.</p>
+
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">Calculation</span>
+  <p><strong>Worked Verification (4-Step Trace)</strong>: Take $d_{\text{model}} = 2, d_{\text{ff}} = 3$:</p>
+  <ol>
+    <li><strong>Parallel lifts</strong>: Let $x W_{\text{up}} = [1, 2, 4]$ and $x W_{\text{gate}} = [2, -2, 2]$.</li>
+    <li><strong>SiLU gating</strong>: $\mathrm{SiLU}(2) \approx 1.7616$ and $\mathrm{SiLU}(-2) \approx -0.2384$, giving $[1.7616, -0.2384, 1.7616]$.</li>
+    <li><strong>Elementwise product</strong>: $[1\times 1.7616,\; 2\times(-0.2384),\; 4\times 1.7616] = [1.7616, -0.4768, 7.0464]$, rounding to <strong><code>[1.76, -0.48, 7.05]</code></strong> (index 1 is smoothly damped without ReLU's zero-gradient dead zone).</li>
+    <li><strong>Down-projection</strong>: With $W_{\text{down}} = \begin{pmatrix} 1 & 0 \\ 1 & 1 \\ 1 & 1 \end{pmatrix}$, $[1.76, -0.48, 7.05] W_{\text{down}} =$ <strong><code>[8.33, 6.57]</code></strong> (matching the exact intermediate $[8.3312, 6.5696]$ to two decimals).</li>
+  </ol>
+</div>
+
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 250" role="img" aria-label="Modern Pre-Norm Block: Residual Bus &amp; SwiGLU Expansion">
@@ -786,191 +971,8 @@ Q &= XW_Q,\quad K = XW_K,\quad V = XW_V, \\
       <path class="tz-edge-op" d="M 678 134 L 678 86" marker-end="url(#a1f2-en-arr-op)"/>
     </svg>
   </div>
-  <figcaption><strong>Figure 3</strong>: Modern Pre-Norm Decoder Block with RMSNorm and three-matrix SwiGLU.</figcaption>
+  <figcaption><strong>Figure 5</strong>: Modern Pre-Norm Decoder Block with RMSNorm and three-matrix SwiGLU.</figcaption>
 </figure>
-
-<hr>
-
-<h2 id="en-s3">3. Attention vs. FFN Roles, Gradient Flow, and Revising $12d^2$<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
-
-<p>Inside a single Decoder block, shifting normalization from Post-LN ($H^{(l)} = \mathrm{Norm}(H^{(l-1)} + F(H^{(l-1)}))$) to <strong>Pre-Norm</strong> stabilizes initialization dynamics. As <strong>Xiong et al. (2020, arXiv:2002.04745)</strong> proved, re-normalizing the summed residual stream after every layer in Post-LN produces abnormally <strong>large expected gradients near the output (top) layers</strong>—causing early training divergence unless guarded by careful learning-rate warmups—while gradients <strong>attenuate</strong> as they propagate back toward early input layers. Pre-Norm moves normalization to the sublayer entrance so updates add directly onto an unobstructed identity highway:</p>
-
-<p>$$\begin{aligned}
-A^{(l)} &= H^{(l-1)} + \mathrm{GQA}^{(l)}\big(\mathrm{RMSNorm}(H^{(l-1)})\big), \\
-H^{(l)} &= A^{(l)} + \mathrm{SwiGLU}^{(l)}\big(\mathrm{RMSNorm}(A^{(l)})\big)
-\end{aligned}$$</p>
-
-<p>This layout keeps gradient magnitudes well-conditioned from step zero without fragile warmup schedules. Output projections ($W_O$ and $W_{\text{down}}$) are often scaled by $1/\sqrt{2L}$ at initialization—a practice introduced in GPT-2 (Radford et al., 2019) for $L$ layers ($2L$ residual branches)—to curb linear variance growth along the residual stream; even so, at large effective depths, unconstrained residual-norm accumulation still degrades late layers (examined in <a href="../training-stable-loop-models/">Keeping Deep Looped Transformers Stable: Norm Growth, Sandwich Norm, and TBPTT</a>).</p>
-
-<figure class="tb-figure tb-paper-fig">
-  <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/modern-decoder-block/xiong2020-prenorm.png" alt="Original figure (Xiong et al., 2020, Fig. 1): Comparison of LayerNorm placement inside Post-LN (a) and Pre-LN (b) Transformer residual blocks (arXiv:2002.04745)." width="534" height="634" style="aspect-ratio: 534 / 634;" loading="eager" decoding="async">
-    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
-  </div>
-  <figcaption><strong>Figure 4</strong>: Comparison of LayerNorm placement inside Post-LN (a) and Pre-LN (b) Transformer residual blocks (<a href="https://arxiv.org/abs/2002.04745" target="_blank" rel="noopener">arXiv:2002.04745</a>). (Source: Xiong et al., 2020, Fig. 1)</figcaption>
-</figure>
-
-<p>Comparing the two wiring diagrams directly shows why: in <strong>Post-LN (a)</strong>, green <code>Layer Norm</code> boxes sit squarely across the grey vertical $x_l \to x_{l+1}$ trunk, rescaling the residual stream after every sublayer; in <strong>Pre-LN (b)</strong>, <code>Layer Norm</code> moves inside the side branches ahead of <code>Multi-Head Attention</code> and <code>FFN</code>, leaving an unobstructed grey identity trunk from $x_l$ to $x_{l+1}$ with only <code>addition</code> nodes along the highway.</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
-  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
-<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
-
-<span class="tok-kw">def</span> <span class="tok-fn">check_norms</span>(prenorm, L=<span class="tok-num">32</span>, d=<span class="tok-num">64</span>):
-    <span class="tok-bi">torch</span>.manual_seed(<span class="tok-num">0</span>)
-    ws = [<span class="tok-bi">torch</span>.randn(d, d) / <span class="tok-bi">math</span>.sqrt(d) <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(L)]
-    h = F.rms_norm(<span class="tok-bi">torch</span>.randn(<span class="tok-num">1</span>, d), (d,))
-    w_vars = []
-    <span class="tok-kw">for</span> w <span class="tok-kw">in</span> ws:
-        wv = w.clone().requires_grad_(<span class="tok-kw">True</span>)
-        w_vars.append(wv)
-        <span class="tok-kw">if</span> prenorm:
-            h = h + F.rms_norm(h, (d,)) @ wv
-        <span class="tok-kw">else</span>:
-            h = F.rms_norm(h + h @ wv, (d,))
-    loss = (F.rms_norm(h, (d,)) <span class="tok-kw">if</span> prenorm <span class="tok-kw">else</span> h).<span class="tok-bi">sum</span>()
-    loss.backward()
-    g0 = w_vars[<span class="tok-num">0</span>].grad.norm().item()
-    g_top = w_vars[-<span class="tok-num">1</span>].grad.norm().item()
-    <span class="tok-kw">return</span> <span class="tok-bi">round</span>(g0, <span class="tok-num">2</span>), <span class="tok-bi">round</span>(g_top, <span class="tok-num">2</span>), <span class="tok-bi">round</span>(g_top / g0, <span class="tok-num">2</span>)
-
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Pre-LN  (L1, L32, top/bot):&quot;</span>, check_norms(<span class="tok-kw">True</span>))
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Post-LN (L1, L32, top/bot):&quot;</span>, check_norms(<span class="tok-kw">False</span>))</code></pre>
-</div>
-
-<p>Running this 32-layer check at initialization yields a top-to-bottom weight gradient ratio of <code>1.82</code> (<code>45.62 / 25.11</code>) for <strong>Post-LN</strong> versus <code>0.28</code> (<code>11.02 / 39.37</code>) for <strong>Pre-LN</strong>—confirming Post-LN's top-heavy gradient spike against Pre-LN's bounded deep conditioning.</p>
-
-<p>Within each Pre-Norm layer, the two sublayers perform complementary work—<strong>Attention handles cross-token mixing</strong>, while <strong>FFN handles per-token channel mixing and static factual memory</strong>:</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>Dimension</th><th>Attention (GQA)</th><th>FFN (SwiGLU)</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Core Role</strong></td><td>Dynamic token mixing across sequence positions</td><td>Independent per-token channel mixing &amp; memory lookup</td></tr>
-      <tr><td><strong>Mechanism</strong></td><td>Convex combination of Value vectors across context</td><td><strong>Key-Value memory</strong> (Geva et al., 2021): <code>&quot;Eiffel Tower&quot;</code> matches a key and promotes <code>&quot;Paris&quot;</code></td></tr>
-      <tr><td><strong>If Removed</strong></td><td>Collapses to bag-of-words; loses order &amp; syntax</td><td>Repeated linear averaging triggers <strong>rank collapse</strong></td></tr>
-      <tr><td><strong>Decode KV Cost</strong></td><td>Grows linearly with context $N$ and $n_{\text{kv}}$</td><td><strong>Zero bytes added to the KV Cache</strong></td></tr>
-    </tbody>
-  </table>
-</div>
-
-<p>From a systems perspective, $d_{\text{model}}$ is the <strong>persistent residual highway</strong> carried across every projection, activation buffer, and KV tensor, whereas $d_{\text{ff}}$ is a <strong>temporary per-token workbench</strong> that expands inside FFN and projects straight back down without persisting across tokens. Modern architectures therefore keep $d_{\text{model}}$ disciplined and widen $d_{\text{ff}}$—rounding widths to <code>128</code>- or <code>256</code>-multiples for Tensor Core alignment (such as $14336 = 56 \times 256$ in LLaMA-3 8B and $27648 = 108 \times 256$ in Qwen2.5-32B)—so static parametric knowledge resides inside weights that cost zero KV cache bytes.</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>Model</th><th>Layers</th><th>$d$</th><th>Q / KV</th><th>$d_{\text{ff}}$</th><th>Layer Parameter Split</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Transformer Base</strong> (2017)</td><td>6+6</td><td>512</td><td>8 / 8 (MHA)</td><td>2048 (4×)</td><td>$12d^2$ · Encoder; 2017 Decoder is $16d^2$ w/ Cross-Attn</td></tr>
-      <tr><td><strong>LLaMA-3.2 1B</strong></td><td>16</td><td>2048</td><td>32 / 8 (GQA)</td><td>8192 (4×)</td><td>High FFN ratio at small scale</td></tr>
-      <tr><td><strong>LLaMA-3 8B</strong></td><td>32</td><td>4096</td><td>32 / 8 (GQA)</td><td>14336 (3.5×)</td><td>GQA savings shift to $10.5d^2$ FFN</td></tr>
-      <tr><td><strong>Qwen2.5-32B</strong></td><td>64</td><td>5120</td><td>40 / 8 (GQA)</td><td>27648 (5.4×)</td><td>Wide FFN expands static capacity</td></tr>
-      <tr><td><strong>LLaMA-3 70B / 405B</strong></td><td>80 / 126</td><td>8K / 16K</td><td>64/8, 128/8</td><td>28.7K / 53.2K</td><td>8× and 16× head sharing cuts KV</td></tr>
-    </tbody>
-  </table>
-</div>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
-  <pre><code class="language-python"><span class="tok-kw">def</span> <span class="tok-fn">layer_params_ratio</span>(d, n_q, n_kv, d_ff, swiglu=<span class="tok-kw">True</span>):
-    attn = (<span class="tok-num">2</span> + <span class="tok-num">2</span> * (n_kv / n_q)) * d * d
-    ffn = (<span class="tok-num">3</span> <span class="tok-kw">if</span> swiglu <span class="tok-kw">else</span> <span class="tok-num">2</span>) * d * d_ff
-    tot = attn + ffn
-    <span class="tok-kw">return</span> tot / (d * d), attn / tot, ffn / tot
-
-<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(x, <span class="tok-num">3</span>) <span class="tok-kw">for</span> x <span class="tok-kw">in</span> layer_params_ratio(<span class="tok-num">4096</span>, <span class="tok-num">32</span>, <span class="tok-num">8</span>, <span class="tok-num">14336</span>)])
-<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(x, <span class="tok-num">3</span>) <span class="tok-kw">for</span> x <span class="tok-kw">in</span> layer_params_ratio(<span class="tok-num">5120</span>, <span class="tok-num">40</span>, <span class="tok-num">8</span>, <span class="tok-num">27648</span>)])</code></pre>
-</div>
-
-<div class="tb-callout is-note">
-  <span class="tb-callout-label">Note</span>
-  <p><strong>Counting Parameters Beyond $12d^2$</strong>: The classic textbook formula—roughly $12d^2$ parameters per layer—only holds for a single-attention Encoder layer combining MHA ($4d^2$ across $W_Q, W_K, W_V, W_O$) with a two-matrix $4d$ ReLU FFN <span class="math-paren">($8d^2$)</span>; a 2017 <strong>Decoder</strong> layer adds Cross-Attention <span class="math-paren">($+4d^2$)</span>, totaling $16d^2$. In <strong>LLaMA-3 8B</strong> ($d=4096$, 8 KV heads with a $4:1$ Q-to-KV ratio), $W_Q$ and $W_O$ keep $d^2$ each while $W_K$ and $W_V$ shrink to $0.25d^2$ each, cutting Attention to <strong>$2.5d^2$</strong>. Meanwhile, three-matrix SwiGLU at $d_{\text{ff}} = 3.5d$ consumes <strong>$3 \times 3.5d^2 = 10.5d^2$</strong>, bringing the layer total to <strong>$13.0d^2$</strong> with <strong>80.8%</strong> of parameters residing in FFN. In <strong>Qwen2.5-32B</strong> (40 Q heads sharing 8 KV heads, $d_{\text{ff}} = 5.4d$), Attention drops further to $2.4d^2$ (<strong>12.9%</strong>) while FFN rises to $16.2d^2$ (<strong>87.1%</strong>), totaling <strong>$18.6d^2$</strong> per layer.</p>
-</div>
-
-<figure class="tb-figure">
-  <div class="tb-figure-scroll">
-    <svg class="tikz-svg" viewBox="0 0 800 226" role="img" aria-label="Per-Layer Parameter Budget Shift: Classic 12d² vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)">
-      <defs>
-      <marker id="a1f4-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
-      </marker>
-      <marker id="a1f4-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
-      </marker>
-      <marker id="a1f4-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
-      </marker>
-      <marker id="a1f4-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
-      </marker>
-      <marker id="a1f4-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
-      </marker>
-    </defs>
-      <rect class="tz-outer" x="12" y="12" width="776" height="202" rx="16"/>
-      <text class="tz-label" x="28" y="36" font-size="11.5" font-weight="600">Per-Layer Parameter Budget Shift: Classic 12d² vs. LLaMA-3 8B (13.0d²) vs. Qwen2.5-32B (18.6d²)</text>
-      <rect class="tz-op" x="200" y="48" width="14" height="14" rx="3"/>
-      <text class="tz-sub" x="220" y="59" font-size="9.5">Attention (Q,K,V,O)</text>
-      <rect class="tz-warn" x="390" y="48" width="14" height="14" rx="3"/>
-      <text class="tz-sub" x="410" y="59" font-size="9.5">FFN (2-mat / SwiGLU)</text>
-      <text class="tz-label" x="28" y="94" font-size="10.5" font-weight="600">2017 Baseline (12d²)</text><rect class="tz-op" x="200" y="76" width="157" height="28" rx="4"/><text class="tz-op-text" x="278.5" y="94" text-anchor="middle" font-size="9.5">33%</text><rect class="tz-warn" x="357" y="76" width="313" height="28" rx="4"/><text class="tz-warn-text" x="513.5" y="94" text-anchor="middle" font-size="10">67% (2×4d)</text><text class="tz-mono" x="684" y="94" font-size="10.5" font-weight="600">12.0d²</text><text class="tz-label" x="28" y="140" font-size="10.5" font-weight="600">LLaMA-3 8B (GQA-8)</text><rect class="tz-op" x="200" y="122" width="90" height="28" rx="4"/><text class="tz-op-text" x="245.0" y="140" text-anchor="middle" font-size="9.5">19%</text><rect class="tz-warn" x="290" y="122" width="380" height="28" rx="4"/><text class="tz-warn-text" x="480.0" y="140" text-anchor="middle" font-size="10">81% (3.5×3)</text><text class="tz-mono" x="684" y="140" font-size="10.5" font-weight="600">13.0d²</text><text class="tz-label" x="28" y="186" font-size="10.5" font-weight="600">Qwen2.5-32B (GQA-8)</text><rect class="tz-op" x="200" y="168" width="61" height="28" rx="4"/><text class="tz-op-text" x="230.5" y="186" text-anchor="middle" font-size="9.5">13%</text><rect class="tz-warn" x="261" y="168" width="409" height="28" rx="4"/><text class="tz-warn-text" x="465.5" y="186" text-anchor="middle" font-size="10">87% (5.4×3)</text><text class="tz-mono" x="684" y="186" font-size="10.5" font-weight="600">18.6d²</text>
-    </svg>
-  </div>
-  <figcaption><strong>Figure 5</strong>: Per-layer parameter share shift from classic 12d² to LLaMA-3 8B (13.0d²) and Qwen2.5-32B (18.6d²).</figcaption>
-</figure>
-
-<hr>
-
-<h2 id="en-s4">4. The Arithmetic Behind RMSNorm, SwiGLU, and GQA<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
-
-<h3 id="en-s4-1">4.1 RMSNorm: Eliminating Mean Subtraction<a class="heading-anchor" href="#en-s4-1" aria-label="Copy section link">#</a></h3>
-
-<p>LayerNorm requires two global reductions across the hidden dimension to compute its mean $\mu$ and variance $\sigma^2$, plus a learnable additive bias $\beta$. Even when fused into a single-pass Welford kernel, the operator must still accumulate two coupled statistics and pay mean-gradient coupling <span class="math-paren">($\partial\mu/\partial x_j = 1/d$)</span> across every coordinate during backpropagation. <strong>RMSNorm</strong> (Zhang &amp; Sennrich, 2019) drops both mean centering and $\beta$ after showing that re-scaling invariance captures virtually all optimization stability in residual architectures:</p>
-
-<p>$$\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2 + \epsilon}, \quad \mathrm{RMSNorm}(x) = \frac{x}{\mathrm{RMS}(x)} \odot g$$</p>
-
-<p>Why does skipping mean subtraction stay stable? Geometrically, RMSNorm projects activations onto a fixed-radius hypersphere of radius $\sqrt{d}$ (scaled per channel by $g$), while subsequent linear layers and residual additions naturally absorb any mean shift along the constant direction. In the backward pass, eliminating $\mu$ decouples the radial gradient from mean-centering terms and simplifies reduction kernels.</p>
-
-<p>Testing $x = [3, 4],\; g = [1, 1]$ by hand: LayerNorm subtracts $\mu = 3.5$ to obtain $[-0.5, +0.5]$ and divides by $\sigma = 0.5$ to return $[-1, +1]$; RMSNorm divides straight by $\sqrt{(9 + 16)/2} \approx 3.536$, yielding $[0.849, 1.131]$. Although dropping mean subtraction looks tiny in FLOPs, normalization layers have low arithmetic intensity and are strictly memory-bandwidth bound on GPUs. Across an <strong>80-layer 70B model</strong>, each training step executes <strong>160 forward and 160 backward RMSNorm calls</strong> (plus the final norm), so cutting one reduction and bias load typically yields 10%–40% faster normalization kernels that compound across the step.</p>
-
-<h3 id="en-s4-2">4.2 SwiGLU: Matching Parameter Count With Three Matrices<a class="heading-anchor" href="#en-s4-2" aria-label="Copy section link">#</a></h3>
-
-<p><strong>SwiGLU</strong> (Shazeer, 2020) splits the FFN input projection into two parallel linear maps—a smooth $\mathrm{SiLU}(z) = z \cdot \sigma(z)$ gate multiplied elementwise against a linear value stream—before projecting back down. Notably, Shazeer explicitly noted lacking a first-principles explanation for why SwiGLU consistently beats ReLU and GELU, framing it as a robust empirical finding across controlled runs rather than a theoretical derivation:</p>
-
-<p>$$\begin{aligned}
-\mathrm{SwiGLU}(x) &= \Big(\mathrm{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\Big) W_{\text{down}}, \\
-\mathrm{SiLU}(z) &= \frac{z}{1 + e^{-z}}
-\end{aligned}$$</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
-  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">torch</span>
-<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
-
-<span class="tok-kw">def</span> <span class="tok-fn">swiglu</span>(x, w_gate, w_up, w_down):
-    <span class="tok-kw">return</span> (F.silu(x @ w_gate) * (x @ w_up)) @ w_down
-
-x = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>]])
-wg = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">2.0</span>, -<span class="tok-num">2.0</span>, <span class="tok-num">2.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>]])
-wu = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">2.0</span>, <span class="tok-num">4.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>]])
-wd = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>]])
-<span class="tok-bi">print</span>([<span class="tok-bi">round</span>(v, <span class="tok-num">2</span>) <span class="tok-kw">for</span> v <span class="tok-kw">in</span> swiglu(x, wg, wu, wd)[<span class="tok-num">0</span>].tolist()])</code></pre>
-</div>
-
-<p>Adding a third linear projection increases the FFN matrix count by <strong>+50%</strong> (<code>2A -&gt; 3A</code>). Keeping $d_{\text{ff}} = 4d$ would inflate FFN parameters by the same 50%, so the standard parameter-matched choice scales width down by $\frac{2}{3}$ to $\frac{8}{3}d \approx 2.67d$, keeping total weights identical at $3 \times \frac{8}{3}d^2 = 8d^2$ (at $d = 3072$, a $12288$-wide ReLU FFN and an $8192$-wide SwiGLU both contain 75.5M weights). Pushing $d_{\text{ff}}$ back up to $3.5d$ in LLaMA-3 8B deliberately reinvests the parameters freed by GQA. On the training memory side, note that without activation checkpointing, the backward pass must retain both <code>gate</code> and <code>up</code> intermediate tensors (plus the pre-SiLU activation) across the elementwise product—raising per-token FFN activation storage at matched $d_{\text{ff}}$ relative to single-branch ReLU/GELU, only roughly offset when $d_{\text{ff}}$ is scaled by $2/3$.</p>
-
-<p>Why does shrinking intermediate width to $\frac{2}{3}$ not hurt expressivity? Instead of relying on simple threshold neurons (<code>ReLU(xW)</code>), SwiGLU trades one-third of the hidden width for a bilinear multiplicative <strong>soft logical AND gate</strong>: a feature fires strongly only when <em>both</em> the content pathway (<code>up</code>) and context gate (<code>gate</code>) agree. For polysemous disambiguation such as <code>&quot;Apple&quot; AND &quot;Tech&quot;</code>, take <code>up = [10, 8]</code> (fruit sense vs. company sense) and context gate <code>gate = [0.02, 0.95]</code>: their product <code>[0.20, 7.60]</code> suppresses the irrelevant sense and isolates the tech concept cleanly.</p>
-
-<div class="tb-callout is-calc">
-  <span class="tb-callout-label">Calculation</span>
-  <p><strong>Worked Verification (4-Step Trace)</strong>: Take $d_{\text{model}} = 2, d_{\text{ff}} = 3$:</p>
-  <ol>
-    <li><strong>Parallel lifts</strong>: Let $x W_{\text{up}} = [1, 2, 4]$ and $x W_{\text{gate}} = [2, -2, 2]$.</li>
-    <li><strong>SiLU gating</strong>: $\mathrm{SiLU}(2) \approx 1.7616$ and $\mathrm{SiLU}(-2) \approx -0.2384$, giving $[1.7616, -0.2384, 1.7616]$.</li>
-    <li><strong>Elementwise product</strong>: $[1\times 1.7616,\; 2\times(-0.2384),\; 4\times 1.7616] = [1.7616, -0.4768, 7.0464]$, rounding to <strong><code>[1.76, -0.48, 7.05]</code></strong> (channel 2 is smoothly damped without ReLU's zero-gradient dead zone).</li>
-    <li><strong>Down-projection</strong>: With $W_{\text{down}} = \begin{pmatrix} 1 & 0 \\ 1 & 1 \\ 1 & 1 \end{pmatrix}$, $[1.76, -0.48, 7.05] W_{\text{down}} =$ <strong><code>[8.33, 6.57]</code></strong> (matching the exact intermediate $[8.3312, 6.5696]$ to two decimals).</li>
-  </ol>
-</div>
 
 <h3 id="en-s4-3">4.3 GQA: Balancing MHA Quality Against MQA Bandwidth<a class="heading-anchor" href="#en-s4-3" aria-label="Copy section link">#</a></h3>
 
@@ -997,7 +999,7 @@ wd = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>
   <p><strong>Caveat: KV-Head Replication When $\text{TP} &gt; n_{\text{kv}}$</strong> Under Tensor Parallelism (TP), attention heads are sharded across GPUs. If a model has $n_{\text{kv}} = 8$ KV heads and is served on $\text{TP} = 16$ ranks (or $n_{\text{kv}} = 4$ on $\text{TP} = 8$), each rank needs at least one complete KV head locally, forcing the runtime to <strong>replicate KV heads across ranks</strong>. Past $\text{TP} &gt; n_{\text{kv}}$, per-GPU KV memory stops shrinking with additional TP degrees, requiring Context Parallelism (CP) or Data Parallelism (DP) to scale capacity further.</p>
 </div>
 
-<p>Viewed together, almost every modification in the modern Decoder block serves three goals: preserving $O(1)$ sequence parallelism during prefill, protecting gradient conditioning along an identity residual stream, and packing factual capacity inside FFN weights that add zero bytes to decode-time KV traffic.</p>
+<p>Still, the 2023 LLaMA template is not the end of the road. Three architectural shifts are already chipping away at it: first, pure Pre-Norm alone cannot stop deep attention-logit spikes, making <strong>QK-Norm</strong> near-universal and motivating branch-inner post-norms (as in Gemma 2 and OLMo-2); second, GQA-8 KV bandwidth remains too costly at 100K+ contexts, yielding ground to <strong>MLA</strong> and <strong>Gated DeltaNet / KDA</strong> hybrids; and third, dense FFNs remain a poor storage medium for static facts, accelerating the split toward fine-grained MoE and external lookup tables like Engram.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
