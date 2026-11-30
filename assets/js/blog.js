@@ -197,12 +197,6 @@
           "en": "Can a 0.6B Model Solve the Millennium Prize?"
       },
       {
-          "slug": "llm-as-unified-model",
-          "series": "essays",
-          "zh": "为什么 LLM 才是真正的统一模型，以及三个仍值得投入的方向",
-          "en": "Why LLMs Are the Real Unified Model (and Three Directions Still Worth Exploring)"
-      },
-      {
           "slug": "modern-decoder-block",
           "series": "llm-arch",
           "zh": "现代 LLM 为什么收敛成这套结构：Pre-Norm、RMSNorm、SwiGLU 与 GQA",

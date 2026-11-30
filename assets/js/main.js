@@ -1453,15 +1453,6 @@
       },
       {
         group: 'Writing',
-        title: 'Why LLMs Are the Real Unified Model (and Three Directions Still Worth Exploring)',
-        hint: 'Nov 2026 · Essay',
-        keywords: 'llm unified model scale arch systems co-design agentic environments evals data product domain building 为什么llm才是真正的统一模型',
-        run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/llm-as-unified-model/' + (zh ? '?lang=zh' : '');
-        }
-      },
-      {
-        group: 'Writing',
         title: 'Can a 0.6B Model Solve the Millennium Prize?',
         hint: 'Oct 2026 · Essay',
         keywords: 'millennium prize symbolic vision pixelbench 0.6b模型能解决千禧年难题吗',
