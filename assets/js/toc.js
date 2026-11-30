@@ -1,9 +1,16 @@
-// 目录高亮与全端可收起交互：宽屏左侧固定栏（可收起/恢复）+ 窄屏顶部折叠块与悬浮抽屉。
+// 全端统一可收起侧边目录：
+// - >= 64rem (1024px+)：左侧固定停靠栏，支持一键收起/恢复（状态跨篇持久化）
+// - < 64rem（窄分屏 / 手机）：保留文首折叠目录为无 JS 兜底；JS 启用后由顶栏与左下角按钮从左侧滑出侧边目录
 (function () {
   var rails = Array.prototype.slice.call(document.querySelectorAll('.toc-side'));
   if (!rails.length) return;
 
+  var rootEl = document.documentElement;
+  rootEl.classList.add('has-side-toc-js');
+
   var STORAGE_KEY = 'blog-toc-collapsed';
+  var mqDesktop = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 64rem)') : null;
+
   var LIST_ICON =
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.5" cy="4" r="0.8" fill="currentColor" stroke="none"/>' +
@@ -11,14 +18,15 @@
   var COLLAPSE_ICON =
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg>';
-  var CLOSE_ICON =
-    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">' +
-    '<path d="M4 4l8 8M12 4l-8 8"/></svg>';
 
   var LABELS = {
-    zh: { title: '目录', collapse: '收起目录', expand: '展开目录', close: '关闭目录' },
-    en: { title: 'Contents', collapse: 'Collapse contents', expand: 'Show contents', close: 'Close contents' }
+    zh: { title: '目录', collapse: '收起侧边目录', expand: '展开侧边目录', open: '打开侧边目录' },
+    en: { title: 'Contents', collapse: 'Collapse sidebar', expand: 'Show sidebar', open: 'Open contents' }
   };
+
+  function isDesktop() {
+    return mqDesktop ? mqDesktop.matches : window.innerWidth >= 1024;
+  }
 
   function activeRail() {
     for (var i = 0; i < rails.length; i++) {
@@ -30,7 +38,7 @@
   function currentLang() {
     var rail = activeRail();
     if (rail && rail.getAttribute('data-lang-content') === 'zh') return 'zh';
-    if (document.documentElement.lang === 'zh-CN') return 'zh';
+    if (rootEl.lang === 'zh-CN') return 'zh';
     return 'en';
   }
 
@@ -44,9 +52,10 @@
 
   var sideButtons = [];
   var isCollapsed = readCollapsed();
-  if (isCollapsed) document.documentElement.classList.add('toc-collapsed');
+  if (isCollapsed) rootEl.classList.add('toc-collapsed');
+  var isDrawerOpen = false;
 
-  // 为中英文桌面侧栏注入“标题 + 收起按钮”
+  // 1. 为中英文 .toc-side 侧边栏注入“标题 + 收起按钮”
   rails.forEach(function (rail) {
     var railLang = rail.getAttribute('data-lang-content') === 'zh' ? 'zh' : 'en';
     var l = LABELS[railLang];
@@ -67,16 +76,30 @@
     btn.setAttribute('aria-expanded', String(!isCollapsed));
     btn.innerHTML = COLLAPSE_ICON;
     btn.addEventListener('click', function () {
-      setDesktopCollapsed(true);
+      if (isDesktop()) setDesktopCollapsed(true);
+      else setDrawerOpen(false);
     });
 
     head.appendChild(title);
     head.appendChild(btn);
     rail.insertBefore(head, rail.firstChild);
     sideButtons.push(btn);
+
+    // 窄屏下点击侧边栏链接后自动收起抽屉
+    rail.addEventListener('click', function (e) {
+      if (isDesktop() || !isDrawerOpen) return;
+      var t = e.target;
+      while (t && t !== rail) {
+        if (t.tagName === 'A') {
+          setDrawerOpen(false);
+          return;
+        }
+        t = t.parentNode;
+      }
+    });
   });
 
-  // 桌面收起后的恢复胶囊按钮
+  // 2. 桌面端收起后的左上角恢复按钮
   var desktopFab = document.createElement('button');
   desktopFab.type = 'button';
   desktopFab.className = 'toc-fab toc-fab-desktop';
@@ -87,114 +110,83 @@
   });
   document.body.appendChild(desktopFab);
 
-  // 窄屏 / 手机端滚动后出现的悬浮目录胶囊与可收起抽屉
+  // 3. 窄屏 / 手机端顶栏入口按钮（首屏立即可见）与左下角滚动入口 + 遮罩
+  var crumbBtn = document.createElement('button');
+  crumbBtn.type = 'button';
+  crumbBtn.className = 'toc-crumb-btn';
+  crumbBtn.setAttribute('aria-expanded', 'false');
+  crumbBtn.innerHTML = LIST_ICON + '<span class="toc-crumb-label"></span>';
+  crumbBtn.addEventListener('click', function () {
+    setDrawerOpen(!isDrawerOpen);
+  });
+
+  var crumbs = document.querySelector('.crumbs');
+  var themeBtn = document.getElementById('theme-toggle');
+  if (crumbs) {
+    if (themeBtn && themeBtn.parentNode === crumbs) {
+      crumbs.insertBefore(crumbBtn, themeBtn);
+    } else {
+      crumbs.appendChild(crumbBtn);
+    }
+  }
+
   var mobileFab = document.createElement('button');
   mobileFab.type = 'button';
   mobileFab.className = 'toc-fab toc-fab-mobile';
   mobileFab.setAttribute('aria-expanded', 'false');
-  mobileFab.setAttribute('aria-controls', 'toc-drawer');
   mobileFab.innerHTML = LIST_ICON + '<span class="toc-fab-label"></span>';
+  mobileFab.addEventListener('click', function () {
+    setDrawerOpen(!isDrawerOpen);
+  });
   document.body.appendChild(mobileFab);
 
   var backdrop = document.createElement('div');
   backdrop.className = 'toc-drawer-backdrop';
   backdrop.hidden = true;
+  backdrop.addEventListener('click', function () {
+    setDrawerOpen(false);
+  });
   document.body.appendChild(backdrop);
 
-  var drawer = document.createElement('aside');
-  drawer.id = 'toc-drawer';
-  drawer.className = 'toc toc-drawer';
-  drawer.setAttribute('role', 'dialog');
-  drawer.setAttribute('aria-modal', 'false');
-  drawer.hidden = true;
-
-  var drawerHead = document.createElement('div');
-  drawerHead.className = 'toc-drawer-head';
-  var drawerTitle = document.createElement('span');
-  drawerTitle.className = 'toc-drawer-title';
-  var drawerClose = document.createElement('button');
-  drawerClose.type = 'button';
-  drawerClose.className = 'toc-drawer-close';
-  drawerClose.innerHTML = CLOSE_ICON;
-  drawerHead.appendChild(drawerTitle);
-  drawerHead.appendChild(drawerClose);
-
-  var drawerBody = document.createElement('div');
-  drawerBody.className = 'toc-drawer-body';
-
-  drawer.appendChild(drawerHead);
-  drawer.appendChild(drawerBody);
-  document.body.appendChild(drawer);
-
-  var currentHref = '';
+  function syncExpandedAttrs() {
+    var expanded = isDesktop() ? !isCollapsed : isDrawerOpen;
+    sideButtons.forEach(function (btn) {
+      btn.setAttribute('aria-expanded', String(expanded));
+    });
+    desktopFab.setAttribute('aria-expanded', String(!isCollapsed));
+    crumbBtn.setAttribute('aria-expanded', String(isDrawerOpen));
+    mobileFab.setAttribute('aria-expanded', String(isDrawerOpen));
+  }
 
   function setDesktopCollapsed(collapsed) {
     isCollapsed = collapsed;
-    document.documentElement.classList.toggle('toc-collapsed', collapsed);
+    rootEl.classList.toggle('toc-collapsed', collapsed);
     writeCollapsed(collapsed);
-    sideButtons.forEach(function (btn) {
-      btn.setAttribute('aria-expanded', String(!collapsed));
-    });
-    desktopFab.setAttribute('aria-expanded', String(!collapsed));
-  }
-
-  function renderDrawerBody() {
-    drawerBody.innerHTML = '';
-    var rail = activeRail();
-    var ol = rail ? rail.querySelector('ol') : null;
-    if (!ol) return;
-    var cloned = ol.cloneNode(true);
-    cloned.querySelectorAll('a.active').forEach(function (a) { a.classList.remove('active'); });
-    if (currentHref) {
-      var activeLink = cloned.querySelector('a[href="' + currentHref + '"]');
-      if (activeLink) activeLink.classList.add('active');
-    }
-    drawerBody.appendChild(cloned);
+    syncExpandedAttrs();
   }
 
   function syncMobileFabVisibility() {
-    var show = !drawer.hidden || window.scrollY > 200;
+    var show = !isDesktop() && !isDrawerOpen && window.scrollY > 120;
     mobileFab.classList.toggle('is-visible', show);
   }
 
-  function openDrawer() {
-    renderDrawerBody();
-    drawer.hidden = false;
-    backdrop.hidden = false;
-    mobileFab.setAttribute('aria-expanded', 'true');
+  function setDrawerOpen(open) {
+    isDrawerOpen = !!open && !isDesktop();
+    rootEl.classList.toggle('toc-drawer-open', isDrawerOpen);
+    backdrop.hidden = !isDrawerOpen;
+    syncExpandedAttrs();
     syncMobileFabVisibility();
-    var activeItem = drawerBody.querySelector('a.active');
-    if (activeItem && typeof activeItem.scrollIntoView === 'function') {
-      activeItem.scrollIntoView({ block: 'nearest' });
-    }
-  }
-
-  function closeDrawer() {
-    if (drawer.hidden) return;
-    drawer.hidden = true;
-    backdrop.hidden = true;
-    mobileFab.setAttribute('aria-expanded', 'false');
-    syncMobileFabVisibility();
-  }
-
-  mobileFab.addEventListener('click', function () {
-    if (drawer.hidden) openDrawer();
-    else closeDrawer();
-  });
-  drawerClose.addEventListener('click', closeDrawer);
-  backdrop.addEventListener('click', closeDrawer);
-  drawerBody.addEventListener('click', function (e) {
-    var t = e.target;
-    while (t && t !== drawerBody) {
-      if (t.tagName === 'A') {
-        closeDrawer();
-        return;
+    if (isDrawerOpen) {
+      var rail = activeRail();
+      var activeLink = rail ? rail.querySelector('a.active') : null;
+      if (activeLink && typeof activeLink.scrollIntoView === 'function') {
+        activeLink.scrollIntoView({ block: 'nearest' });
       }
-      t = t.parentNode;
     }
-  });
+  }
+
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && !drawer.hidden) closeDrawer();
+    if (e.key === 'Escape' && isDrawerOpen) setDrawerOpen(false);
   });
 
   function syncLangLabels() {
@@ -203,19 +195,15 @@
     desktopFab.setAttribute('aria-label', l.expand);
     desktopFab.setAttribute('title', l.expand);
 
+    crumbBtn.querySelector('.toc-crumb-label').textContent = l.title;
+    crumbBtn.setAttribute('aria-label', l.open);
+    crumbBtn.setAttribute('title', l.open);
+
     mobileFab.querySelector('.toc-fab-label').textContent = l.title;
-    mobileFab.setAttribute('aria-label', l.title);
-    mobileFab.setAttribute('title', l.title);
-
-    drawer.setAttribute('aria-label', l.title);
-    drawerTitle.textContent = l.title;
-    drawerClose.setAttribute('aria-label', l.close);
-    drawerClose.setAttribute('title', l.close);
-
-    if (!drawer.hidden) renderDrawerBody();
+    mobileFab.setAttribute('aria-label', l.open);
+    mobileFab.setAttribute('title', l.open);
   }
 
-  // 收集当前可见目录中的锚点元素
   function collect() {
     var rail = activeRail();
     var out = [];
@@ -233,6 +221,7 @@
   var rafPending = false;
   function update() {
     rafPending = false;
+    if (isDesktop() && isDrawerOpen) setDrawerOpen(false);
     syncMobileFabVisibility();
     var items = collect();
     if (!items.length) return;
@@ -241,16 +230,15 @@
       if (items[i].el.getBoundingClientRect().top < 130) cur = items[i];
       else break;
     }
-    // 页面已滚到底时，最后几节顶不到上沿，直接高亮最后一项
     if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
       cur = items[items.length - 1];
     }
-    currentHref = cur ? cur.link.getAttribute('href') : '';
+    var href = cur ? cur.link.getAttribute('href') : '';
     document.querySelectorAll('.toc a.active').forEach(function (a) {
       a.classList.remove('active');
     });
-    if (currentHref) {
-      document.querySelectorAll('.toc a[href="' + currentHref + '"]').forEach(function (a) {
+    if (href) {
+      document.querySelectorAll('.toc a[href="' + href + '"]').forEach(function (a) {
         a.classList.add('active');
       });
     }
@@ -266,6 +254,7 @@
   window.addEventListener('resize', scheduleUpdate, { passive: true });
   window.addEventListener('load', function () {
     syncLangLabels();
+    syncExpandedAttrs();
     scheduleUpdate();
   });
   window.addEventListener('langchange', function () {
@@ -274,6 +263,7 @@
   });
   document.addEventListener('DOMContentLoaded', function () {
     syncLangLabels();
+    syncExpandedAttrs();
     scheduleUpdate();
   });
 
@@ -285,5 +275,6 @@
   }
 
   syncLangLabels();
+  syncExpandedAttrs();
   update();
 })();
