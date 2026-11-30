@@ -996,6 +996,29 @@
     }
   })();
 
+  /* 7b. Craft Lab (Symbolic Vision) collapse / expand toggle */
+  (function () {
+    var lab = document.getElementById('craft-lab');
+    var btn = document.getElementById('craft-lab-toggle');
+    var body = document.getElementById('craft-lab-body');
+    var presets = document.getElementById('craft-lab-presets');
+    var label = btn ? btn.querySelector('[data-craft-label]') : null;
+    if (!lab || !btn || !body) return;
+
+    function setExpanded(expanded) {
+      body.hidden = !expanded;
+      if (presets) presets.hidden = !expanded;
+      lab.classList.toggle('is-collapsed', !expanded);
+      btn.setAttribute('aria-expanded', String(expanded));
+      if (label) label.textContent = expanded ? 'Collapse' : 'Expand';
+    }
+
+    btn.addEventListener('click', function () {
+      setExpanded(btn.getAttribute('aria-expanded') !== 'true');
+      playTick('click');
+    });
+  })();
+
   /* 8. Sonner 风格悬浮 Toast & 复制邮箱行内反馈 */
   var showToast = (function () {
     var region = document.getElementById('toast-region');
@@ -1426,6 +1449,15 @@
         keywords: 'ple scone stem engram moe looplm n-gram hash pcie prefetch ddr5 adamw engram ple stem moe looplm pcie prefetch external memory inference systems 用外部查表代替 FFN 记忆：PLE、STEM、Engram 与 PCIe 预取边界',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/external-lookup-memory-ple-engram/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Why LLMs Are the Real Unified Model (and Three Directions Still Worth Exploring)',
+        hint: 'Nov 2026 · Essay',
+        keywords: 'llm unified model scale arch systems co-design agentic environments evals data product domain building 为什么llm才是真正的统一模型',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/llm-as-unified-model/' + (zh ? '?lang=zh' : '');
         }
       },
       {
