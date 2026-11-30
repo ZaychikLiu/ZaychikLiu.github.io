@@ -9,12 +9,12 @@
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
   <title>Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode · Feiyang Liu</title>
-  <meta name="description" content="Reconciling decimal parameter footprints against binary PyTorch GiB allocation, sizing 2T MoE across TP/EP/DCP and PD disaggregation, mapping 3-regime KV…">
+  <meta name="description" content="SI decimal vs binary GiB allocation, 2T MoE TP/EP sharding, 3-regime KV crossovers, and the L2 limit on looped decode.">
   <meta name="author" content="Feiyang Liu">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Feiyang Liu">
   <meta property="og:title" content="Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode">
-  <meta property="og:description" content="Reconciling decimal parameter footprints against binary PyTorch GiB allocation, sizing 2T MoE across TP/EP/DCP and PD disaggregation, mapping 3-regime KV…">
+  <meta property="og:description" content="SI decimal vs binary GiB allocation, 2T MoE TP/EP sharding, 3-regime KV crossovers, and the L2 limit on looped decode.">
   <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/llm-memory-arithmetic-and-loop-bandwidth/">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/llm-memory-arithmetic-and-loop-bandwidth.png">
   <meta property="og:image:width" content="1200">
@@ -30,7 +30,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@ZaychikLFY">
   <meta name="twitter:title" content="Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode">
-  <meta name="twitter:description" content="Reconciling decimal parameter footprints against binary PyTorch GiB allocation, sizing 2T MoE across TP/EP/DCP and PD disaggregation, mapping 3-regime KV…">
+  <meta name="twitter:description" content="SI decimal vs binary GiB allocation, 2T MoE TP/EP sharding, 3-regime KV crossovers, and the L2 limit on looped decode.">
   <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/llm-memory-arithmetic-and-loop-bandwidth.png">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/llm-memory-arithmetic-and-loop-bandwidth/">
   <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130d">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130e">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode", "alternativeHeadline": "大模型推理显存算术：TP/EP 分片、KV 交叉点与循环解码带宽", "description": "Reconciling decimal parameter footprints against binary PyTorch GiB allocation, sizing 2T MoE across TP/EP/DCP and PD disaggregation, mapping 3-regime KV crossover points, and deriving the L2-eviction bound on batch-1 looped decoding.", "datePublished": "2026-11-28T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/llm-memory-arithmetic-and-loop-bandwidth/"}, "image": ["https://zaychikliu.github.io/assets/img/og/llm-memory-arithmetic-and-loop-bandwidth.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Memory Math", "TP/EP", "KV Cache", "HBM Bandwidth"]}</script>
 </head>
 <body>
@@ -51,7 +51,7 @@
   <header class="post-head">
     <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
     <h1 id="post-title">Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode</h1>
-    <p class="post-meta" data-date-en="28 November 2026" data-date-zh="2026 年 11 月 28 日" data-updated-en="Updated Nov 30, 2026" data-updated-zh="更新于 2026 年 11 月 30 日" data-read-en="11 min read" data-read-zh="约 11 分钟"><time datetime="2026-11-28">28 November 2026</time> · Updated Nov 30, 2026 · 11 min read</p>
+    <p class="post-meta" data-date-en="28 November 2026" data-date-zh="2026 年 11 月 28 日" data-updated-en="Updated Nov 30, 2026" data-updated-zh="更新于 2026 年 11 月 30 日" data-read-en="11 min read" data-read-zh="约 12 分钟"><time datetime="2026-11-28">28 November 2026</time> · Updated Nov 30, 2026 · 11 min read</p>
     <div class="lang-switch" role="group" aria-label="Article language">
       <button type="button" data-lang="en" aria-pressed="true">English</button>
       <button type="button" data-lang="zh" aria-pressed="false">中文</button>
@@ -127,7 +127,7 @@
 
 <p>$$1\text{ GB} \approx \mathbf{0.9313\text{ GiB}}, \qquad 1\text{ TB} \approx \mathbf{0.9095\text{ TiB}}$$</p>
 
-<p>这里有一个工程中极易记反的硬件事实：<strong>NVIDIA H100 <code>80 GB</code> 等数据中心 GPU 的 HBM 颗粒本身按二进制规格组织（5 颗 16 GiB 堆栈），在 <code>nvidia-smi</code> 中实际报告的可用容量约为 <code>~79.65 GiB</code>（8 卡整机约 <code>~637.2 GiB</code>，扣除的是 ECC 与固件保留开销，而非 <code>74.5 GiB</code> 或 <code>596 GiB</code>）</strong>。十进制 SI 与二进制 IEC 之间 $6.9\%\text{–}9.1\%$ 的换算差，真正产生误差的地方在<strong>按十进制“十亿<span class="math-paren">（$10^9$）</span>”标注的模型参数体积</strong>与<strong>按十进制标称的 NVMe SSD / InfiniBand 网络 / HBM 带宽（如 <code>3.35 TB/s</code>）</strong>在进入 PyTorch <code>GiB</code>/<code>TiB</code> 分配器时：</p>
+<p>这里有一个工程中极易记反的硬件事实：<strong>NVIDIA H100 <code>80 GB</code> 等数据中心 GPU 的 HBM 颗粒本身按二进制规格组织（5 颗 16 GiB 堆栈），在 <code>nvidia-smi</code> 中实际报告的可用容量约为 <code>~79.65 GiB</code>（8 卡整机约 <code>~637.2 GiB</code>，扣除的是 ECC 与固件保留开销，而非 <code>74.5 GiB</code> 或 <code>596 GiB</code>）</strong>。十进制 SI 与二进制 IEC 之间 $6.9\%\text{–}9.1\%$ 的换算差，真正容易出错的，是<strong>按十进制<span class="math-paren">（$10^9$）</span>标注的参数体积</strong>与<strong>十进制标称的 NVMe / InfiniBand / HBM 带宽（如 <code>3.35 TB/s</code>）</strong>进入 PyTorch <code>GiB</code>/<code>TiB</code> 分配器时的换算：</p>
 
 <ul>
   <li><strong>LLaMA-3 8.03B（BF16，$2\text{ B/param}$）</strong>：十进制权重为 $8.03 \times 10^9 \times 2 = \mathbf{16.06\text{ GB}}$，折合 PyTorch CUDA 二进制分配为 <strong>$14.96\text{ GiB}$</strong>（按精细预算须以 $14.96\text{ GiB}$ 而非粗糙的 $15.0\text{ GiB}$ 核算）。</li>
@@ -150,7 +150,7 @@
 <p>按照 DeepMind <a href="https://jax-ml.github.io/scaling-book/" target="_blank" rel="noopener"><em>Scaling Book</em></a> 的分布式通信估算框架，多卡并行还伴随三项明确的通信时间项：</p>
 
 <ol>
-  <li><strong>TP 域 NVLink <code>AllReduce</code></strong>：每个 Transformer 完整层在注意力输出投影与 MLP 下投影后各触发 1 次 <code>AllReduce</code>（共 2 次，每次拆为 ReduceScatter + AllGather）。在单向带宽为 $\mathrm{BW}_{\text{NVLink}}$ 的 $T_p$ 卡域内，每层通信时间下界为：</li>
+  <li><strong>TP 域 NVLink <code>AllReduce</code></strong>：每个 Transformer 完整层在注意力输出投影与 MLP 下投影后各触发 1 次 <code>AllReduce</code>（共 2 次，每次拆为 ReduceScatter + AllGather）。在单向带宽为 $\mathrm{BW}_{\text{NVLink}}$ 的 $T_p$ 卡域内，记单元素激活字节宽为 $b_a$，每层通信时间下界为：</li>
 </ol>
 
 <p>$$t_{\text{AR, layer}} = 2 \cdot \frac{T_p - 1}{T_p} \cdot \frac{B \cdot d \cdot b_a}{\mathrm{BW}_{\text{NVLink}}} \times 2$$</p>
@@ -256,13 +256,13 @@
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/deepseekv3-2024-arch.png" alt="原论文图（DeepSeek-AI, 2024, Fig. 2）：DeepSeek-V3 基础架构，由包含共享与路由专家的 DeepSeekMoE 与低秩压缩推理 KV 缓存的多头潜在注意力 MLA 组成（arXiv:2412.19437）。" width="1400" height="1127" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/deepseekv3-2024-arch.png" alt="原论文图（DeepSeek-AI, 2024, Fig. 2）：DeepSeek-V3 基础架构，由包含共享与路由专家的 DeepSeekMoE 与低秩压缩推理 KV 缓存的多头潜在注意力 MLA 组成（arXiv:2412.19437）。" width="1400" height="1127" style="aspect-ratio: 1400 / 1127;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
   </div>
   <figcaption><strong>图 2</strong>：DeepSeek-V3 基础架构，由包含共享与路由专家的 DeepSeekMoE 与低秩压缩推理 KV 缓存的多头潜在注意力 MLA 组成（<a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a>）。（原论文 DeepSeek-AI, 2024, Fig. 2）</figcaption>
 </figure>
 
-<p>结合图 1 可以把公式里的符号直接对上硬件缓存实体：在右下方的 <strong>MLA</strong> 模块中，输入隐状态 $h_t$ 被下投影为低维潜在向量 $c_t^{KV}$（对应 $d_c = 512$），再与解耦位置编码键向量 $k_t^R$（对应 $d_R = 64$）拼接——图中特意用斜线阴影标出的 <strong><code>Cached During Inference</code></strong> 圆圈正是 $c_t^{KV}$ 与 $k_t^R$，每层每 token 仅缓存这 <strong>$d_c + d_R = 576$ 维</strong>（等价于 $2.25$ 个 $128$ 维双向 KV 头），而不落盘上投影展开后的多头键 $k_{t,i}^C$ 与值 $v_{t,i}^C$；右上方的 <strong>DeepSeekMoE</strong> 则将绿色共享专家与蓝色 Top-$K_r$ 路由专家并联求和，对应第 2 节中的稀疏专家分片结构。</p>
+<p>结合上方 DeepSeek-V3 原论文架构图，可以把公式里的符号直接对上硬件缓存实体：在右下方的 <strong>MLA</strong> 模块中，输入隐状态 $h_t$ 被下投影为低维潜在向量 $c_t^{KV}$（对应 $d_c = 512$），再与解耦位置编码键向量 $k_t^R$（对应 $d_R = 64$）拼接——图中特意用斜线阴影标出的 <strong><code>Cached During Inference</code></strong> 圆圈正是 $c_t^{KV}$ 与 $k_t^R$，每层每 token 仅缓存这 <strong>$d_c + d_R = 576$ 维</strong>（等价于 $2.25$ 个 $128$ 维双向 KV 头），而不落盘上投影展开后的多头键 $k_{t,i}^C$ 与值 $v_{t,i}^C$；右上方的 <strong>DeepSeekMoE</strong> 则将绿色共享专家与蓝色 Top-$K_r$ 路由专家并联求和，对应第 2 节中的稀疏专家分片结构。</p>
 
 <p>当上下文拓展至二进制 <strong>$300\text{ Ki} = 307{,}200\text{ tokens}$</strong>（$B=1$，头维 $d_{\text{head}}=128$）时，单层单个 KV 头在 BF16 下占据 $2\times 307{,}200\times 128\times 2 \approx \mathbf{0.1465\text{ GiB}}$，由此可记住一条快速心算公式：</p>
 
@@ -285,13 +285,13 @@
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/ainslie2023-gqa-speed.png" alt="原论文图（Ainslie et al., 2023, Fig. 6）：GQA-XXL 在不同分组数下的单样本推理耗时，对比 MHA、GQA 与 MQA 在 KV Cache 读取带宽上的节省效果（arXiv:2305.13245）。" width="759" height="459" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/ainslie2023-gqa-speed.png" alt="原论文图（Ainslie et al., 2023, Fig. 6）：GQA-XXL 在不同分组数下的单样本推理耗时，对比 MHA、GQA 与 MQA 在 KV Cache 读取带宽上的节省效果（arXiv:2305.13245）。" width="759" height="459" style="aspect-ratio: 759 / 459;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
   </div>
   <figcaption><strong>图 3</strong>：GQA-XXL 在不同分组数下的单样本推理耗时，对比 MHA、GQA 与 MQA 在 KV Cache 读取带宽上的节省效果（<a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">arXiv:2305.13245</a>）。（原论文 Ainslie et al., 2023, Fig. 6）</figcaption>
 </figure>
 
-<p>图 2 直观验证了 KV 读取流量对解码延时的主导效应：在 1 到 8 组（GQA-4 / GQA-8）区间内，蓝色 GQA 曲线的单样本耗时几乎贴着橙色 MQA 下界（约 $0.6\text{ s}$），直到分组数拉高到 32 与 64（退化回红色 MHA 虚线）才陡升至近 $2.4\text{ s}$——说明在带宽受限的推理期，压缩 $\kappa$ 直接转化为端到端延迟下降。</p>
+<p>上方 GQA 解码延迟曲线直观验证了 KV 读取流量对延迟的主导效应：在 1 到 8 组（GQA-4 / GQA-8）区间内，蓝色 GQA 曲线的单样本耗时几乎贴着橙色 MQA 下界（约 $0.6\text{ s}$），直到分组数拉高到 32 与 64（退化回红色 MHA 虚线）才陡升至近 $2.4\text{ s}$——说明在带宽受限的推理期，压缩 $\kappa$ 直接转化为端到端延迟下降。</p>
 
 <figure class="tb-lab vram-lab-widget" data-lang-lab="zh">
       <div class="tb-lab-head">
@@ -481,7 +481,7 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 <p>Following the distributed communication accounting in DeepMind's <a href="https://jax-ml.github.io/scaling-book/" target="_blank" rel="noopener"><em>Scaling Book</em></a>, multi-GPU partitioning also introduces three concrete network/interconnect terms:</p>
 
 <ol>
-  <li><strong>TP NVLink <code>AllReduce</code></strong>: Each Transformer layer executes two <code>AllReduce</code> barriers (after Attention output projection and MLP down projection), each decomposing into ReduceScatter + AllGather. Across $T_p$ ranks over NVLink of unidirectional bandwidth $\mathrm{BW}_{\text{NVLink}}$, per-layer transfer time is:</li>
+  <li><strong>TP NVLink <code>AllReduce</code></strong>: Each Transformer layer executes two <code>AllReduce</code> barriers (after Attention output projection and MLP down projection), each decomposing into ReduceScatter + AllGather. Across $T_p$ ranks over NVLink of unidirectional bandwidth $\mathrm{BW}_{\text{NVLink}}$, letting $b_a$ denote activation bytes per element, per-layer transfer time is:</li>
 </ol>
 
 <p>$$t_{\text{AR, layer}} = 2 \cdot \frac{T_p - 1}{T_p} \cdot \frac{B \cdot d \cdot b_a}{\mathrm{BW}_{\text{NVLink}}} \times 2$$</p>
@@ -587,13 +587,13 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/deepseekv3-2024-arch.png" alt="Original figure (DeepSeek-AI, 2024, Fig. 2): DeepSeek-V3 basic architecture combining DeepSeekMoE (shared plus routed experts) and Multi-Head Latent Attention (MLA) with compressed inference KV cache (arXiv:2412.19437)." width="1400" height="1127" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/deepseekv3-2024-arch.png" alt="Original figure (DeepSeek-AI, 2024, Fig. 2): DeepSeek-V3 basic architecture combining DeepSeekMoE (shared plus routed experts) and Multi-Head Latent Attention (MLA) with compressed inference KV cache (arXiv:2412.19437)." width="1400" height="1127" style="aspect-ratio: 1400 / 1127;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
   </div>
   <figcaption><strong>Figure 2</strong>: DeepSeek-V3 basic architecture combining DeepSeekMoE (shared plus routed experts) and Multi-Head Latent Attention (MLA) with compressed inference KV cache (<a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a>). (Source: DeepSeek-AI, 2024, Fig. 2)</figcaption>
 </figure>
 
-<p>Walking through Figure 1 ties the equations directly to the tensor diagram: in the bottom <strong>MLA</strong> panel, input hidden states $h_t$ down-project to a shared low-rank latent $c_t^{KV}$ <span class="math-paren">($d_c = 512$)</span> alongside a decoupled RoPE key $k_t^R$ <span class="math-paren">($d_R = 64$)</span>. The hatched <strong><code>Cached During Inference</code></strong> circles mark exactly $c_t^{KV}$ and $k_t^R$, meaning each token stores only <strong>$d_c + d_R = 576$ dimensions</strong> (equivalent to $2.25$ 128-D K/V head pairs) instead of materializing expanded per-head keys $k_{t,i}^C$ and values $v_{t,i}^C$. The top <strong>DeepSeekMoE</strong> panel pairs green shared experts with blue Top-$K_r$ routed experts, illustrating the sparse FFN split from Section 2.</p>
+<p>Walking through the DeepSeek-V3 architecture diagram above ties the equations directly to the tensor layout: in the bottom <strong>MLA</strong> panel, input hidden states $h_t$ down-project to a shared low-rank latent $c_t^{KV}$ <span class="math-paren">($d_c = 512$)</span> alongside a decoupled RoPE key $k_t^R$ <span class="math-paren">($d_R = 64$)</span>. The hatched <strong><code>Cached During Inference</code></strong> circles mark exactly $c_t^{KV}$ and $k_t^R$, meaning each token stores only <strong>$d_c + d_R = 576$ dimensions</strong> (equivalent to $2.25$ 128-D K/V head pairs) instead of materializing expanded per-head keys $k_{t,i}^C$ and values $v_{t,i}^C$. The top <strong>DeepSeekMoE</strong> panel pairs green shared experts with blue Top-$K_r$ routed experts, illustrating the sparse FFN split from Section 2.</p>
 
 <p>At binary <strong>$300\text{ Ki} = 307{,}200$ tokens</strong> ($B=1$, $d_{\text{head}}=128$), a single KV head in one layer costs $2\times 307{,}200\times 128\times 2 \approx \mathbf{0.1465\text{ GiB}}$ in BF16, yielding a fast mental-math rule:</p>
 
@@ -616,13 +616,13 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/ainslie2023-gqa-speed.png" alt="Original figure (Ainslie et al., 2023, Fig. 6): Inference time per sample on GQA-XXL across group counts, comparing MHA, GQA, and MQA KV-read bandwidth savings (arXiv:2305.13245)." width="759" height="459" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/ainslie2023-gqa-speed.png" alt="Original figure (Ainslie et al., 2023, Fig. 6): Inference time per sample on GQA-XXL across group counts, comparing MHA, GQA, and MQA KV-read bandwidth savings (arXiv:2305.13245)." width="759" height="459" style="aspect-ratio: 759 / 459;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
   </div>
   <figcaption><strong>Figure 3</strong>: Inference time per sample on GQA-XXL across group counts, comparing MHA, GQA, and MQA KV-read bandwidth savings (<a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">arXiv:2305.13245</a>). (Source: Ainslie et al., 2023, Fig. 6)</figcaption>
 </figure>
 
-<p>Figure 2 visualizes how KV-read bandwidth governs decode latency: between <code>groups = 1</code> and <code>8</code> (MQA to GQA-8), blue GQA latency hugs the orange MQA floor near <code>~0.6 s</code>, before climbing sharply at <code>32</code> and <code>64</code> groups to meet the dashed MHA ceiling near <code>~2.4 s</code>.</p>
+<p>The GQA latency curve above visualizes how KV-read bandwidth governs decode latency: between <code>groups = 1</code> and <code>8</code> (MQA to GQA-8), blue GQA latency hugs the orange MQA floor near <code>~0.6 s</code>, before climbing sharply at <code>32</code> and <code>64</code> groups to meet the dashed MHA ceiling near <code>~2.4 s</code>.</p>
 
 <figure class="tb-lab vram-lab-widget" data-lang-lab="en">
       <div class="tb-lab-head">
@@ -674,7 +674,7 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 
 <ul>
   <li><strong>Single <code>1× H200</code> (<code>141 GB</code> / <code>140.4 GiB</code> usable, <code>4.8 TB/s</code> peak)</strong>: fits <code>130.4 GiB</code> of weights on one GPU with ~<code>10 GiB</code> left for KV, giving a weight-only floor of $140\text{ GB} / 4.8\text{ TB/s} \approx \mathbf{29.2\text{ ms/tok}}$ (or <strong><code>30.3 ms/tok</code></strong> with <code>16K</code> BF16 KV = <code>5.37 GB</code>, landing around <code>34–38 ms/tok</code> at <code>80%–90%</code> sustained HBM3e bandwidth).</li>
-  <li><strong><code>TP=4</code> across <code>4× H100</code> (<code>318.6 GiB</code> total, <code>13.4 TB/s</code> aggregate HBM3)</strong>: lowers the theoretical weight-read floor to $140\text{ GB} / 13.4\text{ TB/s} \approx \mathbf{10.45\text{ ms/tok}}$ (<code>~12–13 ms/tok</code> sustained), <strong>minus</strong> the latency of 160 sequential NVLink <code>AllReduce</code> barriers across 80 layers.</li>
+  <li><strong><code>TP=4</code> across <code>4× H100</code> (<code>318.6 GiB</code> total, <code>13.4 TB/s</code> aggregate HBM3)</strong>: lowers the theoretical weight-read floor to $140\text{ GB} / 13.4\text{ TB/s} \approx \mathbf{10.45\text{ ms/tok}}$ (<code>~12–13 ms/tok</code> sustained), <strong>plus</strong> the latency of 160 sequential NVLink <code>AllReduce</code> barriers across 80 layers.</li>
 </ul>
 
 <p>The 14-line script below checks the 8B crossover, <code>1× H200</code> vs. <code>TP=4 H100</code> 70B decode times, and NVLink <code>AllReduce</code> byte transfer:</p>
@@ -865,9 +865,7 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       });
     });
     var qLang = new URLSearchParams(location.search).get('lang');
-    var savedLang = null;
-    try { savedLang = localStorage.getItem('lang'); } catch (e) {}
-    var initLang = qLang === 'zh' ? 'zh' : (qLang === 'en' ? 'en' : (savedLang === 'zh' ? 'zh' : 'en'));
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
     if (initLang === 'zh') show('zh', false);
   })();
 

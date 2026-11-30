@@ -9,12 +9,12 @@
   <script src="../../../assets/js/toc.js" defer></script>
   <script src="../../../assets/js/blog.js" defer></script>
   <title>Prefill Activation Memory and Chunked Prefill I/O · Feiyang Liu</title>
-  <meta name="description" content="Tracing operator lifetimes in a 70B 32K prefill (4.5–5.75 GiB SwiGLU peak), FlashAttention&#x27;s O(N²) elimination, and the exact inter-chunk HBM lower bound on…">
+  <meta name="description" content="Tracing 70B 32K prefill SwiGLU activation peaks, FlashAttention tiling, PagedAttention blocks, and 26x chunked weight rereads.">
   <meta name="author" content="Feiyang Liu">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Feiyang Liu">
   <meta property="og:title" content="Prefill Activation Memory and Chunked Prefill I/O">
-  <meta property="og:description" content="Tracing operator lifetimes in a 70B 32K prefill (4.5–5.75 GiB SwiGLU peak), FlashAttention&#x27;s O(N²) elimination, and the exact inter-chunk HBM lower bound on…">
+  <meta property="og:description" content="Tracing 70B 32K prefill SwiGLU activation peaks, FlashAttention tiling, PagedAttention blocks, and 26x chunked weight rereads.">
   <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/prefill-activations-and-chunked-io.png">
   <meta property="og:image:width" content="1200">
@@ -30,7 +30,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@ZaychikLFY">
   <meta name="twitter:title" content="Prefill Activation Memory and Chunked Prefill I/O">
-  <meta name="twitter:description" content="Tracing operator lifetimes in a 70B 32K prefill (4.5–5.75 GiB SwiGLU peak), FlashAttention&#x27;s O(N²) elimination, and the exact inter-chunk HBM lower bound on…">
+  <meta name="twitter:description" content="Tracing 70B 32K prefill SwiGLU activation peaks, FlashAttention tiling, PagedAttention blocks, and 26x chunked weight rereads.">
   <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/prefill-activations-and-chunked-io.png">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/">
   <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130d">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130e">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Prefill Activation Memory and Chunked Prefill I/O", "alternativeHeadline": "长上下文 Prefill 激活峰值与 Chunked Prefill 的访存代价", "description": "Tracing operator lifetimes in a 70B 32K prefill (4.5–5.75 GiB SwiGLU peak), FlashAttention's O(N²) elimination, and the exact inter-chunk HBM lower bound on quadratic history-KV rereads.", "datePublished": "2026-11-29T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/"}, "image": ["https://zaychikliu.github.io/assets/img/og/prefill-activations-and-chunked-io.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Prefill", "FlashAttention", "Chunked Prefill", "Activation Memory"]}</script>
 </head>
 <body>
@@ -111,7 +111,7 @@
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>即便 8 卡节点上已经为 70B 模型权重和 32K 上下文 KV 留出了充足空间，一旦突然接收一条 32K 长输入或同时调度多条并发长提示词的 <strong>Prefill</strong>（首字预填充，直接决定<strong>首字延迟 TTFT, Time-to-First-Token</strong>）阶段，推理进程依然时常发生显存溢出（OOM）。</p>
+<p>即便 8 卡节点上已经为 70B 模型权重和 32K 上下文 KV 留出了充足空间，服务一旦接到单条 32K 长提示词，或在 <strong>Prefill</strong>（首字预填充，直接决定<strong>首字延迟 TTFT, Time-to-First-Token</strong>）阶段并发处理多条长请求，进程依然时常发生显存溢出（OOM）。</p>
 
 <p>这类 OOM 并非来自逐词元平稳增长的 Decode 阶段，而是源自 Prefill 前向图里生命周期截然分离的两类显存占用：一类是在单个变换层前向计算完毕后即可立即释放归还分配器的<strong>瞬时激活张量（transient activations）</strong>，其峰值集中爆发在宽维度线性升维与注意分数中间缓冲区；另一类则是必须随提示词逐层累加并长期驻留至会话结束的<strong>持久 KV Cache</strong>。在代码仓库检索、工具调用轨迹等当代 Agent 工作负载中，输入与输出词元比例常达到 <strong><code>100:1</code> 乃至 <code>1000:1</code></strong>（重度 <code>Prefill:Decode</code> 倾斜），使 Prefill 阶段的内存峰值与访存成本成为系统瓶颈核心。工业界为压低瞬时峰值广泛启用的 <strong>Chunked Prefill（分块预填充）</strong>，本质上是以额外 HBM 访存流量换取工作显存峰值下降的结构交换。</p>
 
@@ -155,7 +155,7 @@
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/dao2022-flashattention.png" alt="原论文图（Dao et al., 2022, Fig. 1）：FlashAttention 利用 GPU SRAM–HBM 分块调度在片上完成注意力计算，避免将 N × N 注意力分数矩阵写入 HBM（arXiv:2205.14135）。" width="1353" height="540" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/dao2022-flashattention.png" alt="原论文图（Dao et al., 2022, Fig. 1）：FlashAttention 利用 GPU SRAM–HBM 分块调度在片上完成注意力计算，避免将 N × N 注意力分数矩阵写入 HBM（arXiv:2205.14135）。" width="1353" height="540" style="aspect-ratio: 1353 / 540;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
   </div>
   <figcaption><strong>图 1</strong>：FlashAttention 利用 GPU SRAM–HBM 分块调度在片上完成注意力计算，避免将 N × N 注意力分数矩阵写入 HBM（<a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">arXiv:2205.14135</a>）。（原论文 Dao et al., 2022, Fig. 1）</figcaption>
@@ -207,7 +207,7 @@
 
       <rect class="tz-warn" x="354" y="84" width="206" height="66" rx="9"/>
       <text class="tz-warn-text" x="457" y="108" text-anchor="middle" font-size="10.5">SwiGLU FFN 峰值</text>
-      <text class="tz-mono" x="457" y="128" text-anchor="middle" font-size="8.8">Gate+Up ~4.5–5.25 GiB (÷T_p)</text>
+      <text class="tz-mono" x="457" y="128" text-anchor="middle" font-size="8.8">Gate+Up ~4.5–5.75 GiB (÷T_p)</text>
 
       <path class="tz-edge-muted" d="M 457 150 L 457 174 L 257 174 L 257 150" marker-end="url(#c2f1-zh-arr-muted)"/>
       <text class="tz-sub" x="357" y="186" text-anchor="middle" font-size="8.5">逐层释放并复用</text>
@@ -237,7 +237,7 @@
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/agrawal2024-sarathi.png" alt="原论文图（Agrawal et al., 2024, Fig. 8）：Sarathi-Serve 将分块预填充与解码词元混批调度，相比 Orca 显著消除流水线气泡与生成停顿（arXiv:2403.02310）。" width="752" height="326" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/agrawal2024-sarathi.png" alt="原论文图（Agrawal et al., 2024, Fig. 8）：Sarathi-Serve 将分块预填充与解码词元混批调度，相比 Orca 显著消除流水线气泡与生成停顿（arXiv:2403.02310）。" width="752" height="326" style="aspect-ratio: 752 / 326;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
   </div>
   <figcaption><strong>图 3</strong>：Sarathi-Serve 将分块预填充与解码词元混批调度，相比 Orca 显著消除流水线气泡与生成停顿（<a href="https://arxiv.org/abs/2403.02310" target="_blank" rel="noopener">arXiv:2403.02310</a>）。（原论文 Agrawal et al., 2024, Fig. 8）</figcaption>
@@ -288,14 +288,14 @@ n_cross = (<span class="tok-num">2</span> * <span class="tok-num">140e9</span> /
 <p>在生产服务系统里，Chunked Prefill 的增量读写还与 <strong>PagedAttention</strong> 块表管理紧密耦合，并与另外两项基线技术分工互补：</p>
 
 <ul>
-  <li><strong>Chunked Prefill + PagedAttention 物理块写入</strong>：每次分块推进都会把新生成的 KV 向量按固定页大小写入非连续的物理 GPU DRAM 块中。如图 3 所示，vLLM 的 <strong>PagedAttention</strong>（Kwon et al., 2023，<code>arXiv:2309.06180</code>）通过 <code>Block Table</code> 将请求 A 的逻辑块（<code>Block 0, 1, 2</code>）动态映射到离散物理块（<code>Block 7, 1, 3</code>），并随 Prefill 分块与后续 Decode 词元逐步递增 <code># filled</code> 计数——将传统连续预分配高达 $60\%\text{–}80\%$ 的碎片浪费压缩至 <strong>$&lt;4\%$</strong>，带来 <strong>$2\text{–}4\times$</strong> 吞吐提升。</li>
+  <li><strong>Chunked Prefill + PagedAttention 物理块写入</strong>：每次分块推进都会把新生成的 KV 向量按固定页大小写入非连续的物理 GPU DRAM 块中。如下方 PagedAttention 示意图所示，vLLM 的 <strong>PagedAttention</strong>（Kwon et al., 2023，<code>arXiv:2309.06180</code>）通过 <code>Block Table</code> 将请求 A 的逻辑块（<code>Block 0, 1, 2</code>）动态映射到离散物理块（<code>Block 7, 1, 3</code>），并随 Prefill 分块与后续 Decode 词元逐步递增 <code># filled</code> 计数——将传统连续预分配高达 $60\%\text{–}80\%$ 的碎片浪费压缩至 <strong>$&lt;4\%$</strong>，带来 <strong>$2\text{–}4\times$</strong> 吞吐提升。</li>
   <li><strong>自动前缀缓存（APC / SGLang RadixAttention）</strong>：在多轮对话、共享系统提示词或代码库检索中，<strong>RadixAttention</strong>（Zheng et al., 2024，<code>arXiv:2312.07104</code>）以基数树复用已有前缀 KV，直接跳过匹配前缀的全部 Chunked Prefill 计算，从根源上消除相应的 $M\cdot M_W$ 权重与二次方 KV 重读。</li>
   <li><strong>PD 分离（Prefill-Decode Disaggregation）</strong>：将超长 Prefill 路由到专用计算节点，使 Decode 节点的 ITL 与 Prefill 完全隔离，从而不必通过切块混批换取平滑延迟；代价是两套集群各需常驻权重副本并承担跨节点 RDMA 传输 KV 的带宽开销（如 <code>400 Gbps</code> IB 传输 $10\text{ GiB}$ 约 $215\text{ ms}$）。</li>
 </ul>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/kwon2023-pagedattention.png" alt="原论文图（Kwon et al., 2023, Fig. 6）：vLLM PagedAttention 通过块表将逻辑 KV 块映射到非连续物理 GPU 显存块，减少长上下文与并发推理的显存碎片（arXiv:2309.06180）。" width="826" height="404" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/kwon2023-pagedattention.png" alt="原论文图（Kwon et al., 2023, Fig. 6）：vLLM PagedAttention 通过块表将逻辑 KV 块映射到非连续物理 GPU 显存块，减少长上下文与并发推理的显存碎片（arXiv:2309.06180）。" width="826" height="404" style="aspect-ratio: 826 / 404;" loading="lazy" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
   </div>
   <figcaption><strong>图 4</strong>：vLLM PagedAttention 通过块表将逻辑 KV 块映射到非连续物理 GPU 显存块，减少长上下文与并发推理的显存碎片（<a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arXiv:2309.06180</a>）。（原论文 Kwon et al., 2023, Fig. 6）</figcaption>
@@ -405,7 +405,7 @@ n_cross = (<span class="tok-num">2</span> * <span class="tok-num">140e9</span> /
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/dao2022-flashattention.png" alt="Original figure (Dao et al., 2022, Fig. 1): FlashAttention GPU SRAM-HBM tiling workflow computing exact attention on-chip without materializing the N x N score matrix in HBM (arXiv:2205.14135)." width="1353" height="540" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/dao2022-flashattention.png" alt="Original figure (Dao et al., 2022, Fig. 1): FlashAttention GPU SRAM-HBM tiling workflow computing exact attention on-chip without materializing the N x N score matrix in HBM (arXiv:2205.14135)." width="1353" height="540" style="aspect-ratio: 1353 / 540;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
   </div>
   <figcaption><strong>Figure 1</strong>: FlashAttention GPU SRAM-HBM tiling workflow computing exact attention on-chip without materializing the N x N score matrix in HBM (<a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">arXiv:2205.14135</a>). (Source: Dao et al., 2022, Fig. 1)</figcaption>
@@ -457,7 +457,7 @@ n_cross = (<span class="tok-num">2</span> * <span class="tok-num">140e9</span> /
 
       <rect class="tz-warn" x="354" y="84" width="206" height="66" rx="9"/>
       <text class="tz-warn-text" x="457" y="108" text-anchor="middle" font-size="10.5">SwiGLU FFN Peak</text>
-      <text class="tz-mono" x="457" y="128" text-anchor="middle" font-size="8.8">Gate+Up ~4.5–5.25 GiB (÷T_p)</text>
+      <text class="tz-mono" x="457" y="128" text-anchor="middle" font-size="8.8">Gate+Up ~4.5–5.75 GiB (÷T_p)</text>
 
       <path class="tz-edge-muted" d="M 457 150 L 457 174 L 257 174 L 257 150" marker-end="url(#c2f1-en-arr-muted)"/>
       <text class="tz-sub" x="357" y="186" text-anchor="middle" font-size="8.5">Free &amp; Reuse next layer</text>
@@ -487,7 +487,7 @@ n_cross = (<span class="tok-num">2</span> * <span class="tok-num">140e9</span> /
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/agrawal2024-sarathi.png" alt="Original figure (Agrawal et al., 2024, Fig. 8): Sarathi-Serve chunked prefill and decode coalesced pipeline schedule eliminating generation stalls compared with Orca (arXiv:2403.02310)." width="752" height="326" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/agrawal2024-sarathi.png" alt="Original figure (Agrawal et al., 2024, Fig. 8): Sarathi-Serve chunked prefill and decode coalesced pipeline schedule eliminating generation stalls compared with Orca (arXiv:2403.02310)." width="752" height="326" style="aspect-ratio: 752 / 326;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
   </div>
   <figcaption><strong>Figure 3</strong>: Sarathi-Serve chunked prefill and decode coalesced pipeline schedule eliminating generation stalls compared with Orca (<a href="https://arxiv.org/abs/2403.02310" target="_blank" rel="noopener">arXiv:2403.02310</a>). (Source: Agrawal et al., 2024, Fig. 8)</figcaption>
@@ -538,14 +538,14 @@ n_cross = (<span class="tok-num">2</span> * <span class="tok-num">140e9</span> /
 <p>In production serving stacks, Chunked Prefill integrates tightly with <strong>PagedAttention</strong> block management and sits alongside two complementary baselines:</p>
 
 <ul>
-  <li><strong>Chunked Prefill + PagedAttention block writes</strong>: As each chunk finishes, its new KV states are written into non-contiguous physical GPU DRAM pages rather than monolithic contiguous buffers. In Figure 3, vLLM's <strong>PagedAttention</strong> (Kwon et al., 2023, <code>arXiv:2309.06180</code>) translates logical KV blocks (<code>Block 0, 1, 2</code>) for Request A via the <strong>Block Table</strong> into non-contiguous physical blocks (<code>7, 1, 3</code>), incrementing <code># filled</code> dynamically across prefill chunks and subsequent decode tokens—cutting KV fragmentation waste from <code>60%–80%</code> down to <strong><code>&lt;4%</code></strong> and raising serving throughput by <strong><code>2–4×</code></strong>.</li>
+  <li><strong>Chunked Prefill + PagedAttention block writes</strong>: As each chunk finishes, its new KV states are written into non-contiguous physical GPU DRAM pages rather than monolithic contiguous buffers. In the PagedAttention diagram below, vLLM's <strong>PagedAttention</strong> (Kwon et al., 2023, <code>arXiv:2309.06180</code>) translates logical KV blocks (<code>Block 0, 1, 2</code>) for Request A via the <strong>Block Table</strong> into non-contiguous physical blocks (<code>7, 1, 3</code>), incrementing <code># filled</code> dynamically across prefill chunks and subsequent decode tokens—cutting KV fragmentation waste from <code>60%–80%</code> down to <strong><code>&lt;4%</code></strong> and raising serving throughput by <strong><code>2–4×</code></strong>.</li>
   <li><strong>Automatic Prefix Caching (APC / SGLang RadixAttention)</strong>: In multi-turn chat, tool schemas, and repo-level agent loops, <strong>RadixAttention</strong> (Zheng et al., 2024, <code>arXiv:2312.07104</code>) indexes KV pages in a radix tree so requests sharing a prefix skip chunked prefill altogether—eliminating both the $M \cdot M_W$ weight rereads and quadratic history-KV rereads on the cached prefix.</li>
   <li><strong>PD Disaggregation</strong>: Routing long prefills onto dedicated compute-optimized nodes isolates decode ITL completely without Chunked Prefill's $M\times$ weight-read tax, at the cost of dual model weight replicas and cross-node RDMA KV transfer (<code>~215 ms</code> for <code>10 GiB</code> over <code>400 Gbps</code> InfiniBand).</li>
 </ul>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/kwon2023-pagedattention.png" alt="Original figure (Kwon et al., 2023, Fig. 6): vLLM PagedAttention block-table translation from logical KV blocks to non-contiguous physical GPU DRAM blocks (arXiv:2309.06180)." width="826" height="404" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/prefill-activations-and-chunked-io/kwon2023-pagedattention.png" alt="Original figure (Kwon et al., 2023, Fig. 6): vLLM PagedAttention block-table translation from logical KV blocks to non-contiguous physical GPU DRAM blocks (arXiv:2309.06180)." width="826" height="404" style="aspect-ratio: 826 / 404;" loading="lazy" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
   </div>
   <figcaption><strong>Figure 4</strong>: vLLM PagedAttention block-table translation from logical KV blocks to non-contiguous physical GPU DRAM blocks (<a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arXiv:2309.06180</a>). (Source: Kwon et al., 2023, Fig. 6)</figcaption>
@@ -699,9 +699,7 @@ n_cross = (<span class="tok-num">2</span> * <span class="tok-num">140e9</span> /
       });
     });
     var qLang = new URLSearchParams(location.search).get('lang');
-    var savedLang = null;
-    try { savedLang = localStorage.getItem('lang'); } catch (e) {}
-    var initLang = qLang === 'zh' ? 'zh' : (qLang === 'en' ? 'en' : (savedLang === 'zh' ? 'zh' : 'en'));
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
     if (initLang === 'zh') show('zh', false);
   })();
 
