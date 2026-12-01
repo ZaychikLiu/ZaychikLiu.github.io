@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261130k" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261130k" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261201a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261201a" defer></script>
   <title>What Replaces RoPE? Implicit Position in NoPE, Short Conv, and KDA · Feiyang Liu</title>
   <meta name="description" content="How causal masks induce implicit position in NoPE, depthwise conv1d locality, and Kimi Delta Attention&#x27;s chunkwise WY kernels.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130k">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261201a">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "What Replaces RoPE? Implicit Position in NoPE, Short Conv, and KDA", "alternativeHeadline": "拿掉 RoPE 之后靠什么记位置：NoPE、因果短卷积与 KDA", "description": "How causal masking induces implicit positional coordinates in NoPE, what local depthwise convolutions contribute, and how Kimi Delta Attention formulates gated rank-1 memory updates.", "datePublished": "2026-11-27T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/beyond-rope-nope-conv-kda/"}, "image": ["https://zaychikliu.github.io/assets/img/og/beyond-rope-nope-conv-kda.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["NoPE", "GDN", "KDA", "DeltaNet", "Linear Attention", "Short Conv"]}</script>
 </head>
 <body>
@@ -138,20 +138,6 @@
 
 <p>后续的 LayerNorm 与 FFN 只需对单调序列 $[1, 1/2, 1/3, 1/4]$ 做非线性读取，就能在不用正余弦旋转的前提下还原绝对下标 $i$。围绕“如何在保住收敛速度的同时去掉或弱化 RoPE”，实践收敛出了三条具体路径：第一是按 <strong>3:1 局部 RoPE 滑窗 + 全局 NoPE</strong> 混排并结合文档内掩码（如 Cohere <code>RNoPE-SWA</code> 与 HuggingFace <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Smol Training Playbook</a> 中的 <strong>SmolLM3-3B</strong>）；第二是在全局 NoPE 层推理期引入对数温度缩放 $\mathrm{scale}(t) = 1 + s \log(1 + \lfloor t/\beta\rfloor)$（见于 <strong>Llama 4 iRoPE</strong> 与 <strong>Marin 535B</strong>，$s=0.1,\; \beta=8192$，对应苏剑林<a href="https://spaces.ac.cn/archives/8823" target="_blank" rel="noopener">《从熵不变性看 Attention 的 Scale 操作》</a>的熵缩放思路），防止长上下文下全局 Softmax 注意力方差被稀释；第三是 <strong>DroPE（Sakana AI, 2025）</strong>，预训练阶段把 RoPE 当作加速初期收敛的临时支架，训练完成后撤除 RoPE 并用不到 $1\%$ 的预算做轻量再校准以恢复零样本外推。</p>
 
-<p>工程选型上常有一个追问：<strong>NoPE 到底需不需要显式衰减（Decay）？</strong> 把四类拓扑并列即可看清分工边界：</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>注意力形态</th><th>位置与掩码约束</th><th>是否需要衰减</th><th>代表做法与行为</th></tr></thead>
-    <tbody>
-      <tr><td><strong>纯 NoPE 因果全注意力</strong></td><td>下三角因果掩码</td><td>否（可选）</td><td>靠 $1/(i+1)$ 均分计步区分语序，但局部短语收敛较慢</td></tr>
-      <tr><td><strong>局部 RoPE SWA + 全局 NoPE</strong></td><td>局部滑窗 + 全局因果</td><td><strong>全局层零衰减</strong></td><td>SmolLM3 <code>3:1</code> / Llama 4 <code>iRoPE</code>，局部靠 RoPE、全局无衰减检索</td></tr>
-      <tr><td><strong>衰减线性注意力 + 全局 NoPE</strong></td><td>状态衰减 + 全局因果</td><td><strong>线性层需衰减</strong></td><td>Kimi Linear <code>3:1</code> KDA + NoPE MLA，线性层靠 $\alpha_t$ 防串扰</td></tr>
-      <tr><td><strong>无掩码双向 NoPE</strong></td><td>双向全可见</td><td><strong>禁止用于序列建模</strong></td><td>无论是否衰减均退化为置换等变集合映射</td></tr>
-    </tbody>
-  </table>
-</div>
-
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 230" role="img" aria-label="NoPE 定理 1 构造：全零打分下三角均匀注意力 × 仅首词写入 v₀=1 → 单调位置倒数">
@@ -184,6 +170,20 @@
   </div>
   <figcaption><strong>图 1</strong>：NoPE 定理 1 构造中均匀下三角因果矩阵与 &lt;BOS&gt; 单位 Value 乘出精确位置倒数。</figcaption>
 </figure>
+
+<p>工程选型上常有一个追问：<strong>NoPE 到底需不需要显式衰减（Decay）？</strong> 把四类拓扑并列即可看清分工边界：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>注意力形态</th><th>位置与掩码约束</th><th>是否需要衰减</th><th>代表做法与行为</th></tr></thead>
+    <tbody>
+      <tr><td><strong>纯 NoPE 因果全注意力</strong></td><td>下三角因果掩码</td><td>否（可选）</td><td>靠 $1/(i+1)$ 均分计步区分语序，但局部短语收敛较慢</td></tr>
+      <tr><td><strong>局部 RoPE SWA + 全局 NoPE</strong></td><td>局部滑窗 + 全局因果</td><td><strong>全局层零衰减</strong></td><td>SmolLM3 <code>3:1</code> / Llama 4 <code>iRoPE</code>，局部靠 RoPE、全局无衰减检索</td></tr>
+      <tr><td><strong>衰减线性注意力 + 全局 NoPE</strong></td><td>状态衰减 + 全局因果</td><td><strong>线性层需衰减</strong></td><td>Kimi Linear <code>3:1</code> KDA + NoPE MLA，线性层靠 $\alpha_t$ 防串扰</td></tr>
+      <tr><td><strong>无掩码双向 NoPE</strong></td><td>双向全可见</td><td><strong>禁止用于序列建模</strong></td><td>无论是否衰减均退化为置换等变集合映射</td></tr>
+    </tbody>
+  </table>
+</div>
 
 <hr>
 
@@ -394,54 +394,6 @@ S_C &= \Big(S_0\big(I - W^\top(K/\Gamma)\big) + U^\top(K/\Gamma)\Big)\mathrm{Dia
   <p><strong>边界：块内 <code>K / Γ</code> 数值溢出与 <code>safe gate</code> 下界</strong> 在上面的 $(Q \odot \Gamma)(K / \Gamma)^\top$ 分解里，由于需要计算 <code>K / Γ</code>（其中 $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$），一旦某段内衰减率过强（$\log\alpha$ 过于偏负），$\Gamma$ 迅速下溢趋近于 0，$1/\Gamma$ 就会瞬间爆表。因此工程内核常对门控施加 <strong><code>safe gate</code> 下界<span class="math-paren">（$\log \alpha_t \ge -5$）</span></strong> 并配合 <strong><code>chunk = 16</code></strong> 的短分块长度：在最坏情况下，单块内的最大倒数放大倍数为 $1 / e^{-5 \times 16} = e^{80} \approx \mathbf{5.5 \times 10^{34}}$，恰好落在 <strong><code>fp32</code> 与 <code>bf16</code> 浮点表示上限（$\approx 3.4 \times 10^{38}$，因两者共享 8 位指数）之内</strong>——但<strong>在最大有限值仅为 $65{,}504 \approx e^{11.09}$ 的 <code>fp16</code> 下则会严重溢出</strong>；而若直接把分块拉大到 32 而不做子块重锚定或移位，最坏缩放飙升至 $e^{160}$，哪怕在 <code>fp32</code>/<code>bf16</code> 下也会立刻溢出为 <code>NaN</code>。</p>
 </div>
 
-<p>下面这段自包含的 PyTorch 脚本同时验证两件事：第一，逐词 KDA 通道级递推与上述 <strong>Chunkwise WY + $(Q \odot \Gamma)(K / \Gamma)^\top$</strong> 分块形式在随机状态与 $C=16$ 分块下数值严格等价；第二，打印 <code>exp(80)</code> 核对它相对 <code>fp16</code> 与 <code>fp32</code> 上限的量级：</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
-  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
-<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
-
-<span class="tok-bi">torch</span>.manual_seed(<span class="tok-num">0</span>)
-C, dk, dv = <span class="tok-num">16</span>, <span class="tok-num">4</span>, <span class="tok-num">4</span>
-K = F.normalize(<span class="tok-bi">torch</span>.randn(C, dk), dim=-<span class="tok-num">1</span>)
-Q, V = <span class="tok-bi">torch</span>.randn(C, dk), <span class="tok-bi">torch</span>.randn(C, dv)
-a = <span class="tok-bi">torch</span>.rand(C, dk) * <span class="tok-num">0.4</span> + <span class="tok-num">0.5</span>
-b = <span class="tok-bi">torch</span>.rand(C) * <span class="tok-num">0.8</span> + <span class="tok-num">0.1</span>
-S0 = <span class="tok-bi">torch</span>.randn(dv, dk)
-S, O_step = S0.clone(), []
-<span class="tok-kw">for</span> t <span class="tok-kw">in</span> <span class="tok-bi">range</span>(C):
-    S = S * a[t][<span class="tok-kw">None</span>, :]
-    S = S - b[t] * (S @ K[t])[:, <span class="tok-kw">None</span>] * K[t][<span class="tok-kw">None</span>, :]
-    S = S + b[t] * V[t][:, <span class="tok-kw">None</span>] * K[t][<span class="tok-kw">None</span>, :]
-    O_step.append(S @ Q[t])
-G = <span class="tok-bi">torch</span>.cumprod(a, dim=<span class="tok-num">0</span>)
-Kg, Kd, Qg = K * G, K / G, Q * G
-L = <span class="tok-bi">torch</span>.tril(Kg @ Kd.T, diagonal=-<span class="tok-num">1</span>) * b[:, <span class="tok-kw">None</span>]
-T = <span class="tok-bi">torch</span>.linalg.solve(<span class="tok-bi">torch</span>.eye(C) + L, <span class="tok-bi">torch</span>.diag(b))
-W, U = T @ Kg, T @ V
-O_wy = Qg @ S0.T + <span class="tok-bi">torch</span>.tril(Qg @ Kd.T) @ (U - W @ S0.T)
-S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) * G[-<span class="tok-num">1</span>]
-<span class="tok-kw">assert</span> <span class="tok-bi">torch</span>.allclose(<span class="tok-bi">torch</span>.stack(O_step), O_wy, atol=<span class="tok-num">1e-5</span>)
-<span class="tok-kw">assert</span> <span class="tok-bi">torch</span>.allclose(S, S_wy, atol=<span class="tok-num">1e-5</span>)
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;O/S diff OK; exp(80):&quot;</span>, f<span class="tok-str">&quot;{math.exp(80):.2e}&quot;</span>)</code></pre>
-</div>
-
-<p>最后，把线性注意力推向高并发线上推理与强化学习（RL）时，还有四类最容易踩中的服务陷阱。按 $H = 32, d_k = d_v = 128$ 的 <code>fp32</code> 状态计算，单层 KDA 占 $2\text{ MiB}$，<strong>69 层 KDA 合共 $138\text{ MiB}$</strong>；对照 24 层全注意力（<code>12–27 KiB/token</code>），单份全栈快照等价于 <strong>~5K–18K tokens</strong> 的全注意力 KV：</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>生产维度</th><th>全注意力基线表现</th><th>线性注意力 / 混合架构线上陷阱与应对</th></tr></thead>
-    <tbody>
-      <tr><td><strong>推理低比特量化</strong></td><td>普遍可原生启用 <code>fp8</code> KV Cache</td><td>矩阵状态在 <code>bf16</code> 下极易数值漂移或坍缩，通常必须保留 <strong><code>fp32</code> 状态</strong>（或极谨慎的 <code>bf16 + NoPE</code> 调优）</td></tr>
-      <tr><td><strong>Prefix Cache 粒度</strong></td><td>PagedAttention 按小页切片复用</td><td>状态复用需对齐定时落盘的完整检查点；如 69 层 KDA（$138\text{ MiB}$+）配 24 层全注意力时，<strong>单份检查点约等价 ~18K token 的全注意力 KV</strong></td></tr>
-      <tr><td><strong>投机解码回滚</strong></td><td>截断尾部 KV 指针即可零成本回退</td><td>拒绝草稿词元时旧状态已被覆写；<strong>ReplaySSM</strong>（<code>arXiv:2610.13778</code>）改存“检查点 + 近期输入缓冲”，使回滚退化为移动缓冲指针</td></tr>
-      <tr><td><strong>On-Policy RL 与收敛</strong></td><td>训练/推理均为标准 Attention 内核</td><td>Prefill 分块核与 Decode 递推核的有限精度差异会放大训练-采样偏差；此外纯 NoPE/线性模型偶发无限复读循环，前沿架构也呈现向 <strong>Linear + Sparse Attention</strong> 融合的趋势</td></tr>
-    </tbody>
-  </table>
-</div>
-
-<p>综合这四项边界，纯线性递归很难单独替代 Softmax 注意力；真正能兼顾长文吞吐与精确检索的主流甜点，依然是以 <strong><code>3:1</code> 或 <code>5:1</code> 交错排布的 KDA/GDN + 周期性 NoPE MLA</strong>，前提是推理引擎能把定长状态快照与 <code>fp32</code> 累加闭环接稳。</p>
-
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 184" role="img" aria-label="KDA Chunkwise WY 分块并行：块内下三角求逆 T → Tensor Core 矩阵乘 → 块间状态传递 S_C">
@@ -493,6 +445,54 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
   </div>
   <figcaption><strong>图 6</strong>：KDA Chunkwise WY 分块并行数据流：C×C 下三角求逆、Tensor Core 块内乘与块间状态传递。</figcaption>
 </figure>
+
+<p>下面这段自包含的 PyTorch 脚本同时验证两件事：第一，逐词 KDA 通道级递推与上述 <strong>Chunkwise WY + $(Q \odot \Gamma)(K / \Gamma)^\top$</strong> 分块形式在随机状态与 $C=16$ 分块下数值严格等价；第二，打印 <code>exp(80)</code> 核对它相对 <code>fp16</code> 与 <code>fp32</code> 上限的量级：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
+<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
+
+<span class="tok-bi">torch</span>.manual_seed(<span class="tok-num">0</span>)
+C, dk, dv = <span class="tok-num">16</span>, <span class="tok-num">4</span>, <span class="tok-num">4</span>
+K = F.normalize(<span class="tok-bi">torch</span>.randn(C, dk), dim=-<span class="tok-num">1</span>)
+Q, V = <span class="tok-bi">torch</span>.randn(C, dk), <span class="tok-bi">torch</span>.randn(C, dv)
+a = <span class="tok-bi">torch</span>.rand(C, dk) * <span class="tok-num">0.4</span> + <span class="tok-num">0.5</span>
+b = <span class="tok-bi">torch</span>.rand(C) * <span class="tok-num">0.8</span> + <span class="tok-num">0.1</span>
+S0 = <span class="tok-bi">torch</span>.randn(dv, dk)
+S, O_step = S0.clone(), []
+<span class="tok-kw">for</span> t <span class="tok-kw">in</span> <span class="tok-bi">range</span>(C):
+    S = S * a[t][<span class="tok-kw">None</span>, :]
+    S = S - b[t] * (S @ K[t])[:, <span class="tok-kw">None</span>] * K[t][<span class="tok-kw">None</span>, :]
+    S = S + b[t] * V[t][:, <span class="tok-kw">None</span>] * K[t][<span class="tok-kw">None</span>, :]
+    O_step.append(S @ Q[t])
+G = <span class="tok-bi">torch</span>.cumprod(a, dim=<span class="tok-num">0</span>)
+Kg, Kd, Qg = K * G, K / G, Q * G
+L = <span class="tok-bi">torch</span>.tril(Kg @ Kd.T, diagonal=-<span class="tok-num">1</span>) * b[:, <span class="tok-kw">None</span>]
+T = <span class="tok-bi">torch</span>.linalg.solve(<span class="tok-bi">torch</span>.eye(C) + L, <span class="tok-bi">torch</span>.diag(b))
+W, U = T @ Kg, T @ V
+O_wy = Qg @ S0.T + <span class="tok-bi">torch</span>.tril(Qg @ Kd.T) @ (U - W @ S0.T)
+S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) * G[-<span class="tok-num">1</span>]
+<span class="tok-kw">assert</span> <span class="tok-bi">torch</span>.allclose(<span class="tok-bi">torch</span>.stack(O_step), O_wy, atol=<span class="tok-num">1e-5</span>)
+<span class="tok-kw">assert</span> <span class="tok-bi">torch</span>.allclose(S, S_wy, atol=<span class="tok-num">1e-5</span>)
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;O/S diff OK; exp(80):&quot;</span>, f<span class="tok-str">&quot;{math.exp(80):.2e}&quot;</span>)</code></pre>
+</div>
+
+<p>最后，把线性注意力推向高并发线上推理与强化学习（RL）时，还有四类最容易踩中的服务陷阱。按 $H = 32, d_k = d_v = 128$ 的 <code>fp32</code> 状态计算，单层 KDA 占 $2\text{ MiB}$，<strong>69 层 KDA 合共 $138\text{ MiB}$</strong>；对照 24 层全注意力（<code>12–27 KiB/token</code>），单份全栈快照等价于 <strong>~5K–18K tokens</strong> 的全注意力 KV：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>生产维度</th><th>全注意力基线表现</th><th>线性注意力 / 混合架构线上陷阱与应对</th></tr></thead>
+    <tbody>
+      <tr><td><strong>推理低比特量化</strong></td><td>普遍可原生启用 <code>fp8</code> KV Cache</td><td>矩阵状态在 <code>bf16</code> 下极易数值漂移或坍缩，通常必须保留 <strong><code>fp32</code> 状态</strong>（或极谨慎的 <code>bf16 + NoPE</code> 调优）</td></tr>
+      <tr><td><strong>Prefix Cache 粒度</strong></td><td>PagedAttention 按小页切片复用</td><td>状态复用需对齐定时落盘的完整检查点；如 69 层 KDA（$138\text{ MiB}$+）配 24 层全注意力时，<strong>单份检查点约等价 ~18K token 的全注意力 KV</strong></td></tr>
+      <tr><td><strong>投机解码回滚</strong></td><td>截断尾部 KV 指针即可零成本回退</td><td>拒绝草稿词元时旧状态已被覆写；<strong>ReplaySSM</strong>（<code>arXiv:2610.13778</code>）改存“检查点 + 近期输入缓冲”，使回滚退化为移动缓冲指针</td></tr>
+      <tr><td><strong>On-Policy RL 与收敛</strong></td><td>训练/推理均为标准 Attention 内核</td><td>Prefill 分块核与 Decode 递推核的有限精度差异会放大训练-采样偏差；此外纯 NoPE/线性模型偶发无限复读循环，前沿架构也呈现向 <strong>Linear + Sparse Attention</strong> 融合的趋势</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>综合这四项边界，纯线性递归很难单独替代 Softmax 注意力；真正能兼顾长文吞吐与精确检索的主流甜点，依然是以 <strong><code>3:1</code> 或 <code>5:1</code> 交错排布的 KDA/GDN + 周期性 NoPE MLA</strong>，前提是推理引擎能把定长状态快照与 <code>fp32</code> 累加闭环接稳。</p>
 
 <hr>
 
@@ -553,20 +553,6 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
 
 <p>Subsequent normalization and FFN layers easily read those monotone values to recover token indices without rotary embeddings. Frontier designs have turned this property into three concrete recipes: (1) interleaving <strong>3:1 local RoPE sliding windows with global NoPE</strong> plus intra-document masking, validated by Cohere (<code>RNoPE-SWA</code>) and Hugging Face's <strong>SmolLM3-3B</strong> (see the <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Smol Training Playbook</a>); (2) applying inference-time logarithmic query scaling $\mathrm{scale}(t) = 1 + s \log(1 + \lfloor t/\beta\rfloor)$ <span class="math-paren">($s=0.1, \beta=8192$)</span> in global NoPE layers—used in <strong>Llama 4 iRoPE</strong> and <strong>Marin 535B</strong> (paralleling Su's <a href="https://spaces.ac.cn/archives/8823" target="_blank" rel="noopener">entropy-invariance scaling</a>) to keep Softmax entropy sharp across 100K+ prefixes; and (3) <strong>DroPE</strong> (Sakana AI, 2025), which treats RoPE strictly as pretraining scaffolding, drops it afterwards, and recalibrates for under $1\%$ of pretraining compute to recover zero-shot length extrapolation.</p>
 
-<p>A frequent design question follows immediately: <strong>does NoPE require explicit decay?</strong> Comparing the four attention topologies clarifies the exact boundary:</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>Attention Variant</th><th>Masking &amp; Position</th><th>Decay Needed?</th><th>Practical Role &amp; Behavior</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Pure Causal NoPE</strong></td><td>Lower-triangular causal mask</td><td>No (optional)</td><td>Recovers order via $1/(i+1)$ averaging; slower local convergence</td></tr>
-      <tr><td><strong>Local RoPE SWA + Global NoPE</strong></td><td>Sliding window + global causal</td><td><strong>Zero decay</strong></td><td>SmolLM3 <code>3:1</code> / Llama 4 <code>iRoPE</code>: local RoPE handles syntax, global NoPE stays unpenalized</td></tr>
-      <tr><td><strong>Decay Linear + Global NoPE</strong></td><td>State decay + global causal</td><td><strong>Decay in linear</strong></td><td>Kimi Linear <code>3:1</code> KDA + NoPE MLA: $\alpha_t$ prevents state cross-talk</td></tr>
-      <tr><td><strong>Bidirectional NoPE</strong></td><td>Unmasked bidirectional</td><td><strong>Forbidden</strong></td><td>Collapses into a permutation-equivariant set map regardless of decay</td></tr>
-    </tbody>
-  </table>
-</div>
-
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 230" role="img" aria-label="NoPE Theorem 1 Construction: Uniform Causal Matrix (qᵢᵀkⱼ=0) × v₀=1 Encodes Position">
@@ -599,6 +585,20 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
   </div>
   <figcaption><strong>Figure 1</strong>: NoPE Theorem 1 uniform lower-triangular attention multiplying v₀=1 into reciprocal position stamps.</figcaption>
 </figure>
+
+<p>A frequent design question follows immediately: <strong>does NoPE require explicit decay?</strong> Comparing the four attention topologies clarifies the exact boundary:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Attention Variant</th><th>Masking &amp; Position</th><th>Decay Needed?</th><th>Practical Role &amp; Behavior</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Pure Causal NoPE</strong></td><td>Lower-triangular causal mask</td><td>No (optional)</td><td>Recovers order via $1/(i+1)$ averaging; slower local convergence</td></tr>
+      <tr><td><strong>Local RoPE SWA + Global NoPE</strong></td><td>Sliding window + global causal</td><td><strong>Zero decay</strong></td><td>SmolLM3 <code>3:1</code> / Llama 4 <code>iRoPE</code>: local RoPE handles syntax, global NoPE stays unpenalized</td></tr>
+      <tr><td><strong>Decay Linear + Global NoPE</strong></td><td>State decay + global causal</td><td><strong>Decay in linear</strong></td><td>Kimi Linear <code>3:1</code> KDA + NoPE MLA: $\alpha_t$ prevents state cross-talk</td></tr>
+      <tr><td><strong>Bidirectional NoPE</strong></td><td>Unmasked bidirectional</td><td><strong>Forbidden</strong></td><td>Collapses into a permutation-equivariant set map regardless of decay</td></tr>
+    </tbody>
+  </table>
+</div>
 
 <hr>
 
@@ -807,54 +807,6 @@ S_C &= \Big(S_0\big(I - W^\top(K/\Gamma)\big) + U^\top(K/\Gamma)\Big)\mathrm{Dia
   <p><strong>Caveat: Intra-Chunk <code>K / Γ</code> Overflow and the <code>safe gate</code> Floor</strong> Inside the $(Q \odot \Gamma)(K / \Gamma)^\top$ factorization, dividing keys by $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$ (<code>K / Γ</code>) risks explosive overflow if $\log \alpha_j$ turns too negative and pushes $\Gamma \to 0$. Production kernels therefore enforce a <strong><code>safe gate</code> floor <span class="math-paren">($\log \alpha_t \ge -5$)</span></strong> alongside a short <strong><code>chunk = 16</code></strong> size: worst-case amplification is bounded at $1 / e^{-5 \times 16} = e^{80} \approx \mathbf{5.5 \times 10^{34}}$, fitting inside <strong><code>fp32</code> and <code>bf16</code> limits ($\approx 3.4 \times 10^{38}$, since both share an 8-bit exponent)</strong>—yet <strong>severely overflowing <code>fp16</code></strong> (max finite value $65{,}504 \approx e^{11.09}$). Doubling chunk size to 32 without subchunk re-anchoring hits $e^{160}$ and immediately overflows to <code>NaN</code> even in <code>fp32</code>.</p>
 </div>
 
-<p>The self-contained PyTorch script below verifies both claims: step-by-step channel-gated KDA recurrence matches the <strong>Chunkwise WY + $(Q \odot \Gamma)(K / \Gamma)^\top$</strong> block formula to within <code>1e-5</code> on $C=16$ chunks, and prints <code>exp(80)</code> against precision bounds:</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
-  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
-<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
-
-<span class="tok-bi">torch</span>.manual_seed(<span class="tok-num">0</span>)
-C, dk, dv = <span class="tok-num">16</span>, <span class="tok-num">4</span>, <span class="tok-num">4</span>
-K = F.normalize(<span class="tok-bi">torch</span>.randn(C, dk), dim=-<span class="tok-num">1</span>)
-Q, V = <span class="tok-bi">torch</span>.randn(C, dk), <span class="tok-bi">torch</span>.randn(C, dv)
-a = <span class="tok-bi">torch</span>.rand(C, dk) * <span class="tok-num">0.4</span> + <span class="tok-num">0.5</span>
-b = <span class="tok-bi">torch</span>.rand(C) * <span class="tok-num">0.8</span> + <span class="tok-num">0.1</span>
-S0 = <span class="tok-bi">torch</span>.randn(dv, dk)
-S, O_step = S0.clone(), []
-<span class="tok-kw">for</span> t <span class="tok-kw">in</span> <span class="tok-bi">range</span>(C):
-    S = S * a[t][<span class="tok-kw">None</span>, :]
-    S = S - b[t] * (S @ K[t])[:, <span class="tok-kw">None</span>] * K[t][<span class="tok-kw">None</span>, :]
-    S = S + b[t] * V[t][:, <span class="tok-kw">None</span>] * K[t][<span class="tok-kw">None</span>, :]
-    O_step.append(S @ Q[t])
-G = <span class="tok-bi">torch</span>.cumprod(a, dim=<span class="tok-num">0</span>)
-Kg, Kd, Qg = K * G, K / G, Q * G
-L = <span class="tok-bi">torch</span>.tril(Kg @ Kd.T, diagonal=-<span class="tok-num">1</span>) * b[:, <span class="tok-kw">None</span>]
-T = <span class="tok-bi">torch</span>.linalg.solve(<span class="tok-bi">torch</span>.eye(C) + L, <span class="tok-bi">torch</span>.diag(b))
-W, U = T @ Kg, T @ V
-O_wy = Qg @ S0.T + <span class="tok-bi">torch</span>.tril(Qg @ Kd.T) @ (U - W @ S0.T)
-S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) * G[-<span class="tok-num">1</span>]
-<span class="tok-kw">assert</span> <span class="tok-bi">torch</span>.allclose(<span class="tok-bi">torch</span>.stack(O_step), O_wy, atol=<span class="tok-num">1e-5</span>)
-<span class="tok-kw">assert</span> <span class="tok-bi">torch</span>.allclose(S, S_wy, atol=<span class="tok-num">1e-5</span>)
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;O/S diff OK; exp(80):&quot;</span>, f<span class="tok-str">&quot;{math.exp(80):.2e}&quot;</span>)</code></pre>
-</div>
-
-<p>Finally, moving linear attention into high-concurrency serving and RL introduces four production tradeoffs. For prefix caching at $H = 32, d_k = d_v = 128$ in <code>fp32</code>, one KDA layer holds $2\text{ MiB}$, so <strong>69 KDA layers consume <code>138 MiB</code></strong> per state snapshot; paired with 24 full-attention layers (<code>12–27 KiB/tok</code>), one checkpoint equals <strong>~5K–18K tokens</strong> of full-attention KV:</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>Production Axis</th><th>Full Attention Baseline</th><th>Linear / Hybrid Serving Pitfall &amp; Mitigation</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Low-Bit Quantization</strong></td><td>Tolerates <code>fp8</code> KV Cache well</td><td>Recurrent $S_t$ drifts or collapses in <code>bf16</code>; typically requires <strong><code>fp32</code> state</strong> (or careful <code>bf16 + NoPE</code> tuning)</td></tr>
-      <tr><td><strong>Prefix Cache Granularity</strong></td><td>PagedAttention shares 16-token pages</td><td>State reuse aligns to full-stack checkpoints; across e.g. 69 KDA ($138\text{ MiB}$+) + 24 full layers, <strong>one checkpoint rivals ~18K tokens of full-attn KV</strong></td></tr>
-      <tr><td><strong>Speculative Rollback</strong></td><td>Truncate tail KV pointers freely</td><td>Draft rejection cannot undo overwrites to $S_t$; <strong>ReplaySSM</strong> (<code>arXiv:2610.13778</code>) caches checkpoints + input buffer so rollback only shifts a pointer</td></tr>
-      <tr><td><strong>On-Policy RL &amp; Loops</strong></td><td>Single-kernel attention parity</td><td>Chunkwise prefill vs. recurrent decode kernels differ in finite precision, amplifying RL mismatch; pure NoPE/linear models also risk rare endless-repetition loops, nudging frontier hybrids toward <strong>Linear + Sparse Attention</strong></td></tr>
-    </tbody>
-  </table>
-</div>
-
-<p>Across all of these constraints, purely linear recurrences are unlikely to displace Softmax attention alone: the sweet spot is a <strong><code>3:1</code> or <code>5:1</code> KDA/GDN + periodic NoPE MLA</strong> hybrid where linear layers slash long-context prefill cost while full NoPE layers protect verbatim retrieval, provided prefix caching and <code>fp32</code> state checkpoints are engineered cleanly.</p>
-
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 184" role="img" aria-label="KDA Chunkwise WY Factorization: C×C Solve T → Tensor-Core GEMM → Inter-Chunk State S_C">
@@ -906,6 +858,54 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
   </div>
   <figcaption><strong>Figure 6</strong>: KDA Chunkwise WY dataflow: C×C lower-triangular solve, Tensor-Core intra-chunk GEMM, and inter-chunk state pass.</figcaption>
 </figure>
+
+<p>The self-contained PyTorch script below verifies both claims: step-by-step channel-gated KDA recurrence matches the <strong>Chunkwise WY + $(Q \odot \Gamma)(K / \Gamma)^\top$</strong> block formula to within <code>1e-5</code> on $C=16$ chunks, and prints <code>exp(80)</code> against precision bounds:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
+<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
+
+<span class="tok-bi">torch</span>.manual_seed(<span class="tok-num">0</span>)
+C, dk, dv = <span class="tok-num">16</span>, <span class="tok-num">4</span>, <span class="tok-num">4</span>
+K = F.normalize(<span class="tok-bi">torch</span>.randn(C, dk), dim=-<span class="tok-num">1</span>)
+Q, V = <span class="tok-bi">torch</span>.randn(C, dk), <span class="tok-bi">torch</span>.randn(C, dv)
+a = <span class="tok-bi">torch</span>.rand(C, dk) * <span class="tok-num">0.4</span> + <span class="tok-num">0.5</span>
+b = <span class="tok-bi">torch</span>.rand(C) * <span class="tok-num">0.8</span> + <span class="tok-num">0.1</span>
+S0 = <span class="tok-bi">torch</span>.randn(dv, dk)
+S, O_step = S0.clone(), []
+<span class="tok-kw">for</span> t <span class="tok-kw">in</span> <span class="tok-bi">range</span>(C):
+    S = S * a[t][<span class="tok-kw">None</span>, :]
+    S = S - b[t] * (S @ K[t])[:, <span class="tok-kw">None</span>] * K[t][<span class="tok-kw">None</span>, :]
+    S = S + b[t] * V[t][:, <span class="tok-kw">None</span>] * K[t][<span class="tok-kw">None</span>, :]
+    O_step.append(S @ Q[t])
+G = <span class="tok-bi">torch</span>.cumprod(a, dim=<span class="tok-num">0</span>)
+Kg, Kd, Qg = K * G, K / G, Q * G
+L = <span class="tok-bi">torch</span>.tril(Kg @ Kd.T, diagonal=-<span class="tok-num">1</span>) * b[:, <span class="tok-kw">None</span>]
+T = <span class="tok-bi">torch</span>.linalg.solve(<span class="tok-bi">torch</span>.eye(C) + L, <span class="tok-bi">torch</span>.diag(b))
+W, U = T @ Kg, T @ V
+O_wy = Qg @ S0.T + <span class="tok-bi">torch</span>.tril(Qg @ Kd.T) @ (U - W @ S0.T)
+S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) * G[-<span class="tok-num">1</span>]
+<span class="tok-kw">assert</span> <span class="tok-bi">torch</span>.allclose(<span class="tok-bi">torch</span>.stack(O_step), O_wy, atol=<span class="tok-num">1e-5</span>)
+<span class="tok-kw">assert</span> <span class="tok-bi">torch</span>.allclose(S, S_wy, atol=<span class="tok-num">1e-5</span>)
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;O/S diff OK; exp(80):&quot;</span>, f<span class="tok-str">&quot;{math.exp(80):.2e}&quot;</span>)</code></pre>
+</div>
+
+<p>Finally, moving linear attention into high-concurrency serving and RL introduces four production tradeoffs. For prefix caching at $H = 32, d_k = d_v = 128$ in <code>fp32</code>, one KDA layer holds $2\text{ MiB}$, so <strong>69 KDA layers consume <code>138 MiB</code></strong> per state snapshot; paired with 24 full-attention layers (<code>12–27 KiB/tok</code>), one checkpoint equals <strong>~5K–18K tokens</strong> of full-attention KV:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Production Axis</th><th>Full Attention Baseline</th><th>Linear / Hybrid Serving Pitfall &amp; Mitigation</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Low-Bit Quantization</strong></td><td>Tolerates <code>fp8</code> KV Cache well</td><td>Recurrent $S_t$ drifts or collapses in <code>bf16</code>; typically requires <strong><code>fp32</code> state</strong> (or careful <code>bf16 + NoPE</code> tuning)</td></tr>
+      <tr><td><strong>Prefix Cache Granularity</strong></td><td>PagedAttention shares 16-token pages</td><td>State reuse aligns to full-stack checkpoints; across e.g. 69 KDA ($138\text{ MiB}$+) + 24 full layers, <strong>one checkpoint rivals ~18K tokens of full-attn KV</strong></td></tr>
+      <tr><td><strong>Speculative Rollback</strong></td><td>Truncate tail KV pointers freely</td><td>Draft rejection cannot undo overwrites to $S_t$; <strong>ReplaySSM</strong> (<code>arXiv:2610.13778</code>) caches checkpoints + input buffer so rollback only shifts a pointer</td></tr>
+      <tr><td><strong>On-Policy RL &amp; Loops</strong></td><td>Single-kernel attention parity</td><td>Chunkwise prefill vs. recurrent decode kernels differ in finite precision, amplifying RL mismatch; pure NoPE/linear models also risk rare endless-repetition loops, nudging frontier hybrids toward <strong>Linear + Sparse Attention</strong></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Across all of these constraints, purely linear recurrences are unlikely to displace Softmax attention alone: the sweet spot is a <strong><code>3:1</code> or <code>5:1</code> KDA/GDN + periodic NoPE MLA</strong> hybrid where linear layers slash long-context prefill cost while full NoPE layers protect verbatim retrieval, provided prefix caching and <code>fp32</code> state checkpoints are engineered cleanly.</p>
 
 <hr>
 

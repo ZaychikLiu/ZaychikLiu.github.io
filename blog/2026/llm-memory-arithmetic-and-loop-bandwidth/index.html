@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261130k" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261130k" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261201a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261201a" defer></script>
   <title>Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode · Feiyang Liu</title>
   <meta name="description" content="SI decimal vs binary GiB allocation, 2T MoE TP/EP sharding, 3-regime KV crossovers, and the L2 limit on looped decode.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130k">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261201a">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode", "alternativeHeadline": "大模型推理显存算术：TP/EP 分片、KV 交叉点与循环解码带宽", "description": "Reconciling decimal parameter footprints against binary PyTorch GiB allocation, sizing 2T MoE across TP/EP/DCP and PD disaggregation, mapping 3-regime KV crossover points, and deriving the L2-eviction bound on batch-1 looped decoding.", "datePublished": "2026-11-28T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/llm-memory-arithmetic-and-loop-bandwidth/"}, "image": ["https://zaychikliu.github.io/assets/img/og/llm-memory-arithmetic-and-loop-bandwidth.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["MoE", "LoopLM", "TP/EP", "KV Cache", "HBM Bandwidth"]}</script>
 </head>
 <body>
@@ -171,6 +171,60 @@
   <li><strong>PD 分离与跨节点 RDMA KV 传输</strong>：将计算受限的 Prefill 节点与带宽受限的 Decode 节点拆池部署可消除长 Prefill 对在线吐词的延迟抖动，但两套集群须各常驻一套完整模型权重，且需承担 RDMA 传输 KV 的时间开销——例如经一条 <code>400 Gbps</code>（理论线速 <code>50 GB/s</code>）InfiniBand 链路传输 $10\text{ GiB}$<span class="math-paren">（$\approx 10.74\text{ GB}$）</span>70B 32K BF16 KV Cache，仅链路裸传输下界就达 $10.74 / 50 \approx \mathbf{215\text{ ms}}$（计入协议栈开销约 $230\text{–}250\text{ ms}$），因此生产系统常需配合逐层流水传输或 MLA/GQA 压缩才能隐藏该延迟。</li>
 </ol>
 
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 286" role="img" aria-label="多卡并行的通信拓扑分工：单机 NVLink 张量并行 (TP) · 跨机专家并行 (EP) · 序列并行 (DCP)">
+      <defs>
+      <marker id="c1f-tpep-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c1f-tpep-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c1f-tpep-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c1f-tpep-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c1f-tpep-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="262" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">多卡并行的通信拓扑分工：单机 NVLink 张量并行 (TP) · 跨机专家并行 (EP) · 序列并行 (DCP)</text>
+
+      <rect class="tz-inner" x="24" y="46" width="366" height="180" rx="12"/>
+      <text class="tz-label" x="207" y="64" text-anchor="middle" font-size="10.2" font-weight="600">① 张量并行 (TP=4)：单机 NVLink 切分稠密矩阵与 KV</text>
+      <rect class="tz-node" x="38" y="76" width="76" height="42" rx="6"/><text class="tz-mono" x="76" y="94" text-anchor="middle" font-size="9" font-weight="600">GPU 0</text><text class="tz-sub" x="76" y="109" text-anchor="middle" font-size="8.6">W0 · KV0</text><rect class="tz-node" x="126" y="76" width="76" height="42" rx="6"/><text class="tz-mono" x="164" y="94" text-anchor="middle" font-size="9" font-weight="600">GPU 1</text><text class="tz-sub" x="164" y="109" text-anchor="middle" font-size="8.6">W1 · KV1</text><rect class="tz-node" x="214" y="76" width="76" height="42" rx="6"/><text class="tz-mono" x="252" y="94" text-anchor="middle" font-size="9" font-weight="600">GPU 2</text><text class="tz-sub" x="252" y="109" text-anchor="middle" font-size="8.6">W2 · KV2</text><rect class="tz-node" x="302" y="76" width="76" height="42" rx="6"/><text class="tz-mono" x="340" y="94" text-anchor="middle" font-size="9" font-weight="600">GPU 3</text><text class="tz-sub" x="340" y="109" text-anchor="middle" font-size="8.6">W3 · KV3</text>
+      <line x1="76" y1="118" x2="76" y2="145" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="164" y1="118" x2="164" y2="134" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="252" y1="118" x2="252" y2="134" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="340" y1="118" x2="340" y2="145" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="76" y1="145" x2="86" y2="145" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="328" y1="145" x2="340" y2="145" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <rect class="tz-op" x="86" y="134" width="242" height="22" rx="5"/>
+      <text class="tz-op-text" x="207" y="149" text-anchor="middle" font-size="9.2">每层 2× AllReduce（RS + AG）</text>
+      <text class="tz-mono" x="207" y="184" text-anchor="middle" font-size="9">M_dense / T_p · KV 均分需 T_p ≤ n_kv</text>
+      <text class="tz-sub" x="207" y="206" text-anchor="middle" font-size="8.8">B=1 时仅 0.009 ms，痛点在 160 次同步延迟底噪</text>
+
+      <rect class="tz-inner" x="404" y="46" width="372" height="180" rx="12"/>
+      <text class="tz-label" x="590" y="64" text-anchor="middle" font-size="10.2" font-weight="600">② 专家并行 (EP)：路由专家分摊跨卡 + All-to-All</text>
+      <rect class="tz-node" x="420" y="74" width="340" height="24" rx="6"/>
+      <text class="tz-label" x="590" y="90" text-anchor="middle" font-size="9.2" font-weight="600">Top-k 路由器：按 Token 分发至对应卡专家</text>
+      <path class="tz-edge-muted" stroke-dasharray="3 3" d="M 480 98 L 546 126"/>
+      <path class="tz-edge-muted" stroke-dasharray="3 3" d="M 612 98 L 634 126"/>
+      <rect class="tz-node" x="420" y="126" width="76" height="40" rx="6"/><text class="tz-mono" x="458" y="143" text-anchor="middle" font-size="9" font-weight="600">GPU 0</text><text class="tz-sub" x="458" y="158" text-anchor="middle" font-size="8.6">E0–15</text><path class="tz-edge" d="M 458 98 L 458 126" marker-end="url(#c1f-tpep-zh-arr)"/><rect class="tz-node" x="508" y="126" width="76" height="40" rx="6"/><text class="tz-mono" x="546" y="143" text-anchor="middle" font-size="9" font-weight="600">GPU 1</text><text class="tz-sub" x="546" y="158" text-anchor="middle" font-size="8.6">E16–31</text><path class="tz-edge" d="M 546 98 L 546 126" marker-end="url(#c1f-tpep-zh-arr)"/><rect class="tz-node" x="596" y="126" width="76" height="40" rx="6"/><text class="tz-mono" x="634" y="143" text-anchor="middle" font-size="9" font-weight="600">GPU 2</text><text class="tz-sub" x="634" y="158" text-anchor="middle" font-size="8.6">E32–47</text><path class="tz-edge" d="M 634 98 L 634 126" marker-end="url(#c1f-tpep-zh-arr)"/><rect class="tz-node" x="684" y="126" width="76" height="40" rx="6"/><text class="tz-mono" x="722" y="143" text-anchor="middle" font-size="9" font-weight="600">GPU 3</text><text class="tz-sub" x="722" y="158" text-anchor="middle" font-size="8.6">E48–63</text><path class="tz-edge" d="M 722 98 L 722 126" marker-end="url(#c1f-tpep-zh-arr)"/>
+      <text class="tz-mono" x="590" y="186" text-anchor="middle" font-size="9">M_MoE / (T_p · E_p) · 每 MoE 层 2× All-to-All</text>
+      <text class="tz-sub" x="590" y="206" text-anchor="middle" font-size="8.8">跨机受限 IB/RoCE 对剖带宽与路由热点</text>
+
+      <rect class="tz-warn" x="24" y="236" width="752" height="26" rx="6"/>
+      <text class="tz-warn-text" x="400" y="253" text-anchor="middle" font-size="9.2">当 T_p &gt; n_kv 或单向量 MLA 时：启用 DCP 按序列切分 KV 并小体积合并 LSE</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 1</strong>：多卡部署下的 TP (NVLink AllReduce)、EP (All-to-All) 与序列维 DCP 切分分工。</figcaption>
+</figure>
+
 <p>此外，每卡还必须预留 <strong>CUDA Context</strong><span class="math-paren">（$0.5\text{–}1.5\text{ GiB}$）</span>、<strong>CUDA Graph 多批尺寸录制</strong>私有工作区与 <strong>NCCL Send/Recv 通信缓冲</strong>。综合每卡 1–3 GiB 底噪、10%–20% 动态余量与 8 卡整机节点粒度（按可用空间 H100 <code>~79.65 GiB</code>、H200 <code>~140.4 GiB</code>、B200 <code>~179 GiB</code> 核算 2T MoE 纯权重下限与实配节点）：</p>
 
 <div class="tb-table-wrap">
@@ -253,7 +307,7 @@
         <input class="tb-lab-slider vram-r-slider" type="range" min="1" max="8" step="1" value="4" aria-label="Loop count K">
         <span class="tb-lab-readout is-blur vram-status">KV &gt; Weights</span>
       </div>
-      <figcaption><strong>图 1</strong>：切换模型、精度（BF16/FP8）与批大小 B / 上下文 S，实时查看权重与 KV Cache 何时反转及 Loop 解码 HBM 总读量。</figcaption>
+      <figcaption><strong>图 2</strong>：切换模型、精度（BF16/FP8）与批大小 B / 上下文 S，实时查看权重与 KV Cache 何时反转及 Loop 解码 HBM 总读量。</figcaption>
     </figure>
 
 <h3 id="zh-s3-2">3.2 MLA 与混合线性架构如何重塑交叉点<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
@@ -265,7 +319,7 @@
     <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/deepseekv3-2024-arch.png" alt="原论文图（DeepSeek-AI, 2024, Fig. 2）：DeepSeek-V3 基础架构，由包含共享与路由专家的 DeepSeekMoE 与低秩压缩推理 KV 缓存的多头潜在注意力 MLA 组成（arXiv:2412.19437）。" width="1400" height="1127" style="aspect-ratio: 1400 / 1127;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
   </div>
-  <figcaption><strong>图 2</strong>：DeepSeek-V3 基础架构，由包含共享与路由专家的 DeepSeekMoE 与低秩压缩推理 KV 缓存的多头潜在注意力 MLA 组成（<a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a>）。（原论文 DeepSeek-AI, 2024, Fig. 2）</figcaption>
+  <figcaption><strong>图 3</strong>：DeepSeek-V3 基础架构，由包含共享与路由专家的 DeepSeekMoE 与低秩压缩推理 KV 缓存的多头潜在注意力 MLA 组成（<a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a>）。（原论文 DeepSeek-AI, 2024, Fig. 2）</figcaption>
 </figure>
 
 <p>结合上方 DeepSeek-V3 原论文架构图，可以把公式里的符号直接对上硬件缓存实体：在右下方的 <strong>MLA</strong> 模块中，输入隐状态 $h_t$ 被下投影为低维潜在向量 $c_t^{KV}$（对应 $d_c = 512$），再与解耦位置编码键向量 $k_t^R$（对应 $d_R = 64$）拼接——图中特意用斜线阴影标出的 <strong><code>Cached During Inference</code></strong> 圆圈正是 $c_t^{KV}$ 与 $k_t^R$，每层每 token 仅缓存这 <strong>$d_c + d_R = 576$ 维</strong>（等价于 $2.25$ 个 $128$ 维双向 KV 头），而不落盘上投影展开后的多头键 $k_{t,i}^C$ 与值 $v_{t,i}^C$；右上方的 <strong>DeepSeekMoE</strong> 则将绿色共享专家与蓝色 Top-$K_r$ 路由专家并联求和，对应第 2 节中的稀疏专家分片结构。</p>
@@ -286,18 +340,6 @@
     </tbody>
   </table>
 </div>
-
-<p>可以看到，70B Dense 仅单条 300K 请求的 BF16 KV<span class="math-paren">（$93.8\text{ GiB}$）</span>就已经超出单张 H100<span class="math-paren">（$\sim 79.65\text{ GiB}$）</span>的总显存容量；而将 100 层 2T MoE 从 BF16 GQA-8<span class="math-paren">（$117.2\text{ GiB}$）</span>切换至 FP8 MLA<span class="math-paren">（$16.5\text{ GiB}$）</span>，不仅把驻留体积砍掉 $85.9\%$，也同步使 Decode 阶段的 KV 读取带宽流量降低了约 <strong>$7\times$</strong>（精确 $7.1\times$）。</p>
-
-<figure class="tb-figure tb-paper-fig">
-  <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/ainslie2023-gqa-speed.png" alt="原论文图（Ainslie et al., 2023, Fig. 6）：GQA-XXL 在不同分组数下的单样本推理耗时，对比 MHA、GQA 与 MQA 在 KV Cache 读取带宽上的节省效果（arXiv:2305.13245）。" width="759" height="459" style="aspect-ratio: 759 / 459;" loading="eager" decoding="async">
-    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
-  </div>
-  <figcaption><strong>图 3</strong>：GQA-XXL 在不同分组数下的单样本推理耗时，对比 MHA、GQA 与 MQA 在 KV Cache 读取带宽上的节省效果（<a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">arXiv:2305.13245</a>）。（原论文 Ainslie et al., 2023, Fig. 6）</figcaption>
-</figure>
-
-<p>上方 GQA 解码延迟曲线直观验证了 KV 读取流量对延迟的主导效应：在 1 到 8 组（GQA-4 / GQA-8）区间内，蓝色 GQA 曲线的单样本耗时几乎贴着橙色 MQA 下界（约 $0.6\text{ s}$），直到分组数拉高到 32 与 64（退化回红色 MHA 虚线）才陡升至近 $2.4\text{ s}$——说明在带宽受限的推理期，压缩 $\kappa$ 直接转化为端到端延迟下降。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -335,6 +377,18 @@
   <figcaption><strong>图 4</strong>：混合精度 AdamW 16 B/param 显存构成与 300K 二进制长文下各架构 KV Cache 对比。</figcaption>
 </figure>
 
+<p>可以看到，70B Dense 仅单条 300K 请求的 BF16 KV<span class="math-paren">（$93.8\text{ GiB}$）</span>就已经超出单张 H100<span class="math-paren">（$\sim 79.65\text{ GiB}$）</span>的总显存容量；而将 100 层 2T MoE 从 BF16 GQA-8<span class="math-paren">（$117.2\text{ GiB}$）</span>切换至 FP8 MLA<span class="math-paren">（$16.5\text{ GiB}$）</span>，不仅把驻留体积砍掉 $85.9\%$，也同步使 Decode 阶段的 KV 读取带宽流量降低了约 <strong>$7\times$</strong>（精确 $7.1\times$）。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/ainslie2023-gqa-speed.png" alt="原论文图（Ainslie et al., 2023, Fig. 6）：GQA-XXL 在不同分组数下的单样本推理耗时，对比 MHA、GQA 与 MQA 在 KV Cache 读取带宽上的节省效果（arXiv:2305.13245）。" width="759" height="459" style="aspect-ratio: 759 / 459;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 5</strong>：GQA-XXL 在不同分组数下的单样本推理耗时，对比 MHA、GQA 与 MQA 在 KV Cache 读取带宽上的节省效果（<a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">arXiv:2305.13245</a>）。（原论文 Ainslie et al., 2023, Fig. 6）</figcaption>
+</figure>
+
+<p>上方 GQA 解码延迟曲线直观验证了 KV 读取流量对延迟的主导效应：在 1 到 8 组（GQA-4 / GQA-8）区间内，蓝色 GQA 曲线的单样本耗时几乎贴着橙色 MQA 下界（约 $0.6\text{ s}$），直到分组数拉高到 32 与 64（退化回红色 MHA 虚线）才陡升至近 $2.4\text{ s}$——说明在带宽受限的推理期，压缩 $\kappa$ 直接转化为端到端延迟下降。</p>
+
 <hr>
 
 <h2 id="zh-s4">4. 循环解码的 HBM 带宽困境：权重缩成 $1/K$，为何读取一点没少？<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
@@ -346,42 +400,6 @@
 <p>$$\text{Decode HBM Traffic} = K \cdot \frac{M_W}{K} + B \cdot S \cdot \kappa = M_W + B \cdot S \cdot \kappa$$</p>
 
 <p>这与第 3 节的场景 B 完全吻合：在短上下文（$1\times 4\text{K}$，$0.5\text{ GiB}$ KV）下，$M_W$ 主导总流量；而到了长上下文（如 LLaMA-3 8B 在 $1\times 128\text{K}$ 时 $16.0\text{ GiB}$ KV 已反超 $14.96\text{ GiB}$ 权重），历史 KV 读取成为比权重流式加载更大的 HBM 负担。循环模型在 $B=1$ 时不仅总权重读取 $M_W$ 一字节未减，还要额外承担轮间 kernel 发射与归一化调度延迟。</p>
-
-<p>再按真实的硬件显存边界核对 70B BF16（权重 $140\text{ GB} \approx 130.4\text{ GiB}$）的解码延迟下限：<strong>必须明确指出，140 GB 权重根本装不进单张 80 GB（可用约 <code>79.65 GiB</code>）H100</strong>，实际只有两种落地形态：</p>
-
-<ul>
-  <li><strong>单卡 <code>1× H200</code>（<code>141 GB</code> / <code>140.4 GiB</code> 可用，峰值 <code>4.8 TB/s</code>）</strong>：刚好容纳 $130.4\text{ GiB}$ 权重并仅剩约 $10\text{ GiB}$ 给 KV，纯权重流式读取下限为 $140\text{ GB} / 4.8\text{ TB/s} \approx \mathbf{29.2\text{ ms/tok}}$；计入 $16\text{K}$ 上下文 KV<span class="math-paren">（$5.0\text{ GiB} = 5.37\text{ GB}$）</span>后理论下限为 $\mathbf{30.3\text{ ms/tok}}$，按 Hopper/HBM3e 实测 $80\%\text{–}90\%$ 持续带宽折算约 $34\text{–}38\text{ ms/tok}$。</li>
-  <li><strong>4 卡 <code>TP=4</code> H100（合计 <code>318.6 GiB</code>，聚合 <code>13.4 TB/s</code>）</strong>：同等加载 <code>140 GB</code> 权重 + <code>5.37 GB</code> 16K KV 的理论下限为 $(140 + 5.37) / 13.4 \approx \mathbf{10.85\text{ ms/tok}}$（其中纯权重 $10.45\text{ ms}$ + KV $0.40\text{ ms}$，实测约 $12\text{–}13.5\text{ ms/tok}$），另加 80 层共 160 次 NVLink <code>AllReduce</code> 同步延迟。</li>
-</ul>
-
-<p>下方 14 行脚本同口径核对 LLaMA-3 8B 交叉点与 70B（含 <code>16K</code> KV）在 <code>1× H200</code> vs. <code>4× H100 TP=4</code> 上的 Decode 耗时及 <code>AllReduce</code> 通信量：</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
-  <pre><code class="language-python"><span class="tok-com"># VRAM, KV crossover, TP AllReduce &amp; Loop decode check</span>
-gb_to_gib = <span class="tok-num">1e9</span> / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
-mw_gib = <span class="tok-num">8.03</span> * <span class="tok-num">2</span> * gb_to_gib  <span class="tok-com"># 8.03B BF16 -&gt; 14.96 GiB</span>
-kappa = <span class="tok-num">2</span> * <span class="tok-num">32</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> * <span class="tok-num">2</span>   <span class="tok-com"># 128 KiB/token (GQA-8)</span>
-bs_star = mw_gib * (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>) / kappa
-kv_128k = <span class="tok-num">131072</span> * kappa / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
-
-<span class="tok-com"># 70B BF16 (140 GB) + 16K KV (5.37 GB): 1x H200 vs 4x H100</span>
-t_h200 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / <span class="tok-num">4.8</span>       <span class="tok-com"># 141 GB, 4.8 TB/s</span>
-t_tp4 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / (<span class="tok-num">4</span> * <span class="tok-num">3.35</span>) <span class="tok-com"># TP=4, 13.4 TB/s</span>
-ar_b = <span class="tok-num">2</span> * (<span class="tok-num">3</span> / <span class="tok-num">4</span>) * (<span class="tok-num">8192</span> * <span class="tok-num">2</span>) * <span class="tok-num">2</span> * <span class="tok-num">80</span>  <span class="tok-com"># 80L x 2 AR</span>
-ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</span>    <span class="tok-com"># 450 GB/s unidir NVLink4</span>
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;8B cross={bs_star/1024:.1f}Ki, 128K={kv_128k:.1f}GiB&quot;</span>)
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;H200={t_h200:.1f}ms, TP4={t_tp4:.1f}ms + AR={ar_ms:.3f}ms&quot;</span>)</code></pre>
-</div>
-
-<p>要在硬件层面真正突破 $M_W$ 带宽墙，理论上只有两条出路：</p>
-
-<ol>
-  <li><strong>将权重全部驻留于片上 SRAM</strong>：例如 <strong>Cerebras WSE</strong>（单晶圆数十 GB 片上存储）或 <strong>Groq LPU</strong>。但须看清片上 SRAM 的密度代价——单颗 Groq LPU 仅配备约 <strong>$230\text{ MB}$ 片上 SRAM</strong>，要装下 70B FP8 模型（约 $70\text{ GB}$）需要跨越机柜互联 <strong>$70\text{ GB} / 0.23\text{ GB} \approx \mathbf{300+}$ 颗 LPU 芯片</strong>，以大规模跨芯互联换取免外部 HBM 访存。</li>
-  <li><strong>常规 GPU 上的错位跨轮批处理</strong>：依靠调度器将相邻位置的不同循环轮次打包进同一次前向传播共同消费权重——例如<a href="../kv-efficient-architectures-and-loop-cache/?lang=zh">跨层与跨轮怎么共享 KV Cache：SWA、YOCO、PLT 与 FlashLoop</a>分析的 <strong>Parallel Loop Transformer（PLT）</strong>，让读取 1 遍核心权重 $M_W / K$ 的流式开销同时完成 $K$ 个步长的计算。</li>
-</ol>
-
-<p>综合整张显存与带宽清单，部署侧的三条落点非常明确：<strong>（1）先算 $(B\cdot S)^*$ 再决定优化对象</strong>：云端高并发先用 MLA / 线性注意力把 KV 压下去，端侧短并发再用 Loop 或 4-bit 权重量化砍权重；<strong>（2）权重量化比无条件循环更快</strong>：把权重从 BF16 压到 W4A16 直接把带宽流量和交叉点同步下移 $4\times$；<strong>（3）别指望普通 GPU 上靠权值共享自动降延迟</strong>：只要共享核超出 50 MB L2，每轮都会重新流式加载 HBM。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -440,8 +458,44 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       <text class="tz-mono" x="592" y="192" text-anchor="middle" font-size="9.5" font-weight="600">总读取 = K · (M_W/K) = M_W（未减少）</text>
     </svg>
   </div>
-  <figcaption><strong>图 5</strong>：LLaMA-3 8B 在 BF16 (120K) 与 4-bit (32K) 下的 KV 交叉点及 L2 溢出导致的 HBM 重读（参考 Kipply, 2022 与 DeepMind Scaling Book）。</figcaption>
+  <figcaption><strong>图 6</strong>：LLaMA-3 8B 在 BF16 (120K) 与 4-bit (32K) 下的 KV 交叉点及 L2 溢出导致的 HBM 重读（参考 Kipply, 2022 与 DeepMind Scaling Book）。</figcaption>
 </figure>
+
+<p>再按真实的硬件显存边界核对 70B BF16（权重 $140\text{ GB} \approx 130.4\text{ GiB}$）的解码延迟下限：<strong>必须明确指出，140 GB 权重根本装不进单张 80 GB（可用约 <code>79.65 GiB</code>）H100</strong>，实际只有两种落地形态：</p>
+
+<ul>
+  <li><strong>单卡 <code>1× H200</code>（<code>141 GB</code> / <code>140.4 GiB</code> 可用，峰值 <code>4.8 TB/s</code>）</strong>：刚好容纳 $130.4\text{ GiB}$ 权重并仅剩约 $10\text{ GiB}$ 给 KV，纯权重流式读取下限为 $140\text{ GB} / 4.8\text{ TB/s} \approx \mathbf{29.2\text{ ms/tok}}$；计入 $16\text{K}$ 上下文 KV<span class="math-paren">（$5.0\text{ GiB} = 5.37\text{ GB}$）</span>后理论下限为 $\mathbf{30.3\text{ ms/tok}}$，按 Hopper/HBM3e 实测 $80\%\text{–}90\%$ 持续带宽折算约 $34\text{–}38\text{ ms/tok}$。</li>
+  <li><strong>4 卡 <code>TP=4</code> H100（合计 <code>318.6 GiB</code>，聚合 <code>13.4 TB/s</code>）</strong>：同等加载 <code>140 GB</code> 权重 + <code>5.37 GB</code> 16K KV 的理论下限为 $(140 + 5.37) / 13.4 \approx \mathbf{10.85\text{ ms/tok}}$（其中纯权重 $10.45\text{ ms}$ + KV $0.40\text{ ms}$，实测约 $12\text{–}13.5\text{ ms/tok}$），另加 80 层共 160 次 NVLink <code>AllReduce</code> 同步延迟。</li>
+</ul>
+
+<p>下方 14 行脚本同口径核对 LLaMA-3 8B 交叉点与 70B（含 <code>16K</code> KV）在 <code>1× H200</code> vs. <code>4× H100 TP=4</code> 上的 Decode 耗时及 <code>AllReduce</code> 通信量：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-com"># VRAM, KV crossover, TP AllReduce &amp; Loop decode check</span>
+gb_to_gib = <span class="tok-num">1e9</span> / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
+mw_gib = <span class="tok-num">8.03</span> * <span class="tok-num">2</span> * gb_to_gib  <span class="tok-com"># 8.03B BF16 -&gt; 14.96 GiB</span>
+kappa = <span class="tok-num">2</span> * <span class="tok-num">32</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> * <span class="tok-num">2</span>   <span class="tok-com"># 128 KiB/token (GQA-8)</span>
+bs_star = mw_gib * (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>) / kappa
+kv_128k = <span class="tok-num">131072</span> * kappa / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
+
+<span class="tok-com"># 70B BF16 (140 GB) + 16K KV (5.37 GB): 1x H200 vs 4x H100</span>
+t_h200 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / <span class="tok-num">4.8</span>       <span class="tok-com"># 141 GB, 4.8 TB/s</span>
+t_tp4 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / (<span class="tok-num">4</span> * <span class="tok-num">3.35</span>) <span class="tok-com"># TP=4, 13.4 TB/s</span>
+ar_b = <span class="tok-num">2</span> * (<span class="tok-num">3</span> / <span class="tok-num">4</span>) * (<span class="tok-num">8192</span> * <span class="tok-num">2</span>) * <span class="tok-num">2</span> * <span class="tok-num">80</span>  <span class="tok-com"># 80L x 2 AR</span>
+ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</span>    <span class="tok-com"># 450 GB/s unidir NVLink4</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;8B cross={bs_star/1024:.1f}Ki, 128K={kv_128k:.1f}GiB&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;H200={t_h200:.1f}ms, TP4={t_tp4:.1f}ms + AR={ar_ms:.3f}ms&quot;</span>)</code></pre>
+</div>
+
+<p>要在硬件层面真正突破 $M_W$ 带宽墙，理论上只有两条出路：</p>
+
+<ol>
+  <li><strong>将权重全部驻留于片上 SRAM</strong>：例如 <strong>Cerebras WSE</strong>（单晶圆数十 GB 片上存储）或 <strong>Groq LPU</strong>。但须看清片上 SRAM 的密度代价——单颗 Groq LPU 仅配备约 <strong>$230\text{ MB}$ 片上 SRAM</strong>，要装下 70B FP8 模型（约 $70\text{ GB}$）需要跨越机柜互联 <strong>$70\text{ GB} / 0.23\text{ GB} \approx \mathbf{300+}$ 颗 LPU 芯片</strong>，以大规模跨芯互联换取免外部 HBM 访存。</li>
+  <li><strong>常规 GPU 上的错位跨轮批处理</strong>：依靠调度器将相邻位置的不同循环轮次打包进同一次前向传播共同消费权重——例如<a href="../kv-efficient-architectures-and-loop-cache/?lang=zh">跨层与跨轮怎么共享 KV Cache：SWA、YOCO、PLT 与 FlashLoop</a>分析的 <strong>Parallel Loop Transformer（PLT）</strong>，让读取 1 遍核心权重 $M_W / K$ 的流式开销同时完成 $K$ 个步长的计算。</li>
+</ol>
+
+<p>综合整张显存与带宽清单，部署侧的三条落点非常明确：<strong>（1）先算 $(B\cdot S)^*$ 再决定优化对象</strong>：云端高并发先用 MLA / 线性注意力把 KV 压下去，端侧短并发再用 Loop 或 4-bit 权重量化砍权重；<strong>（2）权重量化比无条件循环更快</strong>：把权重从 BF16 压到 W4A16 直接把带宽流量和交叉点同步下移 $4\times$；<strong>（3）别指望普通 GPU 上靠权值共享自动降延迟</strong>：只要共享核超出 50 MB L2，每轮都会重新流式加载 HBM。</p>
 
 <hr>
 
@@ -502,6 +556,60 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
   <li><strong>EP <code>All-to-All</code> dispatch/combine</strong>: With Top-$k$ routing across $E_p$ ranks, each MoE layer transfers roughly $2 \cdot \frac{E_p - 1}{E_p} \cdot k \cdot B \cdot d \cdot b_a$ bytes per rank across dispatch and combine, making multi-node EP sensitive to InfiniBand/RoCE bisection bandwidth.</li>
   <li><strong>PD Disaggregation RDMA KV transfer</strong>: Splitting compute-bound Prefill nodes from bandwidth-bound Decode nodes eliminates ITL stalls, but requires full weight replicas on both pools plus RDMA KV shipping. Transferring <code>10 GiB</code> (<code>~10.74 GB</code> = $85.9\text{ Gbit}$) of 70B 32K BF16 KV over a <code>400 Gbps</code> (<code>50 GB/s</code> line rate) InfiniBand link takes at least $10.74 / 50 \approx \mathbf{215\text{ ms}}$ (<code>~230–250 ms</code> after NIC/protocol overhead) unless overlapped layer-by-layer or compressed via MLA/GQA.</li>
 </ol>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 286" role="img" aria-label="Distributed Sharding Topology: Intra-Node TP (NVLink), Cross-Node EP (All-to-All), and DCP">
+      <defs>
+      <marker id="c1f-tpep-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="c1f-tpep-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="c1f-tpep-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="c1f-tpep-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="c1f-tpep-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="262" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Distributed Sharding Topology: Intra-Node TP (NVLink), Cross-Node EP (All-to-All), and DCP</text>
+
+      <rect class="tz-inner" x="24" y="46" width="366" height="180" rx="12"/>
+      <text class="tz-label" x="207" y="64" text-anchor="middle" font-size="10.2" font-weight="600">1. Tensor Parallel (TP=4, NVLink)</text>
+      <rect class="tz-node" x="38" y="76" width="76" height="42" rx="6"/><text class="tz-mono" x="76" y="94" text-anchor="middle" font-size="9" font-weight="600">GPU 0</text><text class="tz-sub" x="76" y="109" text-anchor="middle" font-size="8.6">W0 · KV0</text><rect class="tz-node" x="126" y="76" width="76" height="42" rx="6"/><text class="tz-mono" x="164" y="94" text-anchor="middle" font-size="9" font-weight="600">GPU 1</text><text class="tz-sub" x="164" y="109" text-anchor="middle" font-size="8.6">W1 · KV1</text><rect class="tz-node" x="214" y="76" width="76" height="42" rx="6"/><text class="tz-mono" x="252" y="94" text-anchor="middle" font-size="9" font-weight="600">GPU 2</text><text class="tz-sub" x="252" y="109" text-anchor="middle" font-size="8.6">W2 · KV2</text><rect class="tz-node" x="302" y="76" width="76" height="42" rx="6"/><text class="tz-mono" x="340" y="94" text-anchor="middle" font-size="9" font-weight="600">GPU 3</text><text class="tz-sub" x="340" y="109" text-anchor="middle" font-size="8.6">W3 · KV3</text>
+      <line x1="76" y1="118" x2="76" y2="145" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="164" y1="118" x2="164" y2="134" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="252" y1="118" x2="252" y2="134" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="340" y1="118" x2="340" y2="145" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="76" y1="145" x2="86" y2="145" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <line x1="328" y1="145" x2="340" y2="145" stroke="var(--tz-op-stroke)" stroke-width="1.6"/>
+      <rect class="tz-op" x="86" y="134" width="242" height="22" rx="5"/>
+      <text class="tz-op-text" x="207" y="149" text-anchor="middle" font-size="9.2">2× AllReduce / layer (RS + AG)</text>
+      <text class="tz-mono" x="207" y="184" text-anchor="middle" font-size="9">M_dense / T_p · KV scales if T_p ≤ n_kv</text>
+      <text class="tz-sub" x="207" y="206" text-anchor="middle" font-size="8.8">B=1 transfers 0.009 ms; hurt by 160× latency</text>
+
+      <rect class="tz-inner" x="404" y="46" width="372" height="180" rx="12"/>
+      <text class="tz-label" x="590" y="64" text-anchor="middle" font-size="10.2" font-weight="600">2. Expert Parallel (EP, Routed MoE)</text>
+      <rect class="tz-node" x="420" y="74" width="340" height="24" rx="6"/>
+      <text class="tz-label" x="590" y="90" text-anchor="middle" font-size="9.2" font-weight="600">Top-k Router: Dispatch Tokens to Remote Experts</text>
+      <path class="tz-edge-muted" stroke-dasharray="3 3" d="M 480 98 L 546 126"/>
+      <path class="tz-edge-muted" stroke-dasharray="3 3" d="M 612 98 L 634 126"/>
+      <rect class="tz-node" x="420" y="126" width="76" height="40" rx="6"/><text class="tz-mono" x="458" y="143" text-anchor="middle" font-size="9" font-weight="600">GPU 0</text><text class="tz-sub" x="458" y="158" text-anchor="middle" font-size="8.6">E0–15</text><path class="tz-edge" d="M 458 98 L 458 126" marker-end="url(#c1f-tpep-en-arr)"/><rect class="tz-node" x="508" y="126" width="76" height="40" rx="6"/><text class="tz-mono" x="546" y="143" text-anchor="middle" font-size="9" font-weight="600">GPU 1</text><text class="tz-sub" x="546" y="158" text-anchor="middle" font-size="8.6">E16–31</text><path class="tz-edge" d="M 546 98 L 546 126" marker-end="url(#c1f-tpep-en-arr)"/><rect class="tz-node" x="596" y="126" width="76" height="40" rx="6"/><text class="tz-mono" x="634" y="143" text-anchor="middle" font-size="9" font-weight="600">GPU 2</text><text class="tz-sub" x="634" y="158" text-anchor="middle" font-size="8.6">E32–47</text><path class="tz-edge" d="M 634 98 L 634 126" marker-end="url(#c1f-tpep-en-arr)"/><rect class="tz-node" x="684" y="126" width="76" height="40" rx="6"/><text class="tz-mono" x="722" y="143" text-anchor="middle" font-size="9" font-weight="600">GPU 3</text><text class="tz-sub" x="722" y="158" text-anchor="middle" font-size="8.6">E48–63</text><path class="tz-edge" d="M 722 98 L 722 126" marker-end="url(#c1f-tpep-en-arr)"/>
+      <text class="tz-mono" x="590" y="186" text-anchor="middle" font-size="9">M_MoE / (T_p · E_p) · 2× All-to-All / layer</text>
+      <text class="tz-sub" x="590" y="206" text-anchor="middle" font-size="8.8">Cross-node gated by IB/RoCE bisection &amp; skew</text>
+
+      <rect class="tz-warn" x="24" y="236" width="752" height="26" rx="6"/>
+      <text class="tz-warn-text" x="400" y="253" text-anchor="middle" font-size="9.2">When T_p &gt; n_kv or single-vector MLA: enable DCP to shard sequence KV + merge local LSE</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Distributed sharding boundaries across intra-node TP (AllReduce), EP (All-to-All), and sequence-sharded DCP.</figcaption>
+</figure>
 
 <p>Combining these with per-rank <strong>CUDA Context</strong> <span class="math-paren">($0.5\text{–}1.5\text{ GiB}$)</span>, <strong>CUDA Graph multi-batch recording</strong>, <strong>NCCL Send/Recv buffers</strong>, 10%–20% dynamic headroom, and 8-GPU node alignment (<code>~79.65 GiB</code> usable on H100, <code>~140.4 GiB</code> on H200, <code>~179 GiB</code> on B200):</p>
 
@@ -585,7 +693,7 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
         <input class="tb-lab-slider vram-r-slider" type="range" min="1" max="8" step="1" value="4" aria-label="Loop count K">
         <span class="tb-lab-readout is-blur vram-status">KV &gt; Weights</span>
       </div>
-      <figcaption><strong>Figure 1</strong>: Adjust model, precision (BF16/FP8), batch B, length S, and loop count K to inspect the exact binary KV crossover and HBM traffic.</figcaption>
+      <figcaption><strong>Figure 2</strong>: Adjust model, precision (BF16/FP8), batch B, length S, and loop count K to inspect the exact binary KV crossover and HBM traffic.</figcaption>
     </figure>
 
 <h3 id="en-s3-2">3.2 How MLA and Hybrid Linear Attention Shift the Crossover<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
@@ -597,7 +705,7 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
     <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/deepseekv3-2024-arch.png" alt="Original figure (DeepSeek-AI, 2024, Fig. 2): DeepSeek-V3 basic architecture combining DeepSeekMoE (shared plus routed experts) and Multi-Head Latent Attention (MLA) with compressed inference KV cache (arXiv:2412.19437)." width="1400" height="1127" style="aspect-ratio: 1400 / 1127;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
   </div>
-  <figcaption><strong>Figure 2</strong>: DeepSeek-V3 basic architecture combining DeepSeekMoE (shared plus routed experts) and Multi-Head Latent Attention (MLA) with compressed inference KV cache (<a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a>). (Source: DeepSeek-AI, 2024, Fig. 2)</figcaption>
+  <figcaption><strong>Figure 3</strong>: DeepSeek-V3 basic architecture combining DeepSeekMoE (shared plus routed experts) and Multi-Head Latent Attention (MLA) with compressed inference KV cache (<a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a>). (Source: DeepSeek-AI, 2024, Fig. 2)</figcaption>
 </figure>
 
 <p>Walking through the DeepSeek-V3 architecture diagram above ties the equations directly to the tensor layout: in the bottom <strong>MLA</strong> panel, input hidden states $h_t$ down-project to a shared low-rank latent $c_t^{KV}$ <span class="math-paren">($d_c = 512$)</span> alongside a decoupled RoPE key $k_t^R$ <span class="math-paren">($d_R = 64$)</span>. The hatched <strong><code>Cached During Inference</code></strong> circles mark exactly $c_t^{KV}$ and $k_t^R$, meaning each token stores only <strong>$d_c + d_R = 576$ dimensions</strong> (equivalent to $2.25$ 128-D K/V head pairs) instead of materializing expanded per-head keys $k_{t,i}^C$ and values $v_{t,i}^C$. The top <strong>DeepSeekMoE</strong> panel pairs green shared experts with blue Top-$K_r$ routed experts, illustrating the sparse FFN split from Section 2.</p>
@@ -618,18 +726,6 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
     </tbody>
   </table>
 </div>
-
-<p>At 300K context, 70B Dense BF16 KV alone (<code>93.8 GiB</code>) exceeds a single 80G (<code>~79.65 GiB</code>) GPU. Switching a 100-layer 2T MoE from BF16 GQA-8 (<code>117.2 GiB</code>) to FP8 MLA (<code>16.5 GiB</code>) reduces KV capacity by 85.9% and cuts per-token Decode KV read traffic by <strong>~7×</strong> (<code>7.1×</code>).</p>
-
-<figure class="tb-figure tb-paper-fig">
-  <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/ainslie2023-gqa-speed.png" alt="Original figure (Ainslie et al., 2023, Fig. 6): Inference time per sample on GQA-XXL across group counts, comparing MHA, GQA, and MQA KV-read bandwidth savings (arXiv:2305.13245)." width="759" height="459" style="aspect-ratio: 759 / 459;" loading="eager" decoding="async">
-    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
-  </div>
-  <figcaption><strong>Figure 3</strong>: Inference time per sample on GQA-XXL across group counts, comparing MHA, GQA, and MQA KV-read bandwidth savings (<a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">arXiv:2305.13245</a>). (Source: Ainslie et al., 2023, Fig. 6)</figcaption>
-</figure>
-
-<p>The GQA latency curve above visualizes how KV-read bandwidth governs decode latency: between <code>groups = 1</code> and <code>8</code> (MQA to GQA-8), blue GQA latency hugs the orange MQA floor near <code>~0.6 s</code>, before climbing sharply at <code>32</code> and <code>64</code> groups to meet the dashed MHA ceiling near <code>~2.4 s</code>.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -667,6 +763,18 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
   <figcaption><strong>Figure 4</strong>: 16 B/param AdamW training state breakdown and 300K binary context KV Cache footprints.</figcaption>
 </figure>
 
+<p>At 300K context, 70B Dense BF16 KV alone (<code>93.8 GiB</code>) exceeds a single 80G (<code>~79.65 GiB</code>) GPU. Switching a 100-layer 2T MoE from BF16 GQA-8 (<code>117.2 GiB</code>) to FP8 MLA (<code>16.5 GiB</code>) reduces KV capacity by 85.9% and cuts per-token Decode KV read traffic by <strong>~7×</strong> (<code>7.1×</code>).</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/llm-memory-arithmetic-and-loop-bandwidth/ainslie2023-gqa-speed.png" alt="Original figure (Ainslie et al., 2023, Fig. 6): Inference time per sample on GQA-XXL across group counts, comparing MHA, GQA, and MQA KV-read bandwidth savings (arXiv:2305.13245)." width="759" height="459" style="aspect-ratio: 759 / 459;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 5</strong>: Inference time per sample on GQA-XXL across group counts, comparing MHA, GQA, and MQA KV-read bandwidth savings (<a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">arXiv:2305.13245</a>). (Source: Ainslie et al., 2023, Fig. 6)</figcaption>
+</figure>
+
+<p>The GQA latency curve above visualizes how KV-read bandwidth governs decode latency: between <code>groups = 1</code> and <code>8</code> (MQA to GQA-8), blue GQA latency hugs the orange MQA floor near <code>~0.6 s</code>, before climbing sharply at <code>32</code> and <code>64</code> groups to meet the dashed MHA ceiling near <code>~2.4 s</code>.</p>
+
 <hr>
 
 <h2 id="en-s4">4. The Looped Decode HBM Bandwidth Bottleneck<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
@@ -678,42 +786,6 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
 <p>$$\text{Decode HBM Traffic} = K \cdot \frac{M_W}{K} + B \cdot S \cdot \kappa = M_W + B \cdot S \cdot \kappa$$</p>
 
 <p>This directly connects back to Regime B in Section 3: at short context (<code>1 × 4K</code>, <code>0.5 GiB</code> KV), $M_W$ dominates; at long context (<code>1 × 128K</code> on LLaMA-3 8B), reading <code>16.0 GiB</code> of KV exceeds the <code>14.96 GiB</code> weight read itself. Meanwhile, looped decoding still transfers the full $M_W$ weight bytes over HBM while adding inter-pass kernel launch and normalization overhead.</p>
-
-<p>Sizing a <strong>70B BF16</strong> checkpoint (<code>140 GB ≈ 130.4 GiB</code>) against real hardware also highlights why single-card H100 estimates fail: <strong><code>140 GB</code> exceeds a single <code>80 GB</code> (<code>79.65 GiB</code>) H100's VRAM</strong>. Two physically valid deployments bound real latency:</p>
-
-<ul>
-  <li><strong>Single <code>1× H200</code> (<code>141 GB</code> / <code>140.4 GiB</code> usable, <code>4.8 TB/s</code> peak)</strong>: fits <code>130.4 GiB</code> of weights on one GPU with ~<code>10 GiB</code> left for KV, giving a weight-only floor of $140\text{ GB} / 4.8\text{ TB/s} \approx \mathbf{29.2\text{ ms/tok}}$ (or <strong><code>30.3 ms/tok</code></strong> with <code>16K</code> BF16 KV = <code>5.37 GB</code>, landing around <code>34–38 ms/tok</code> at <code>80%–90%</code> sustained HBM3e bandwidth).</li>
-  <li><strong><code>TP=4</code> across <code>4× H100</code> (<code>318.6 GiB</code> total, <code>13.4 TB/s</code> aggregate HBM3)</strong>: streaming the same <code>140 GB</code> weights + <code>5.37 GB</code> 16K KV puts the theoretical floor at $(140 + 5.37)/13.4 \approx \mathbf{10.85\text{ ms/tok}}$ (<code>10.45 ms</code> weights + <code>0.40 ms</code> KV, <code>~12–13.5 ms/tok</code> sustained), <strong>plus</strong> 160 sequential NVLink <code>AllReduce</code> barriers across 80 layers.</li>
-</ul>
-
-<p>The 14-line script below puts <code>1× H200</code> and <code>TP=4 H100</code> on equal footing with <code>16K</code> KV, alongside the 8B crossover and NVLink <code>AllReduce</code> byte transfer:</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
-  <pre><code class="language-python"><span class="tok-com"># VRAM, KV crossover, TP AllReduce &amp; Loop decode check</span>
-gb_to_gib = <span class="tok-num">1e9</span> / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
-mw_gib = <span class="tok-num">8.03</span> * <span class="tok-num">2</span> * gb_to_gib  <span class="tok-com"># 8.03B BF16 -&gt; 14.96 GiB</span>
-kappa = <span class="tok-num">2</span> * <span class="tok-num">32</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> * <span class="tok-num">2</span>   <span class="tok-com"># 128 KiB/token (GQA-8)</span>
-bs_star = mw_gib * (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>) / kappa
-kv_128k = <span class="tok-num">131072</span> * kappa / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
-
-<span class="tok-com"># 70B BF16 (140 GB) + 16K KV (5.37 GB): 1x H200 vs 4x H100</span>
-t_h200 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / <span class="tok-num">4.8</span>       <span class="tok-com"># 141 GB, 4.8 TB/s</span>
-t_tp4 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / (<span class="tok-num">4</span> * <span class="tok-num">3.35</span>) <span class="tok-com"># TP=4, 13.4 TB/s</span>
-ar_b = <span class="tok-num">2</span> * (<span class="tok-num">3</span> / <span class="tok-num">4</span>) * (<span class="tok-num">8192</span> * <span class="tok-num">2</span>) * <span class="tok-num">2</span> * <span class="tok-num">80</span>  <span class="tok-com"># 80L x 2 AR</span>
-ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</span>    <span class="tok-com"># 450 GB/s unidir NVLink4</span>
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;8B cross={bs_star/1024:.1f}Ki, 128K={kv_128k:.1f}GiB&quot;</span>)
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;H200={t_h200:.1f}ms, TP4={t_tp4:.1f}ms + AR={ar_ms:.3f}ms&quot;</span>)</code></pre>
-</div>
-
-<p>Breaking the HBM weight-bandwidth wall requires one of two hardware or scheduling shifts:</p>
-
-<ol>
-  <li><strong>Pinning weights in on-chip SRAM</strong>: Specialized architectures such as <strong>Cerebras WSE</strong> (tens of GB of wafer-scale SRAM) or <strong>Groq LPUs</strong> avoid off-chip HBM reads altogether. However, SRAM capacity density is low: a single Groq LPU carries only <strong><code>~230 MB</code> of on-chip SRAM</strong>, so serving a <strong>70B FP8</strong> model (<code>~70 GB</code>) requires <strong><code>~300+</code> interconnected LPUs</strong> (<code>70 GB / 0.23 GB ≈ 304</code>, plus KV/workspace) across racks.</li>
-  <li><strong>Cross-iteration GPU batching</strong>: Scheduling techniques such as <strong>Parallel Loop Transformer (PLT)</strong>—analyzed in <a href="../kv-efficient-architectures-and-loop-cache/">Sharing KV Cache Across Depth and Loops: SWA, YOCO, PLT, and FlashLoop</a>—batch different loop passes across consecutive sequence positions so one HBM read of size $M_W / K$ advances $K$ iterations simultaneously.</li>
-</ol>
-
-<p>Taken together, the capacity–bandwidth ledger yields three practical rules: <strong>(1) compute $(B\cdot S)^*$ before optimizing</strong>—cloud high-concurrency needs MLA or linear attention to shrink KV before weight sharing helps, while edge short-context benefits from weight tying or W4A16 directly; <strong>(2) weight quantization beats unconditioned looping for latency</strong>—dropping BF16 to W4A16 cuts both weight bytes and the crossover fourfold; and <strong>(3) never expect loop weight tying to cut single-GPU latency on its own</strong> once the shared core exceeds 50 MB L2.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -772,8 +844,44 @@ ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</
       <text class="tz-mono" x="592" y="192" text-anchor="middle" font-size="9.5" font-weight="600">Total read = K · (M_W/K) = M_W (no savings)</text>
     </svg>
   </div>
-  <figcaption><strong>Figure 5</strong>: BF16 (120K) vs. 4-bit (32K) KV crossover curves and Loop Decode HBM traffic bound (following Kipply, 2022 and DeepMind Scaling Book).</figcaption>
+  <figcaption><strong>Figure 6</strong>: BF16 (120K) vs. 4-bit (32K) KV crossover curves and Loop Decode HBM traffic bound (following Kipply, 2022 and DeepMind Scaling Book).</figcaption>
 </figure>
+
+<p>Sizing a <strong>70B BF16</strong> checkpoint (<code>140 GB ≈ 130.4 GiB</code>) against real hardware also highlights why single-card H100 estimates fail: <strong><code>140 GB</code> exceeds a single <code>80 GB</code> (<code>79.65 GiB</code>) H100's VRAM</strong>. Two physically valid deployments bound real latency:</p>
+
+<ul>
+  <li><strong>Single <code>1× H200</code> (<code>141 GB</code> / <code>140.4 GiB</code> usable, <code>4.8 TB/s</code> peak)</strong>: fits <code>130.4 GiB</code> of weights on one GPU with ~<code>10 GiB</code> left for KV, giving a weight-only floor of $140\text{ GB} / 4.8\text{ TB/s} \approx \mathbf{29.2\text{ ms/tok}}$ (or <strong><code>30.3 ms/tok</code></strong> with <code>16K</code> BF16 KV = <code>5.37 GB</code>, landing around <code>34–38 ms/tok</code> at <code>80%–90%</code> sustained HBM3e bandwidth).</li>
+  <li><strong><code>TP=4</code> across <code>4× H100</code> (<code>318.6 GiB</code> total, <code>13.4 TB/s</code> aggregate HBM3)</strong>: streaming the same <code>140 GB</code> weights + <code>5.37 GB</code> 16K KV puts the theoretical floor at $(140 + 5.37)/13.4 \approx \mathbf{10.85\text{ ms/tok}}$ (<code>10.45 ms</code> weights + <code>0.40 ms</code> KV, <code>~12–13.5 ms/tok</code> sustained), <strong>plus</strong> 160 sequential NVLink <code>AllReduce</code> barriers across 80 layers.</li>
+</ul>
+
+<p>The 14-line script below puts <code>1× H200</code> and <code>TP=4 H100</code> on equal footing with <code>16K</code> KV, alongside the 8B crossover and NVLink <code>AllReduce</code> byte transfer:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-com"># VRAM, KV crossover, TP AllReduce &amp; Loop decode check</span>
+gb_to_gib = <span class="tok-num">1e9</span> / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
+mw_gib = <span class="tok-num">8.03</span> * <span class="tok-num">2</span> * gb_to_gib  <span class="tok-com"># 8.03B BF16 -&gt; 14.96 GiB</span>
+kappa = <span class="tok-num">2</span> * <span class="tok-num">32</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> * <span class="tok-num">2</span>   <span class="tok-com"># 128 KiB/token (GQA-8)</span>
+bs_star = mw_gib * (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>) / kappa
+kv_128k = <span class="tok-num">131072</span> * kappa / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)
+
+<span class="tok-com"># 70B BF16 (140 GB) + 16K KV (5.37 GB): 1x H200 vs 4x H100</span>
+t_h200 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / <span class="tok-num">4.8</span>       <span class="tok-com"># 141 GB, 4.8 TB/s</span>
+t_tp4 = (<span class="tok-num">140.0</span> + <span class="tok-num">5.37</span>) / (<span class="tok-num">4</span> * <span class="tok-num">3.35</span>) <span class="tok-com"># TP=4, 13.4 TB/s</span>
+ar_b = <span class="tok-num">2</span> * (<span class="tok-num">3</span> / <span class="tok-num">4</span>) * (<span class="tok-num">8192</span> * <span class="tok-num">2</span>) * <span class="tok-num">2</span> * <span class="tok-num">80</span>  <span class="tok-com"># 80L x 2 AR</span>
+ar_ms = ar_b / <span class="tok-num">450e9</span> * <span class="tok-num">1000</span>    <span class="tok-com"># 450 GB/s unidir NVLink4</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;8B cross={bs_star/1024:.1f}Ki, 128K={kv_128k:.1f}GiB&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;H200={t_h200:.1f}ms, TP4={t_tp4:.1f}ms + AR={ar_ms:.3f}ms&quot;</span>)</code></pre>
+</div>
+
+<p>Breaking the HBM weight-bandwidth wall requires one of two hardware or scheduling shifts:</p>
+
+<ol>
+  <li><strong>Pinning weights in on-chip SRAM</strong>: Specialized architectures such as <strong>Cerebras WSE</strong> (tens of GB of wafer-scale SRAM) or <strong>Groq LPUs</strong> avoid off-chip HBM reads altogether. However, SRAM capacity density is low: a single Groq LPU carries only <strong><code>~230 MB</code> of on-chip SRAM</strong>, so serving a <strong>70B FP8</strong> model (<code>~70 GB</code>) requires <strong><code>~300+</code> interconnected LPUs</strong> (<code>70 GB / 0.23 GB ≈ 304</code>, plus KV/workspace) across racks.</li>
+  <li><strong>Cross-iteration GPU batching</strong>: Scheduling techniques such as <strong>Parallel Loop Transformer (PLT)</strong>—analyzed in <a href="../kv-efficient-architectures-and-loop-cache/">Sharing KV Cache Across Depth and Loops: SWA, YOCO, PLT, and FlashLoop</a>—batch different loop passes across consecutive sequence positions so one HBM read of size $M_W / K$ advances $K$ iterations simultaneously.</li>
+</ol>
+
+<p>Taken together, the capacity–bandwidth ledger yields three practical rules: <strong>(1) compute $(B\cdot S)^*$ before optimizing</strong>—cloud high-concurrency needs MLA or linear attention to shrink KV before weight sharing helps, while edge short-context benefits from weight tying or W4A16 directly; <strong>(2) weight quantization beats unconditioned looping for latency</strong>—dropping BF16 to W4A16 cuts both weight bytes and the crossover fourfold; and <strong>(3) never expect loop weight tying to cut single-GPU latency on its own</strong> once the shared core exceeds 50 MB L2.</p>
 
 <hr>
 

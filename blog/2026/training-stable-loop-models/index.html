@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261130k" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261130k" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261201a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261201a" defer></script>
   <title>Keeping Deep Looped Transformers Stable: Norm Growth, Sandwich Norm, and TBPTT · Feiyang Liu</title>
   <meta name="description" content="Pre-Norm √t/t norm growth, Gemma vs Huginn Sandwich Norm, DeepLoop scaling, and TBPTT bias-memory tradeoffs.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261130k">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261201a">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Keeping Deep Looped Transformers Stable: Norm Growth, Sandwich Norm, and TBPTT", "alternativeHeadline": "深层循环 Transformer 怎么训稳：范数膨胀、Sandwich Norm 与 TBPTT", "description": "Why unrolled Pre-Norm loops exhibit residual norm growth and Jacobian shrinkage, how Sandwich Norm, QK-Bias/QK-Norm, and residual scaling restore stability, and the bias–memory tradeoff of TBPTT.", "datePublished": "2026-11-28T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/training-stable-loop-models/"}, "image": ["https://zaychikliu.github.io/assets/img/og/training-stable-loop-models.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["LoopLM", "Pre-Norm", "Sandwich Norm", "QK-Norm", "TBPTT", "Huginn"]}</script>
 </head>
 <body>
@@ -201,44 +201,6 @@
   <p><strong>主干外置 Sandwich Norm 的 32 节点衰减（数值验证）</strong>：每个 Transformer 层含 Attention 与 FFN <strong>两个子层</strong>残差节点。取正交增量 $\sigma = 0.4$，单子层收缩因子为 $1/\sqrt{1 + 0.4^2} \approx \mathbf{0.9285}$；穿透 <strong>32 个子层节点</strong>（16 完整层）后正交梯度仅剩 $0.9285^{32} \approx \mathbf{0.093}$，而单步径向敏感度更因球面投影出现 <code>-0.3202</code>。因此深循环模型无法仅靠外置 Sandwich Norm 配 Full BPTT 训到底，必须结合输入旁路注入与截断反传。</p>
 </div>
 
-<p>下面这段可运行的 PyTorch 验证脚本在 64 维空间并排对照了 32 个子层更新后的 <strong>Pre-Norm（相干 vs. 正交）</strong>、<strong>Gemma 支路内 Sandwich</strong> 与 <strong>Huginn 主干外 Sandwich</strong>（亦可对照 David Louapre 的 <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers 交互空间</a>）：</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
-  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
-
-rms = <span class="tok-kw">lambda</span> x: x / x.pow(<span class="tok-num">2</span>).mean().sqrt()
-d, steps, sig = <span class="tok-num">64</span>, <span class="tok-num">32</span>, <span class="tok-num">0.4</span>
-e0 = <span class="tok-bi">torch</span>.eye(<span class="tok-num">1</span>, d).squeeze() * <span class="tok-bi">math</span>.sqrt(d)
-h_coh, h_orth, h_gem = e0.clone(), e0.clone(), e0.clone()
-h0 = e0.clone().requires_grad_(<span class="tok-kw">True</span>)
-h_hug = h0
-<span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, steps + <span class="tok-num">1</span>):
-    o = <span class="tok-bi">torch</span>.zeros(d); o[i] = sig * <span class="tok-bi">math</span>.sqrt(d)
-    h_coh = h_coh + sig * e0
-    h_orth = h_orth + o
-    h_gem = h_gem + sig * rms(o)
-    h_hug = rms(h_hug + o)
-h_hug[<span class="tok-num">33</span>].backward()
-s = e0.clone().requires_grad_(<span class="tok-kw">True</span>)
-o0 = <span class="tok-bi">torch</span>.zeros(d); o0[<span class="tok-num">1</span>] = sig * <span class="tok-bi">math</span>.sqrt(d)
-rms(s + o0)[<span class="tok-num">1</span>].backward()
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Pre(coh/orth):&quot;</span>, <span class="tok-bi">round</span>(h_coh.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>),
-      <span class="tok-bi">round</span>(h_orth.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>))
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Gemma/Huginn:&quot;</span>, <span class="tok-bi">round</span>(h_gem.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>),
-      <span class="tok-bi">round</span>(h_hug.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>))
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Orth grad:&quot;</span>, <span class="tok-bi">round</span>(h0.grad[<span class="tok-num">33</span>].item(), <span class="tok-num">4</span>),
-      <span class="tok-str">&quot;th:&quot;</span>, <span class="tok-bi">round</span>(<span class="tok-num">1.16</span> ** -<span class="tok-num">16</span>, <span class="tok-num">4</span>),
-      <span class="tok-str">&quot;rad:&quot;</span>, <span class="tok-bi">round</span>(s.grad[<span class="tok-num">0</span>].item(), <span class="tok-num">4</span>))</code></pre>
-</div>
-
-<p>第三条路线则直接改造残差拓扑本身：</p>
-
-<ul>
-  <li><strong>可学习逐 token 写入门控（GLM-5.4）</strong>：在 ~750B 模型中将中段 28 层折叠循环 2 轮时，用逐 token 门控渐进混入第 2 轮输出；不过一线复现提醒，若 sigmoid 门控初值过于接近零（极端负偏置），早期梯度极弱，在部分初始化配方下门控容易长期停滞在低值（如约 <code>0.06</code> 量级）打不开，使第二轮几乎退化为空转。</li>
-  <li><strong>深度注意力与双随机混合（Block AttnRes &amp; mHC）</strong>：<strong>Block AttnRes（Chen et al., 2026）</strong> 用沿深度轴的块间在线 Softmax 聚合历史块输出（将跨层 I/O 从 $\mathcal{O}(L^2)$ 压至 $\mathcal{O}(N^2)$）以消除 $\sqrt{l}$ 稀释；<strong>mHC（Xie et al., 2025）</strong> 则把残差流扩宽为多路并行通道，配合 Sinkhorn-Knopp 双随机矩阵混合以守住跨深度信号增益有界。</li>
-</ul>
-
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 260" role="img" aria-label="三类归一化拓扑对比：Pre-Norm vs. Gemma 支路内 Sandwich vs. Huginn 主干外钳位">
@@ -296,6 +258,44 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   <figcaption><strong>图 3</strong>：三类归一化位置对比（Pre-Norm vs. Gemma 支路内 vs. Huginn 主干外）与 32 步展开残差 RMS 走势。</figcaption>
 </figure>
 
+<p>下面这段可运行的 PyTorch 验证脚本在 64 维空间并排对照了 32 个子层更新后的 <strong>Pre-Norm（相干 vs. 正交）</strong>、<strong>Gemma 支路内 Sandwich</strong> 与 <strong>Huginn 主干外 Sandwich</strong>（亦可对照 David Louapre 的 <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers 交互空间</a>）：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
+
+rms = <span class="tok-kw">lambda</span> x: x / x.pow(<span class="tok-num">2</span>).mean().sqrt()
+d, steps, sig = <span class="tok-num">64</span>, <span class="tok-num">32</span>, <span class="tok-num">0.4</span>
+e0 = <span class="tok-bi">torch</span>.eye(<span class="tok-num">1</span>, d).squeeze() * <span class="tok-bi">math</span>.sqrt(d)
+h_coh, h_orth, h_gem = e0.clone(), e0.clone(), e0.clone()
+h0 = e0.clone().requires_grad_(<span class="tok-kw">True</span>)
+h_hug = h0
+<span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, steps + <span class="tok-num">1</span>):
+    o = <span class="tok-bi">torch</span>.zeros(d); o[i] = sig * <span class="tok-bi">math</span>.sqrt(d)
+    h_coh = h_coh + sig * e0
+    h_orth = h_orth + o
+    h_gem = h_gem + sig * rms(o)
+    h_hug = rms(h_hug + o)
+h_hug[<span class="tok-num">33</span>].backward()
+s = e0.clone().requires_grad_(<span class="tok-kw">True</span>)
+o0 = <span class="tok-bi">torch</span>.zeros(d); o0[<span class="tok-num">1</span>] = sig * <span class="tok-bi">math</span>.sqrt(d)
+rms(s + o0)[<span class="tok-num">1</span>].backward()
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Pre(coh/orth):&quot;</span>, <span class="tok-bi">round</span>(h_coh.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>),
+      <span class="tok-bi">round</span>(h_orth.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>))
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Gemma/Huginn:&quot;</span>, <span class="tok-bi">round</span>(h_gem.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>),
+      <span class="tok-bi">round</span>(h_hug.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>))
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Orth grad:&quot;</span>, <span class="tok-bi">round</span>(h0.grad[<span class="tok-num">33</span>].item(), <span class="tok-num">4</span>),
+      <span class="tok-str">&quot;th:&quot;</span>, <span class="tok-bi">round</span>(<span class="tok-num">1.16</span> ** -<span class="tok-num">16</span>, <span class="tok-num">4</span>),
+      <span class="tok-str">&quot;rad:&quot;</span>, <span class="tok-bi">round</span>(s.grad[<span class="tok-num">0</span>].item(), <span class="tok-num">4</span>))</code></pre>
+</div>
+
+<p>第三条路线则直接改造残差拓扑本身：</p>
+
+<ul>
+  <li><strong>可学习逐 token 写入门控（GLM-5.4）</strong>：在 ~750B 模型中将中段 28 层折叠循环 2 轮时，用逐 token 门控渐进混入第 2 轮输出；不过一线复现提醒，若 sigmoid 门控初值过于接近零（极端负偏置），早期梯度极弱，在部分初始化配方下门控容易长期停滞在低值（如约 <code>0.06</code> 量级）打不开，使第二轮几乎退化为空转。</li>
+  <li><strong>深度注意力与双随机混合（Block AttnRes &amp; mHC）</strong>：<strong>Block AttnRes（Chen et al., 2026）</strong> 用沿深度轴的块间在线 Softmax 聚合历史块输出（将跨层 I/O 从 $\mathcal{O}(L^2)$ 压至 $\mathcal{O}(N^2)$）以消除 $\sqrt{l}$ 稀释；<strong>mHC（Xie et al., 2025）</strong> 则把残差流扩宽为多路并行通道，配合 Sinkhorn-Knopp 双随机矩阵混合以守住跨深度信号增益有界。</li>
+</ul>
+
 <hr>
 
 <h2 id="zh-s3">3. 三段式自治核心、TBPTT<span class="math-paren">($k$)</span> 与极限环动力学<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
@@ -340,33 +340,6 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   <li><strong>什么时候回退到 Activation Checkpointing？</strong> 当循环步数较浅（$r \le 8$，如 Ouro 的 $T=4$ 与 SMELT 的 $K=2\text{–}4$）时，标准解法是用<strong>激活重计算（Activation Checkpointing）</strong>：只缓存轮间边界状态，反向时重算核内激活，以仅 $+33\%$ 的额外算力（总计 $4r$ 而非 Full BPTT 的 $3r$）换取 $100\%$ 无偏精确梯度。</li>
   <li><strong>TBPTT 的第 $1\text{–}20$ 步盲区</strong>：在 $r=32, k=8$ 下，前 24 步（涵盖第 $1\text{–}20$ 步的长程早期规划）完全处于 <code>no_grad()</code> 之中。TBPTT 因此天然带有远距信用分配盲区——它主要把共享核训练成一个在最后 $k$ 步内局部精炼的算子，而无法直接监督前 20 步铺设长程子目标。</li>
 </ul>
-
-<p>训练期间步数 $r$ 从对数正态-泊松分布随机采样，令不同步深都能获得覆盖：</p>
-
-<p>$$\tau \sim \mathcal{N}\!\left(\log \bar{r} - \frac{1}{2}\sigma^2,\; \sigma^2\right), \quad r \sim \mathrm{Poisson}(e^\tau) + 1$$</p>
-
-<p>例如取超参 $\bar{r} = 31$ 时，$\mathbb{E}[e^\tau] = 31$，样本平均循环深度恰好为 $\mathbb{E}[r] = 32$。需要注意的是，分布式数据并行（DDP / FSDP）下所有卡在同一训练步通常须同步采样相同的步数 $r$，否则前向完成步数快的 rank 会长期空转等待最深 rank 完成集合通信。</p>
-
-<div class="tb-callout is-warn">
-  <span class="tb-callout-label">边界注意</span>
-  <p><strong>极限环轨道与截断偏差（边界）</strong>：Geiping et al.（2025）在分析 Huginn 内部潜状态轨迹时指出，<strong>在高维语言模型隐空间里，循环核心的轨迹并不总是收敛到单个不动点 $s^*$，而是经常落入围绕中心区域旋转的稳定极限环（limit cycle）或高维周期轨道</strong>。一旦系统处于极限环上，经典基于 $\rho(J_F) &lt; 1$ 的单点 Neumann 级数收敛条件就不再严格成立。从这个角度来看，随机步数配 TBPTT<span class="math-paren">($k=8$)</span> 的真正机制并非求解严格隐式不动点方程，而更接近于在随机抽取的前缀长度下，训练共享核心充当一个把隐状态稳步推向目标分布流形的局部增量精炼算子——代价是它会在跨步信用分配上引入客观存在的截断偏差。</p>
-</div>
-
-<p>在 $r=32, k=8$ 的典型 TBPTT 配置下，前向共有 $32$ 步（其中 $24$ 步无梯度），反向穿透最后 $8$ 步（约 $2k = 16$ 倍单步前向算力），合计训练总算力为 $r + 2k = 48$ 倍单步前向——这意味着无梯度步占了 <strong>$50\%$ 的总训练算力（以及 $75\%$ 的前向算力）</strong>：</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>反向传播与求解策略</th><th>激活显存峰值</th><th>单步训练计算代价（核前向 = 1×）</th><th>核心优缺点与适用阶段</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Full BPTT</strong></td><td>$\mathcal{O}(r \cdot M_{\text{core}})$</td><td>$3r$</td><td>梯度完全无偏；显存随步数 $r$ 线性增长，难以训深层循环</td></tr>
-      <tr><td><strong>Activation Checkpointing</strong></td><td>$\mathcal{O}(M_{\text{core}} + r \cdot \mathrm{Bnd})$</td><td>$4r$ · $+33\%$ 重算</td><td>100% 无偏精确梯度；Ouro / SMELT 等 $K=2\text{–}4$ 浅循环主流</td></tr>
-      <tr><td><strong>TBPTT · $k$</strong> · Huginn</td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r + 2k$（50% 总算力无梯度）</td><td>$r=32, k=8$ 下显存恒定；存在前 24 步盲区且需同步采样 $r$</td></tr>
-      <tr><td><strong>DEQ 隐函数求根</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>不动点迭代 + 线性求解</td><td>$\mathcal{O}(1)$ 显存；大型多头注意力雅可比条件数差、易发散</td></tr>
-    </tbody>
-  </table>
-</div>
-
-<p>深层无步号循环之所以能训稳，靠的不是哪一个神奇归一化层，而是<strong>外置 Sandwich Norm（或 Loop-$\mu$P 缩放）稳住前向幅度、Prelude 输入旁路给出无衰短梯度、以及随机步数配 TBPTT<span class="math-paren">($k$)</span> 锁死激活显存</strong>三件套之间的脆弱平衡。代价比想象中重：按 $r=32, k=8$ 核算，整整 <code>50%</code> 的训练总算力跑在 <code>no_grad()</code> 里，还留下了第 1–24 步的长程规划盲区——这也是开源社区随后转向浅层固定折叠、而不是继续把 <code>r</code> 推到上百步的根本原因。至于这种高代价换来的循环计算究竟值不值得在等算力下取代非共享基线，详见<a href="../are-loop-models-worth-it/?lang=zh">循环模型在等算力下真的更划算吗：Huginn、Ouro 与 SMELT</a>。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -422,6 +395,33 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   </div>
   <figcaption><strong>图 5</strong>：Huginn 时间展开图中的前向条件 e 旁路与 TBPTT(k=8) 反向截断墙位置。</figcaption>
 </figure>
+
+<p>训练期间步数 $r$ 从对数正态-泊松分布随机采样，令不同步深都能获得覆盖：</p>
+
+<p>$$\tau \sim \mathcal{N}\!\left(\log \bar{r} - \frac{1}{2}\sigma^2,\; \sigma^2\right), \quad r \sim \mathrm{Poisson}(e^\tau) + 1$$</p>
+
+<p>例如取超参 $\bar{r} = 31$ 时，$\mathbb{E}[e^\tau] = 31$，样本平均循环深度恰好为 $\mathbb{E}[r] = 32$。需要注意的是，分布式数据并行（DDP / FSDP）下所有卡在同一训练步通常须同步采样相同的步数 $r$，否则前向完成步数快的 rank 会长期空转等待最深 rank 完成集合通信。</p>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">边界注意</span>
+  <p><strong>极限环轨道与截断偏差（边界）</strong>：Geiping et al.（2025）在分析 Huginn 内部潜状态轨迹时指出，<strong>在高维语言模型隐空间里，循环核心的轨迹并不总是收敛到单个不动点 $s^*$，而是经常落入围绕中心区域旋转的稳定极限环（limit cycle）或高维周期轨道</strong>。一旦系统处于极限环上，经典基于 $\rho(J_F) &lt; 1$ 的单点 Neumann 级数收敛条件就不再严格成立。从这个角度来看，随机步数配 TBPTT<span class="math-paren">($k=8$)</span> 的真正机制并非求解严格隐式不动点方程，而更接近于在随机抽取的前缀长度下，训练共享核心充当一个把隐状态稳步推向目标分布流形的局部增量精炼算子——代价是它会在跨步信用分配上引入客观存在的截断偏差。</p>
+</div>
+
+<p>在 $r=32, k=8$ 的典型 TBPTT 配置下，前向共有 $32$ 步（其中 $24$ 步无梯度），反向穿透最后 $8$ 步（约 $2k = 16$ 倍单步前向算力），合计训练总算力为 $r + 2k = 48$ 倍单步前向——这意味着无梯度步占了 <strong>$50\%$ 的总训练算力（以及 $75\%$ 的前向算力）</strong>：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>反向传播与求解策略</th><th>激活显存峰值</th><th>单步训练计算代价（核前向 = 1×）</th><th>核心优缺点与适用阶段</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Full BPTT</strong></td><td>$\mathcal{O}(r \cdot M_{\text{core}})$</td><td>$3r$</td><td>梯度完全无偏；显存随步数 $r$ 线性增长，难以训深层循环</td></tr>
+      <tr><td><strong>Activation Checkpointing</strong></td><td>$\mathcal{O}(M_{\text{core}} + r \cdot \mathrm{Bnd})$</td><td>$4r$ · $+33\%$ 重算</td><td>100% 无偏精确梯度；Ouro / SMELT 等 $K=2\text{–}4$ 浅循环主流</td></tr>
+      <tr><td><strong>TBPTT · $k$</strong> · Huginn</td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r + 2k$（50% 总算力无梯度）</td><td>$r=32, k=8$ 下显存恒定；存在前 24 步盲区且需同步采样 $r$</td></tr>
+      <tr><td><strong>DEQ 隐函数求根</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>不动点迭代 + 线性求解</td><td>$\mathcal{O}(1)$ 显存；大型多头注意力雅可比条件数差、易发散</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>深层无步号循环之所以能训稳，靠的不是哪一个神奇归一化层，而是<strong>外置 Sandwich Norm（或 Loop-$\mu$P 缩放）稳住前向幅度、Prelude 输入旁路给出无衰短梯度、以及随机步数配 TBPTT<span class="math-paren">($k$)</span> 锁死激活显存</strong>三件套之间的脆弱平衡。代价比想象中重：按 $r=32, k=8$ 核算，整整 <code>50%</code> 的训练总算力跑在 <code>no_grad()</code> 里，还留下了第 1–24 步的长程规划盲区——这也是开源社区随后转向浅层固定折叠、而不是继续把 <code>r</code> 推到上百步的根本原因。至于这种高代价换来的循环计算究竟值不值得在等算力下取代非共享基线，详见<a href="../are-loop-models-worth-it/?lang=zh">循环模型在等算力下真的更划算吗：Huginn、Ouro 与 SMELT</a>。</p>
 
 <hr>
 
@@ -535,44 +535,6 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   <p><strong>Worked Verification · 32-Node Contraction Under Spine-Outer Sandwich Norm</strong>: Each Transformer layer has <strong>2 sublayer residual nodes</strong> (Attention and FFN). At orthogonal scale $\sigma = 0.4$, each node multiplies orthogonal trunk gradients by $1/\sqrt{1+0.4^2} \approx \mathbf{0.9285}$; across <strong>32 sublayer nodes</strong> (16 full layers), orthogonal gradient norm shrinks to $0.9285^{32} \approx \mathbf{0.093}$ while 1-step radial gradient prints <code>-0.3202</code>. Spine-outer Sandwich Norm therefore requires an explicit input-injection bypass and TBPTT rather than standalone Full BPTT.</p>
 </div>
 
-<p>This runnable 32-step PyTorch check over 64 dimensions compares <strong>Pre-Norm (coherent vs. orthogonal)</strong>, <strong>Gemma branch-inner</strong>, and <strong>Huginn spine-outer</strong> side by side (see also David Louapre's interactive <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers Space</a>):</p>
-
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
-  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
-
-rms = <span class="tok-kw">lambda</span> x: x / x.pow(<span class="tok-num">2</span>).mean().sqrt()
-d, steps, sig = <span class="tok-num">64</span>, <span class="tok-num">32</span>, <span class="tok-num">0.4</span>
-e0 = <span class="tok-bi">torch</span>.eye(<span class="tok-num">1</span>, d).squeeze() * <span class="tok-bi">math</span>.sqrt(d)
-h_coh, h_orth, h_gem = e0.clone(), e0.clone(), e0.clone()
-h0 = e0.clone().requires_grad_(<span class="tok-kw">True</span>)
-h_hug = h0
-<span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, steps + <span class="tok-num">1</span>):
-    o = <span class="tok-bi">torch</span>.zeros(d); o[i] = sig * <span class="tok-bi">math</span>.sqrt(d)
-    h_coh = h_coh + sig * e0
-    h_orth = h_orth + o
-    h_gem = h_gem + sig * rms(o)
-    h_hug = rms(h_hug + o)
-h_hug[<span class="tok-num">33</span>].backward()
-s = e0.clone().requires_grad_(<span class="tok-kw">True</span>)
-o0 = <span class="tok-bi">torch</span>.zeros(d); o0[<span class="tok-num">1</span>] = sig * <span class="tok-bi">math</span>.sqrt(d)
-rms(s + o0)[<span class="tok-num">1</span>].backward()
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Pre(coh/orth):&quot;</span>, <span class="tok-bi">round</span>(h_coh.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>),
-      <span class="tok-bi">round</span>(h_orth.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>))
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Gemma/Huginn:&quot;</span>, <span class="tok-bi">round</span>(h_gem.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>),
-      <span class="tok-bi">round</span>(h_hug.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>))
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Orth grad:&quot;</span>, <span class="tok-bi">round</span>(h0.grad[<span class="tok-num">33</span>].item(), <span class="tok-num">4</span>),
-      <span class="tok-str">&quot;th:&quot;</span>, <span class="tok-bi">round</span>(<span class="tok-num">1.16</span> ** -<span class="tok-num">16</span>, <span class="tok-num">4</span>),
-      <span class="tok-str">&quot;rad:&quot;</span>, <span class="tok-bi">round</span>(s.grad[<span class="tok-num">0</span>].item(), <span class="tok-num">4</span>))</code></pre>
-</div>
-
-<p>The third axis modifies the residual topology directly:</p>
-
-<ul>
-  <li><strong>Per-token write gate (GLM-5.4)</strong>: When folding 28 middle layers twice inside a ~750B backbone, a per-token sigmoid gate gradually mixes the second loop pass onto the stream—though practitioners warn that under near-zero negative-bias initializations, weak early gradients can trap the gate near low open fractions (reported around ~<code>0.06</code>), leaving the second pass underutilized.</li>
-  <li><strong>Depth-wise Attention &amp; doubly-stochastic lanes (Block AttnRes &amp; mHC)</strong>: <strong>Block AttnRes</strong> (Chen et al., 2026) replaces fixed sums with online Softmax attention across $N$ coarse blocks (cutting cross-layer I/O from $\mathcal{O}(L^2)$ to $\mathcal{O}(N^2)$) to prevent $\sqrt{l}$ dilution, while <strong>mHC</strong> (Xie et al., 2025) widens the residual stream into parallel lanes mixed via Sinkhorn-Knopp doubly-stochastic matrices to bound depth signal gain.</li>
-</ul>
-
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
     <svg class="tikz-svg" viewBox="0 0 800 260" role="img" aria-label="Three Normalization Wirings: Pre-Norm vs. Gemma Inner Sandwich vs. Huginn Outer Clamping">
@@ -630,6 +592,44 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   <figcaption><strong>Figure 3</strong>: Wiring comparison (Pre-Norm vs. Gemma inner vs. Huginn outer) and 32-step residual RMS trajectories.</figcaption>
 </figure>
 
+<p>This runnable 32-step PyTorch check over 64 dimensions compares <strong>Pre-Norm (coherent vs. orthogonal)</strong>, <strong>Gemma branch-inner</strong>, and <strong>Huginn spine-outer</strong> side by side (see also David Louapre's interactive <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers Space</a>):</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>, <span class="tok-bi">torch</span>
+
+rms = <span class="tok-kw">lambda</span> x: x / x.pow(<span class="tok-num">2</span>).mean().sqrt()
+d, steps, sig = <span class="tok-num">64</span>, <span class="tok-num">32</span>, <span class="tok-num">0.4</span>
+e0 = <span class="tok-bi">torch</span>.eye(<span class="tok-num">1</span>, d).squeeze() * <span class="tok-bi">math</span>.sqrt(d)
+h_coh, h_orth, h_gem = e0.clone(), e0.clone(), e0.clone()
+h0 = e0.clone().requires_grad_(<span class="tok-kw">True</span>)
+h_hug = h0
+<span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, steps + <span class="tok-num">1</span>):
+    o = <span class="tok-bi">torch</span>.zeros(d); o[i] = sig * <span class="tok-bi">math</span>.sqrt(d)
+    h_coh = h_coh + sig * e0
+    h_orth = h_orth + o
+    h_gem = h_gem + sig * rms(o)
+    h_hug = rms(h_hug + o)
+h_hug[<span class="tok-num">33</span>].backward()
+s = e0.clone().requires_grad_(<span class="tok-kw">True</span>)
+o0 = <span class="tok-bi">torch</span>.zeros(d); o0[<span class="tok-num">1</span>] = sig * <span class="tok-bi">math</span>.sqrt(d)
+rms(s + o0)[<span class="tok-num">1</span>].backward()
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Pre(coh/orth):&quot;</span>, <span class="tok-bi">round</span>(h_coh.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>),
+      <span class="tok-bi">round</span>(h_orth.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>))
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Gemma/Huginn:&quot;</span>, <span class="tok-bi">round</span>(h_gem.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>),
+      <span class="tok-bi">round</span>(h_hug.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>))
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Orth grad:&quot;</span>, <span class="tok-bi">round</span>(h0.grad[<span class="tok-num">33</span>].item(), <span class="tok-num">4</span>),
+      <span class="tok-str">&quot;th:&quot;</span>, <span class="tok-bi">round</span>(<span class="tok-num">1.16</span> ** -<span class="tok-num">16</span>, <span class="tok-num">4</span>),
+      <span class="tok-str">&quot;rad:&quot;</span>, <span class="tok-bi">round</span>(s.grad[<span class="tok-num">0</span>].item(), <span class="tok-num">4</span>))</code></pre>
+</div>
+
+<p>The third axis modifies the residual topology directly:</p>
+
+<ul>
+  <li><strong>Per-token write gate (GLM-5.4)</strong>: When folding 28 middle layers twice inside a ~750B backbone, a per-token sigmoid gate gradually mixes the second loop pass onto the stream—though practitioners warn that under near-zero negative-bias initializations, weak early gradients can trap the gate near low open fractions (reported around ~<code>0.06</code>), leaving the second pass underutilized.</li>
+  <li><strong>Depth-wise Attention &amp; doubly-stochastic lanes (Block AttnRes &amp; mHC)</strong>: <strong>Block AttnRes</strong> (Chen et al., 2026) replaces fixed sums with online Softmax attention across $N$ coarse blocks (cutting cross-layer I/O from $\mathcal{O}(L^2)$ to $\mathcal{O}(N^2)$) to prevent $\sqrt{l}$ dilution, while <strong>mHC</strong> (Xie et al., 2025) widens the residual stream into parallel lanes mixed via Sinkhorn-Knopp doubly-stochastic matrices to bound depth signal gain.</li>
+</ul>
+
 <hr>
 
 <h2 id="en-s3">3. Autonomous Input Injection, TBPTT<span class="math-paren">($k$)</span>, and Limit Cycles<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
@@ -674,33 +674,6 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   <li><strong>Short-step <span class="math-paren">($r \le 8$)</span> fallback via Activation Checkpointing</strong>: When unroll depth is shallow (such as $r \le 8$ in Ouro $T=4$ or SMELT $K=2\text{–}4$), standard practice uses <strong>Activation Checkpointing</strong>: storing only inter-loop boundary states and recomputing intra-block activations during backward, trading <code>+33%</code> compute ($4r$ vs. $3r$) for 100% exact, unbiased gradients.</li>
   <li><strong>The step-1→20 blind spot</strong>: At $r=32, k=8$, the trailing 8 steps see no gradient paths back to steps $1\text{–}24$. TBPTT therefore suffers from a step-1→20 horizon blind spot: it trains the shared core primarily as a local refinement operator rather than learning long-horizon plans that only pay off 20+ steps later.</li>
 </ul>
-
-<p>Training depth $r$ is drawn stochastically from a log-normal Poisson distribution:</p>
-
-<p>$$\tau \sim \mathcal{N}\!\left(\log \bar{r} - \frac{1}{2}\sigma^2,\; \sigma^2\right), \quad r \sim \mathrm{Poisson}(e^\tau) + 1$$</p>
-
-<p>Setting $\bar{r} = 31$ gives $\mathbb{E}[e^\tau] = 31$ and mean depth $\mathbb{E}[r] = 32$ (in data-parallel training, ranks synchronize the sampled $r$ per step to avoid straggler stalls).</p>
-
-<div class="tb-callout is-warn">
-  <span class="tb-callout-label">Caveat</span>
-  <p><strong>Caveat · Limit Cycles and Truncation Bias</strong>: Geiping et al. (2025) report an important empirical nuance when inspecting actual latent trajectories in high dimensions: hidden states often settle into <strong>limit cycles or periodic orbits</strong> rather than a strict point attractor $s^*$. Where a unique fixed point does not hold strictly, the Neumann-series picture is only an informative local approximation. Operationally, randomized-$r$ plus TBPTT<span class="math-paren">($k=8$)</span> trains the shared block as a locally stabilizing refinement operator across arbitrary prefix depths, trading constant activation memory against a controllable short-horizon truncation bias.</p>
-</div>
-
-<p>At $r=32, k=8$, forward execution runs 32 core passes (24 inside <code>no_grad()</code>, 8 tracked) and backward spans the last $k=8$ passes ($\approx 2k = 16$ forward-equivalents), totaling $r + 2k = 48$ forward-equivalents—so the 24 <code>no_grad()</code> steps account for <strong>50% of total training compute (75% of forward compute)</strong>:</p>
-
-<div class="tb-table-wrap">
-  <table class="tb-table">
-    <thead><tr><th>Backprop Mode</th><th>Activation VRAM</th><th>Step Cost (Fwd=1×)</th><th>Main Tradeoff</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Full BPTT</strong></td><td>$\mathcal{O}(r \cdot M_{\text{core}})$</td><td>$3r$</td><td>Unbiased; VRAM scales linearly in $r$</td></tr>
-      <tr><td><strong>Activation Checkpointing</strong></td><td>$\mathcal{O}(M_{\text{core}} + r \cdot \mathrm{Bnd})$</td><td>$4r$ · $+33\%$ compute</td><td>100% exact grads; standard at $K=2\text{–}4$ (Ouro / SMELT)</td></tr>
-      <tr><td><strong>TBPTT · $k$</strong> · Huginn</td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r + 2k$ (50% total <code>no_grad</code>)</td><td>Constant VRAM at $r=32, k=8$; step 1–24 blind spot &amp; sync $r$</td></tr>
-      <tr><td><strong>DEQ Root Solve</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>Solver + lin. solve</td><td>$\mathcal{O}(1)$ VRAM; Attention Jacobians ill-conditioned</td></tr>
-    </tbody>
-  </table>
-</div>
-
-<p>Stabilizing deep stepless loops rests on a fragile three-way compromise: spine-outer clamping (or Loop-$\mu$P scaling) to stop forward blowup, Prelude injection to preserve short uncontracted gradients, and stochastic unroll depths under TBPTT<span class="math-paren">($k$)</span> to cap activation VRAM. That compromise is expensive—at $r=32, k=8$, half of all training FLOPs run under <code>no_grad()</code> while leaving steps <code>1–24</code> without direct long-horizon supervision—which helps explain why frontier practice has shifted toward shallow $K=2$ middle-stack folding rather than pushing <code>r</code> to hundreds of steps. Whether that compute cost beats compute-matched untied baselines is tested in <a href="../are-loop-models-worth-it/">Are Looped Transformers Worth It at Equal Compute? Huginn, Ouro, and SMELT</a>.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -756,6 +729,33 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   </div>
   <figcaption><strong>Figure 5</strong>: Unrolled Huginn TBPTT(k=8) truncated backprop wall with persistent forward e bypass.</figcaption>
 </figure>
+
+<p>Training depth $r$ is drawn stochastically from a log-normal Poisson distribution:</p>
+
+<p>$$\tau \sim \mathcal{N}\!\left(\log \bar{r} - \frac{1}{2}\sigma^2,\; \sigma^2\right), \quad r \sim \mathrm{Poisson}(e^\tau) + 1$$</p>
+
+<p>Setting $\bar{r} = 31$ gives $\mathbb{E}[e^\tau] = 31$ and mean depth $\mathbb{E}[r] = 32$ (in data-parallel training, ranks synchronize the sampled $r$ per step to avoid straggler stalls).</p>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">Caveat</span>
+  <p><strong>Caveat · Limit Cycles and Truncation Bias</strong>: Geiping et al. (2025) report an important empirical nuance when inspecting actual latent trajectories in high dimensions: hidden states often settle into <strong>limit cycles or periodic orbits</strong> rather than a strict point attractor $s^*$. Where a unique fixed point does not hold strictly, the Neumann-series picture is only an informative local approximation. Operationally, randomized-$r$ plus TBPTT<span class="math-paren">($k=8$)</span> trains the shared block as a locally stabilizing refinement operator across arbitrary prefix depths, trading constant activation memory against a controllable short-horizon truncation bias.</p>
+</div>
+
+<p>At $r=32, k=8$, forward execution runs 32 core passes (24 inside <code>no_grad()</code>, 8 tracked) and backward spans the last $k=8$ passes ($\approx 2k = 16$ forward-equivalents), totaling $r + 2k = 48$ forward-equivalents—so the 24 <code>no_grad()</code> steps account for <strong>50% of total training compute (75% of forward compute)</strong>:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Backprop Mode</th><th>Activation VRAM</th><th>Step Cost (Fwd=1×)</th><th>Main Tradeoff</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Full BPTT</strong></td><td>$\mathcal{O}(r \cdot M_{\text{core}})$</td><td>$3r$</td><td>Unbiased; VRAM scales linearly in $r$</td></tr>
+      <tr><td><strong>Activation Checkpointing</strong></td><td>$\mathcal{O}(M_{\text{core}} + r \cdot \mathrm{Bnd})$</td><td>$4r$ · $+33\%$ compute</td><td>100% exact grads; standard at $K=2\text{–}4$ (Ouro / SMELT)</td></tr>
+      <tr><td><strong>TBPTT · $k$</strong> · Huginn</td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r + 2k$ (50% total <code>no_grad</code>)</td><td>Constant VRAM at $r=32, k=8$; step 1–24 blind spot &amp; sync $r$</td></tr>
+      <tr><td><strong>DEQ Root Solve</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>Solver + lin. solve</td><td>$\mathcal{O}(1)$ VRAM; Attention Jacobians ill-conditioned</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Stabilizing deep stepless loops rests on a fragile three-way compromise: spine-outer clamping (or Loop-$\mu$P scaling) to stop forward blowup, Prelude injection to preserve short uncontracted gradients, and stochastic unroll depths under TBPTT<span class="math-paren">($k$)</span> to cap activation VRAM. That compromise is expensive—at $r=32, k=8$, half of all training FLOPs run under <code>no_grad()</code> while leaving steps <code>1–24</code> without direct long-horizon supervision—which helps explain why frontier practice has shifted toward shallow $K=2$ middle-stack folding rather than pushing <code>r</code> to hundreds of steps. Whether that compute cost beats compute-matched untied baselines is tested in <a href="../are-loop-models-worth-it/">Are Looped Transformers Worth It at Equal Compute? Huginn, Ouro, and SMELT</a>.</p>
 
 <hr>
 
