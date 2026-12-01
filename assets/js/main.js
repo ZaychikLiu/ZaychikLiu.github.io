@@ -1489,16 +1489,6 @@
       },
       {
         group: 'Profiles',
-        title: 'Google Scholar',
-        hint: 'scholar.google.com',
-        shortcut: '↗',
-        keywords: 'scholar citations papers',
-        run: function () {
-          window.open('https://scholar.google.com/citations?user=md3YPrAAAAAJ', '_blank', 'noopener');
-        }
-      },
-      {
-        group: 'Profiles',
         title: 'GitHub',
         hint: '@ZaychikLiu',
         shortcut: '↗',
