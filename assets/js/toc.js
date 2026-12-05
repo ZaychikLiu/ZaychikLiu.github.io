@@ -329,8 +329,20 @@
   }
 
   function syncScrollProgress() {
-    var maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-    var pct = Math.max(0, Math.min(100, Math.round((window.scrollY / maxScroll) * 100)));
+    var lang = currentLang();
+    var body = document.querySelector('.post-body[data-lang-content="' + lang + '"]') || document.querySelector('.post-body:not([hidden])');
+    var ratio;
+    if (body) {
+      var rect = body.getBoundingClientRect();
+      var y = window.scrollY || window.pageYOffset;
+      var start = Math.max(rect.top + y - 96, 0);
+      var end = Math.max(rect.bottom + y - window.innerHeight * 0.82, start + 1);
+      ratio = Math.min(Math.max((y - start) / (end - start), 0), 1);
+    } else {
+      var maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      ratio = Math.max(0, Math.min(1, window.scrollY / maxScroll));
+    }
+    var pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
     var pctStr = pct + '%';
     pctBadges.forEach(function (el) { el.textContent = pctStr; });
     progressFills.forEach(function (el) { el.style.width = pctStr; });

@@ -6,10 +6,23 @@
   progressBar.setAttribute('aria-hidden', 'true');
   document.body.appendChild(progressBar);
 
-  function updateProgress() {
+  function getArticleProgress() {
+    var lang = currentLang();
+    var body = document.querySelector('.post-body[data-lang-content="' + lang + '"]') || document.querySelector('.post-body:not([hidden])');
+    if (!body) {
+      var yFallback = window.scrollY || window.pageYOffset;
+      var maxFallback = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
+      return Math.min(Math.max(yFallback / maxFallback, 0), 1);
+    }
+    var rect = body.getBoundingClientRect();
     var y = window.scrollY || window.pageYOffset;
-    var max = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
-    var ratio = Math.min(Math.max(y / max, 0), 1);
+    var start = Math.max(rect.top + y - 96, 0);
+    var end = Math.max(rect.bottom + y - window.innerHeight * 0.82, start + 1);
+    return Math.min(Math.max((y - start) / (end - start), 0), 1);
+  }
+
+  function updateProgress() {
+    var ratio = getArticleProgress();
     progressBar.style.transform = 'scaleX(' + ratio.toFixed(4) + ')';
   }
 
@@ -176,104 +189,751 @@
           "slug": "beyond-vision",
           "series": "essays",
           "zh": "Vision之外",
-          "en": "Beyond Vision"
+          "en": "Beyond Vision",
+          "topics": [],
+          "tags": [
+              "Research",
+              "Taste",
+              "Career"
+          ]
       },
       {
           "slug": "rethinking-vision-centric",
           "series": "essays",
           "zh": "警惕 Vision Centric",
-          "en": "Rethinking Vision-Centricity"
+          "en": "Rethinking Vision-Centricity",
+          "topics": [],
+          "tags": [
+              "Multimodal",
+              "Vision-Centric",
+              "World Model"
+          ]
       },
       {
           "slug": "3d-as-interface",
           "series": "essays",
           "zh": "3D更应该定位为交互手段而非通用智能",
-          "en": "3D as an Interaction Interface Rather Than General Intelligence"
+          "en": "3D as an Interaction Interface Rather Than General Intelligence",
+          "topics": [],
+          "tags": [
+              "3D",
+              "Agents",
+              "World Model"
+          ]
       },
       {
           "slug": "millennium-prize",
           "series": "essays",
           "zh": "0.6B模型能解决千禧年难题吗？",
-          "en": "Can a 0.6B Model Solve the Millennium Prize?"
+          "en": "Can a 0.6B Model Solve the Millennium Prize?",
+          "topics": [],
+          "tags": [
+              "Symbolic Vision",
+              "Multimodal",
+              "PixelBench",
+              "Pretraining"
+          ]
       },
       {
           "slug": "modern-decoder-block",
           "series": "llm-arch",
           "zh": "现代 LLM 为什么收敛成这套结构：Pre-Norm、RMSNorm、SwiGLU 与 GQA",
-          "en": "Why Modern LLMs Converged on Pre-Norm, RMSNorm, SwiGLU, and GQA"
+          "en": "Why Modern LLMs Converged on Pre-Norm, RMSNorm, SwiGLU, and GQA",
+          "topics": [
+              "Transformer Primitives",
+              "KV Cache"
+          ],
+          "tags": [
+              "Transformer",
+              "Decoder Block",
+              "Pre-Norm",
+              "RMSNorm",
+              "SwiGLU",
+              "GQA"
+          ]
       },
       {
           "slug": "rope-math-and-long-context",
           "series": "llm-arch",
           "zh": "RoPE 旋转位置编码的推导与长上下文边界",
-          "en": "Rotary Position Embeddings: Derivation and Long-Context Limits"
+          "en": "Rotary Position Embeddings: Derivation and Long-Context Limits",
+          "topics": [
+              "Attention & RoPE",
+              "KV Cache"
+          ],
+          "tags": [
+              "RoPE",
+              "YaRN",
+              "MLA",
+              "Long Context",
+              "Attention"
+          ]
       },
       {
           "slug": "beyond-rope-nope-conv-kda",
           "series": "llm-arch",
-          "zh": "拿掉 RoPE 之后靠什么记位置：NoPE、因果短卷积与 KDA",
-          "en": "What Replaces RoPE? Implicit Position in NoPE, Short Conv, and KDA"
+          "zh": "拿掉 RoPE 之后模型如何感知语序：NoPE、因果短卷积与线性注意力",
+          "en": "How Transformers Track Order Without RoPE: NoPE, Short Conv, and Gated Linear Attention",
+          "topics": [
+              "Attention & RoPE",
+              "Transformer Primitives"
+          ],
+          "tags": [
+              "NoPE",
+              "GDN",
+              "KDA",
+              "DeltaNet",
+              "Linear Attention",
+              "Short Conv"
+          ]
       },
       {
           "slug": "why-transformers-can-loop",
           "series": "llm-arch",
-          "zh": "Transformer 为什么能循环：残差流子空间与 TC⁰/NC¹ 深度边界",
-          "en": "Why Transformers Can Loop: Orthogonal Residual Streams and Circuit Depth"
+          "zh": "Transformer 为什么能反复循环同一组权重：残差流子空间与计算深度边界",
+          "en": "Why Transformers Can Loop: Orthogonal Residual Streams and Circuit Depth",
+          "topics": [
+              "Looped Depth",
+              "Transformer Primitives"
+          ],
+          "tags": [
+              "LoopLM",
+              "Residual Stream",
+              "TC0/NC1",
+              "Transformer"
+          ]
       },
       {
           "slug": "adaptive-halting-act-to-pondernet",
           "series": "llm-arch",
-          "zh": "自适应停机为什么难训：从 ACT 梯度陷阱到 PonderNet",
-          "en": "Why Adaptive Halting Is Hard to Train: From ACT to PonderNet"
+          "zh": "为什么逐词元自适应早退很难训：离散停机的零梯度缺陷与概率松弛解法",
+          "en": "Why Per-Token Adaptive Depth Is Hard to Train: Zero Gradients in ACT and PonderNet",
+          "topics": [
+              "Looped Depth"
+          ],
+          "tags": [
+              "LoopLM",
+              "Adaptive Compute",
+              "ACT",
+              "PonderNet"
+          ]
       },
       {
           "slug": "training-stable-loop-models",
           "series": "llm-arch",
-          "zh": "深层循环 Transformer 怎么训稳：范数膨胀、Sandwich Norm 与 TBPTT",
-          "en": "Keeping Deep Looped Transformers Stable: Norm Growth, Sandwich Norm, and TBPTT"
+          "zh": "深层权重循环模型为什么容易退化或发散：范数膨胀、Sandwich Norm 与截断反传",
+          "en": "Why Deep Looped Transformers Stall or Diverge: Norm Growth, Sandwich Norm, and Truncated BPTT",
+          "topics": [
+              "Looped Depth",
+              "Transformer Primitives"
+          ],
+          "tags": [
+              "LoopLM",
+              "Pre-Norm",
+              "Sandwich Norm",
+              "QK-Norm",
+              "TBPTT",
+              "Huginn"
+          ]
       },
       {
           "slug": "are-loop-models-worth-it",
           "series": "llm-arch",
-          "zh": "循环模型在等算力下真的更划算吗：Huginn、Ouro 与 SMELT",
-          "en": "Are Looped Transformers Worth It at Equal Compute? Huginn, Ouro, and SMELT"
+          "zh": "循环模型在等算力下真的更划算吗：推理增益、记忆上限与端云延迟边界",
+          "en": "Are Looped Transformers Worth It at Equal Compute? Reasoning Gains, Recall Caps, and Serving Latency",
+          "topics": [
+              "Looped Depth",
+              "Inference Systems"
+          ],
+          "tags": [
+              "LoopLM",
+              "MoE",
+              "SMELT",
+              "Ouro",
+              "Huginn",
+              "Scaling Laws"
+          ]
       },
       {
           "slug": "llm-memory-arithmetic-and-loop-bandwidth",
           "series": "llm-arch",
-          "zh": "大模型推理显存算术：TP/EP 分片、KV 交叉点与循环解码带宽",
-          "en": "Memory Arithmetic for LLM Serving: TP/EP, KV Crossover, and Looped Decode"
+          "zh": "大模型推理需要多少显存与带宽：SI/IEC 换算、TP/EP 分片与 KV 容量交叉点",
+          "en": "How Much VRAM and Bandwidth Does LLM Serving Actually Need? Units, Sharding, and KV Crossovers",
+          "topics": [
+              "Inference Systems",
+              "KV Cache"
+          ],
+          "tags": [
+              "MoE",
+              "TP/EP",
+              "KV Cache",
+              "HBM Bandwidth"
+          ]
       },
       {
           "slug": "prefill-activations-and-chunked-io",
           "series": "llm-arch",
-          "zh": "32K Prefill 的显存峰值从哪来，以及 Chunked Prefill 的访存代价",
-          "en": "Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill"
+          "zh": "长文本 Prefill 为什么会突然 OOM：FFN 激活峰值与 Chunked Prefill 的权重重读代价",
+          "en": "Why Long-Prompt Prefill Still OOMs: FFN Activation Spikes and the Weight-Reread Cost of Chunked Prefill",
+          "topics": [
+              "Inference Systems",
+              "KV Cache"
+          ],
+          "tags": [
+              "Prefill",
+              "FlashAttention",
+              "PagedAttention",
+              "Chunked Prefill",
+              "KV Cache"
+          ]
       },
       {
           "slug": "dynamic-compute-roofline-scheduling",
           "series": "llm-arch",
-          "zh": "为什么跳过计算在 GPU 上难提速：Roofline 拐点、MoD、CDB 与空专家",
-          "en": "Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts"
+          "zh": "为什么跳过一半层在 GPU 上依然不提速：Roofline 带宽拐点与动态计算调度",
+          "en": "Why Skipping Layers Rarely Speeds Up GPU Inference: Roofline Bandwidth Limits and Dynamic Routing",
+          "topics": [
+              "Inference Systems",
+              "Looped Depth"
+          ],
+          "tags": [
+              "Roofline",
+              "MoE",
+              "MoD",
+              "Early Exit",
+              "LongCat-Flash"
+          ]
       },
       {
           "slug": "kv-efficient-architectures-and-loop-cache",
           "series": "llm-arch",
-          "zh": "跨层与跨轮怎么共享 KV Cache：SWA、YOCO、PLT 与 FlashLoop",
-          "en": "Sharing KV Cache Across Depth and Loops: SWA, YOCO, PLT, and FlashLoop"
+          "zh": "长上下文如何只存一份 KV Cache：滑窗注意力、YOCO 跨层共享与循环缓存压缩",
+          "en": "How to Shrink KV Cache Without Losing Recall: Sliding Windows, YOCO Cross-Layer Sharing, and Loop Caches",
+          "topics": [
+              "KV Cache",
+              "Looped Depth"
+          ],
+          "tags": [
+              "KV Cache",
+              "YOCO",
+              "SWA",
+              "GDN",
+              "KDA",
+              "LoopLM",
+              "PLT",
+              "FlashLoop"
+          ]
       },
       {
           "slug": "external-lookup-memory-ple-engram",
           "series": "llm-arch",
-          "zh": "用外部查表代替 FFN 记忆：PLE、STEM、Engram 与 PCIe 预取边界",
-          "en": "Offloading FFN Memorization to Lookup Tables: PLE, STEM, Engram, and PCIe Prefetch"
+          "zh": "用外部查表代替 FFN 静态记忆：词元嵌入卸载、N-gram 哈希与 PCIe 异步预取边界",
+          "en": "Offloading Static Memorization From FFNs to Host RAM: Token Lookup Tables, Engram, and PCIe Prefetch",
+          "topics": [
+              "External Memory",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Engram",
+              "PLE",
+              "STEM",
+              "MoE",
+              "PCIe Prefetch"
+          ]
+      },
+      {
+          "slug": "linear-hybrid-sparse-attention-2026-frontiers",
+          "series": "llm-arch",
+          "zh": "混合线性与稀疏注意力的隐性退化：状态秩坍塌、梯度抢夺与 CoT 暗中拉长",
+          "en": "Where Hybrid Linear and Sparse Attention Break: State Rank Collapse, Gradient Starvation, and Silent CoT Bloat",
+          "topics": [
+              "Attention & RoPE",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Linear Attention",
+              "GDN",
+              "KDA",
+              "Sparse Attention",
+              "Hybrid Attention"
+          ]
+      },
+      {
+          "slug": "kv-eviction-asymmetric-quant-and-context-compression",
+          "series": "llm-arch",
+          "zh": "为什么标准 KV 缓存一压就崩：非对称量化轴、词元驱逐盲区与上下文压缩边界",
+          "en": "Why Compressing KV Cache Breaks Long-Context Recall: Asymmetric Quantization, Eviction Blind Spots, and Prompt Pruning",
+          "topics": [
+              "KV Cache",
+              "Inference Systems"
+          ],
+          "tags": [
+              "KV Cache",
+              "Quantization",
+              "Eviction",
+              "Context Compression"
+          ]
+      },
+      {
+          "slug": "looped-moe-pass-specialization-and-untying",
+          "series": "llm-arch",
+          "zh": "循环 MoE 为什么会暗藏 3 倍单轮负载拖尾：轮次专属专家、均衡假象与参数解绑",
+          "en": "Why Repeating MoE Layers Hides a 3x Load Imbalance: Pass-Specific Experts, EP Stragglers, and Weight Untying",
+          "topics": [
+              "Looped Depth",
+              "MoE & Routing"
+          ],
+          "tags": [
+              "LoopLM",
+              "MoE",
+              "EPLB",
+              "Inkling",
+              "Untying"
+          ]
+      },
+      {
+          "slug": "looped-moe-topologies-coe-loopie-glm54",
+          "series": "llm-arch",
+          "zh": "循环 MoE 怎么折叠才不会训崩或撑爆 KV：层内接力、轮次上限与末轮缓存共享",
+          "en": "How to Fold MoE Layers Without Collapsing Training or Doubling KV Cache: Relay, Two-Loop Limits, and Terminal Sharing",
+          "topics": [
+              "Looped Depth",
+              "MoE & Routing"
+          ],
+          "tags": [
+              "LoopLM",
+              "MoE",
+              "CoE",
+              "KV Cache",
+              "GLM-5.4"
+          ]
+      },
+      {
+          "slug": "shared-expert-pools-and-looptitan-verdict",
+          "series": "llm-arch",
+          "zh": "跨层共享 MoE 专家与权值循环真的省成本吗：硬件缓存墙与等预算归因拆解",
+          "en": "Do Cross-Layer MoE Pools and Weight Revisits Actually Pay Off? Cache Walls and Matched-Budget Attribution",
+          "topics": [
+              "MoE & Routing",
+              "Looped Depth"
+          ],
+          "tags": [
+              "LoopLM",
+              "MoE",
+              "UniPool",
+              "Muon",
+              "Scaling Laws"
+          ]
+      },
+      {
+          "slug": "cross-token-latent-feedback-fbt-and-molt",
+          "series": "llm-arch",
+          "zh": "把上个词元的隐状态直接喂给下一步：跨步潜反馈如何省算力又为何弄坏投机解码",
+          "en": "Feeding Prior Hidden States Across Tokens: How Latent Feedback Amplifies Compute Yet Breaks Speculative Decoding",
+          "topics": [
+              "Looped Depth",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Latent Feedback",
+              "FBT",
+              "MoLT",
+              "ALF",
+              "Speculative Decoding"
+          ]
+      },
+      {
+          "slug": "attention-residuals-and-block-depth-routing",
+          "series": "llm-arch",
+          "zh": "为什么用注意力替代残差加法：AttnRes 的原理、流水线缓存与重计算瓶颈",
+          "en": "Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales",
+          "topics": [
+              "Transformer Primitives",
+              "Looped Depth"
+          ],
+          "tags": [
+              "AttnRes",
+              "Residual Stream",
+              "LoomFormer",
+              "Kimi K3"
+          ]
+      },
+      {
+          "slug": "multi-stream-depth-residuals-mhc-simplehc-xhc",
+          "series": "llm-arch",
+          "zh": "把残差流拓宽成多条通道：DeepSeek mHC 的稳定性约束与 SimpleHC 减法反转",
+          "en": "Widening the Residual Stream Without Blowing Up: From DeepSeek mHC to SimpleHC and xHC",
+          "topics": [
+              "Transformer Primitives",
+              "Inference Systems"
+          ],
+          "tags": [
+              "mHC",
+              "SimpleHC",
+              "xHC",
+              "Residual Stream",
+              "DeepSeek"
+          ]
+      },
+      {
+          "slug": "probing-residual-streams-logit-tuned-coda-jlens",
+          "series": "llm-arch",
+          "zh": "没有单一主残差流之后，怎么偷看模型中间在想什么：从 Logit Lens 到 Coda 与 AttnRes 探针",
+          "en": "How to Probe LLMs Without a Single Residual Stream: From Logit Lens to Coda and Jacobian Probes",
+          "topics": [
+              "Looped Depth",
+              "Transformer Primitives"
+          ],
+          "tags": [
+              "AttnRes",
+              "LoopLM",
+              "Interpretability",
+              "Inkling",
+              "Fixed Point"
+          ]
+      },
+      {
+          "slug": "cross-loop-beacons-coord-2027-and-softmax1",
+          "series": "llm-arch",
+          "zh": "单维激活尖峰如何毁掉 4-bit 分组量化：从残差离群值成因到 Softmax1 空路由治理",
+          "en": "How One Activation Spike Ruins 4-Bit Quantization—and How Softmax1 Prevents It",
+          "topics": [
+              "Transformer Primitives",
+              "KV Cache"
+          ],
+          "tags": [
+              "AttnRes",
+              "NVFP4",
+              "OASIS",
+              "Inkling"
+          ]
+      },
+      {
+          "slug": "moe-routing-load-balancing-and-fp32-hygiene",
+          "series": "llm-arch",
+          "zh": "MoE 负载均衡为什么总把模型训坏：从 Aux-Loss、Loss-Free 到分位数均衡与 FP32 路由精度",
+          "en": "MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and FP32 Routers",
+          "topics": [
+              "MoE & Routing",
+              "Training & RL"
+          ],
+          "tags": [
+              "MoE",
+              "Load Balancing",
+              "Quantile Balancing",
+              "Router",
+              "FP32"
+          ]
+      },
+      {
+          "slug": "moe-serving-systems-wgmma-deepep-eplb",
+          "series": "llm-arch",
+          "zh": "细粒度 MoE 为什么在 GPU 上跑不满：并行切分准则、Tensor Core 填充空转与端侧内存卸载",
+          "en": "Why Fine-Grained MoE Stalls on GPUs: Sharding Rules, Tensor Core Padding, and Dispatch Systems",
+          "topics": [
+              "MoE & Routing",
+              "Inference Systems"
+          ],
+          "tags": [
+              "MoE",
+              "DeepEP",
+              "EPLB",
+              "WGMMA",
+              "SonicMoE"
+          ]
+      },
+      {
+          "slug": "communication-avoiding-moe-gmoe-latentmoe",
+          "series": "llm-arch",
+          "zh": "怎么省掉 MoE 跨节点 All-to-All 通信：LatentMoE 的带宽陷阱、分组路由与头并行",
+          "en": "Cutting Cross-Node All-to-All in MoE: LatentMoE Traps, Grouped Pools, and Head Parallelism",
+          "topics": [
+              "MoE & Routing",
+              "Inference Systems"
+          ],
+          "tags": [
+              "MoE",
+              "LatentMoE",
+              "GMoE",
+              "Head Parallel",
+              "ScMoE"
+          ]
+      },
+      {
+          "slug": "edge-moe-anatomy-nvfp4-mxfp8-quantization",
+          "series": "llm-arch",
+          "zh": "端侧 MoE 解剖：NVFP4、MXFP8 量化与 FP32/FP64 孤岛边界",
+          "en": "Edge MoE Anatomy: NVFP4, MXFP8 Quantization, and FP32/FP64 Islands",
+          "topics": [
+              "MoE & Routing",
+              "Inference Systems"
+          ],
+          "tags": [
+              "NVFP4",
+              "MXFP8",
+              "Quantization",
+              "Inkling",
+              "Edge AI"
+          ]
+      },
+      {
+          "slug": "chained-mtp-lossless-speculative-decoding",
+          "series": "llm-arch",
+          "zh": "链式 MTP 无损投机解码：多步对齐与端侧提速",
+          "en": "Chained MTP: Lossless Speculative Decoding and the EAGLE-3 Evolution",
+          "topics": [
+              "Inference Systems",
+              "Transformer Primitives"
+          ],
+          "tags": [
+              "MTP",
+              "Speculative Decoding",
+              "EAGLE-3",
+              "Inference Systems",
+              "MiMo-V2-Flash"
+          ]
+      },
+      {
+          "slug": "rl-train-inference-mismatch-bitwise-tii",
+          "series": "llm-arch",
+          "zh": "同一个模型权重，为什么 RL 采样和训练算出的概率不一样：从重要度采样爆炸到逐比特对齐",
+          "en": "Why Same-Weight RL Samplers and Trainers Diverge: Importance Ratio Spikes to Bitwise Equivalence",
+          "topics": [
+              "Training & RL",
+              "Inference Systems"
+          ],
+          "tags": [
+              "RL",
+              "Train-Inference Mismatch",
+              "TII",
+              "Routing Replay",
+              "Sampler Replay"
+          ]
+      },
+      {
+          "slug": "llm-internal-medicine-stability-handbook",
+          "series": "llm-arch",
+          "zh": "大模型「修内科」临床手册：RMS 尺度监控、数据重复折损与表征彩票",
+          "en": "LLM Internal Medicine Handbook: Scale-Invariant RMS, Data Repetition, and Representation Lotteries",
+          "topics": [
+              "Training & RL"
+          ],
+          "tags": [
+              "Internal Medicine",
+              "Training Stability",
+              "Scaling Ladder",
+              "Representation Lottery",
+              "Data Repetition"
+          ]
+      },
+      {
+          "slug": "silent-kernel-bugs-and-1ulp-verification",
+          "series": "llm-arch",
+          "zh": "静默算子 Bug 与 1-ULP 验证：Fused CE、有偏舍入与 KohakuFA 修复",
+          "en": "Silent Kernel Bugs & 1-ULP Verification: Fused CE, Biased Rounding, and KohakuFA",
+          "topics": [
+              "Training & RL",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Kernel Precision",
+              "FlashAttention",
+              "Fused Cross-Entropy",
+              "Deterministic Compute",
+              "TrainCheck"
+          ]
+      },
+      {
+          "slug": "trajectory-scaling-laws-and-air-schedules",
+          "series": "llm-arch",
+          "zh": "轨迹缩放律与有效学习率对齐：USL、D2Z、AdamC 与 AIR 调度",
+          "en": "Trajectory Scaling Laws and Effective LR Alignment: USL, D2Z, AdamC, and AIR",
+          "topics": [
+              "Training & RL"
+          ],
+          "tags": [
+              "Scaling Laws",
+              "Learning Rate Schedule",
+              "ELR",
+              "AdamC",
+              "AIR"
+          ]
+      },
+      {
+          "slug": "isospectral-optimizers-muon-hyperball-pion",
+          "series": "llm-arch",
+          "zh": "等谱与流形优化器谱系：Muon、Pion、Hyperball 与 Batch 拐点",
+          "en": "Isospectral & Manifold Optimizers: Muon, Pion, Hyperball, and Batch Crossovers",
+          "topics": [
+              "Training & RL"
+          ],
+          "tags": [
+              "Muon",
+              "Optimizers",
+              "Hyperball",
+              "Pion",
+              "Stiefel Manifold"
+          ]
+      },
+      {
+          "slug": "gpu-microarchitecture-hopper-blackwell-rubin",
+          "series": "llm-arch",
+          "zh": "GPU 微架构演进：Hopper、Blackwell 与 Rubin 的算存失衡瓶颈",
+          "en": "GPU Microarchitecture Evolution: Hopper, Blackwell, and Rubin Bottlenecks",
+          "topics": [
+              "Hardware & Compute",
+              "Inference Systems"
+          ],
+          "tags": [
+              "GPU Architecture",
+              "Blackwell",
+              "Roofline",
+              "FlashAttention-4",
+              "Supernodes"
+          ]
+      },
+      {
+          "slug": "non-nvidia-ai-silicon-tpu-ascend-maia",
+          "series": "llm-arch",
+          "zh": "非英伟达 AI 芯片版图：TPU、华为昇腾与云端自研推理 ASIC",
+          "en": "Non-NVIDIA AI Silicon: Google TPU, Huawei Ascend, and Cloud Inference ASICs",
+          "topics": [
+              "Hardware & Compute",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Google TPU",
+              "Huawei Ascend",
+              "AI ASICs",
+              "Pallas",
+              "Kernel Agents"
+          ]
+      },
+      {
+          "slug": "compute-economics-depreciation-and-chip-market",
+          "series": "llm-arch",
+          "zh": "算力经济学：H100 折旧周期、租卡卖卡与推理 TCO 真相",
+          "en": "Compute Economics: Chip Depreciation, GPU Rental vs. Resale, and Inference TCO",
+          "topics": [
+              "Hardware & Compute",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Compute Economics",
+              "GPU Market",
+              "H100 vs B200",
+              "TCO",
+              "JigsawServe"
+          ]
+      },
+      {
+          "slug": "ttt-loss-geometry-cg-and-sram-wall",
+          "series": "llm-arch",
+          "zh": "TTT 为什么有时梯度上升反而更好：损失几何、CG 数值崩溃与 SRAM 硬件墙",
+          "en": "Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall",
+          "topics": [
+              "Attention & RoPE",
+              "Hardware & Compute"
+          ],
+          "tags": [
+              "TTT",
+              "Linear Attention",
+              "MesaNet",
+              "LaCT",
+              "SRAM"
+          ]
+      },
+      {
+          "slug": "rlvr-passk-coverage-and-optimal-baselines",
+          "series": "llm-arch",
+          "zh": "为什么 RLVR 拉高 Pass@1 却常拉塌 Pass@k：覆盖率原理、最优基线与 1-bit 参数稀疏",
+          "en": "Why RLVR Raises Pass@1 Yet Erodes Pass@k: Coverage Profiles, Optimal Baselines, and 1-Bit Parameter Sparsity",
+          "topics": [
+              "Training & RL"
+          ],
+          "tags": [
+              "RLVR",
+              "Pass@k",
+              "GRPO",
+              "OPO",
+              "Parameter Sparsity"
+          ]
+      },
+      {
+          "slug": "on-policy-distillation-rkl-and-failure-modes",
+          "series": "llm-arch",
+          "zh": "On-Policy 蒸馏为什么 1 条样本就能生效：反向 KL 动力学、Soft-MTP 与失效边界",
+          "en": "Why On-Policy Distillation Works From a Single Prompt: Reverse KL Dynamics, Soft-MTP, and Failure Modes",
+          "topics": [
+              "Training & RL",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Distillation",
+              "On-Policy Distillation",
+              "Reverse KL",
+              "Soft-MTP",
+              "SDFT"
+          ]
+      },
+      {
+          "slug": "agent-prefix-cache-illusion-and-disaggregation-roofline",
+          "series": "llm-arch",
+          "zh": "99% 前缀缓存命中率为什么账单还是爆了：Agent 缓存幻觉与 PD/AFD/EPD 分离边界",
+          "en": "Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines",
+          "topics": [
+              "Inference Systems",
+              "KV Cache"
+          ],
+          "tags": [
+              "Prefix Cache",
+              "Inference Systems",
+              "PD Disaggregation",
+              "AFD",
+              "Compaction"
+          ]
+      },
+      {
+          "slug": "beyond-triton-megakernels-and-kernel-agent-verification",
+          "series": "llm-arch",
+          "zh": "走出 Triton 之后：TileLang/Gluon、Megakernel 极限与 Kernel Agent 反作弊防线",
+          "en": "Beyond Triton: TileLang/Gluon, Persistent Megakernels, and Defending Against Kernel Agent Reward Hacking",
+          "topics": [
+              "Hardware & Compute",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Megakernel",
+              "TileLang",
+              "FlashAttention-4",
+              "Kernel Agents",
+              "Reward Hacking"
+          ]
+      },
+      {
+          "slug": "continual-learning-wsm-sparse-memory-and-cartridges",
+          "series": "llm-arch",
+          "zh": "持续学习怎么在不忘旧的前提下吸收新知识：WSM 权重合并、稀疏记忆与 Cartridges",
+          "en": "How LLMs Absorb New Knowledge Without Catastrophic Forgetting: WSM Merging, Sparse Memory, and Cartridges",
+          "topics": [
+              "External Memory",
+              "Training & RL"
+          ],
+          "tags": [
+              "Continual Learning",
+              "Sparse Memory",
+              "Cartridges",
+              "LoRA",
+              "WSM"
+          ]
       }
   ];
 
   var path = location.pathname || '';
   var curPost = null;
   for (var i = 0; i < posts.length; i++) {
-    if (path.indexOf(posts[i].slug) !== -1) {
+    var seg = '/' + posts[i].slug + '/';
+    if (path.indexOf(seg) !== -1 || path.slice(-(posts[i].slug.length + 1)) === '/' + posts[i].slug) {
       curPost = posts[i];
       break;
     }
@@ -298,16 +958,93 @@
     'systems': { zh: '系统与渲染', en: 'Systems & Rendering' },
     'essays': { zh: '随笔', en: 'Essays' }
   };
+  var topicNames = {
+      "Transformer Primitives": {
+          "zh": "基础模块",
+          "en": "Transformer Primitives"
+      },
+      "Attention & RoPE": {
+          "zh": "注意力与 RoPE",
+          "en": "Attention & RoPE"
+      },
+      "Looped Depth": {
+          "zh": "循环深度",
+          "en": "Looped Depth"
+      },
+      "MoE & Routing": {
+          "zh": "MoE 与路由",
+          "en": "MoE & Routing"
+      },
+      "KV Cache": {
+          "zh": "KV 缓存",
+          "en": "KV Cache"
+      },
+      "Inference Systems": {
+          "zh": "推理系统",
+          "en": "Inference Systems"
+      },
+      "Training & RL": {
+          "zh": "训练稳态与 RL",
+          "en": "Training & RL"
+      },
+      "External Memory": {
+          "zh": "外部记忆",
+          "en": "External Memory"
+      },
+      "Hardware & Compute": {
+          "zh": "硬件与算力经济",
+          "en": "Hardware & Compute"
+      }
+  };
 
   function renderPostNav() {
-    if (!navEl || curIdx === -1) return;
+    if (!navEl || !curPost) return;
     var lang = currentLang();
     var suffix = lang === 'zh' ? '?lang=zh' : '';
     var catSuffix = lang === 'zh' ? '&lang=zh' : '';
-    var prev = curIdx > 0 ? seriesPosts[curIdx - 1] : null;
-    var next = curIdx < seriesPosts.length - 1 ? seriesPosts[curIdx + 1] : null;
+
+    if (curPost.series === 'llm-arch') {
+      navEl.className = 'post-nav related-notes';
+      navEl.setAttribute('aria-label', lang === 'zh' ? '相关技术笔记' : 'Related notes');
+      var myTopics = curPost.topics || [];
+      var myTags = curPost.tags || [];
+      var scored = posts.filter(function (p) {
+        return p.series === 'llm-arch' && p.slug !== curPost.slug;
+      }).map(function (p, idx) {
+        var sc = 0;
+        (p.topics || []).forEach(function (tp) { if (myTopics.indexOf(tp) !== -1) sc += 3; });
+        (p.tags || []).forEach(function (tg) { if (myTags.indexOf(tg) !== -1) sc += 1; });
+        return { post: p, score: sc, idx: idx };
+      });
+      scored.sort(function (a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.idx - b.idx;
+      });
+      var picks = scored.slice(0, 3);
+      var hdr = '<div class="related-notes-head"><span>' +
+        (lang === 'zh' ? '按主题延伸阅读' : 'Related Notes by Topic') +
+        '</span><a href="../../?cat=llm-arch' + catSuffix + '">' +
+        (lang === 'zh' ? '全部笔记 →' : 'All notes →') + '</a></div>';
+      var cards = picks.map(function (it) {
+        var rp = it.post;
+        var primaryTp = (rp.topics && rp.topics[0]) ? rp.topics[0] : 'LLM Architecture';
+        var tpLabel = (typeof topicNames !== 'undefined' && topicNames[primaryTp])
+          ? topicNames[primaryTp][lang]
+          : primaryTp;
+        return (
+          '<a class="post-nav-card related-card" href="../' + rp.slug + '/' + suffix + '">' +
+          '<span class="post-nav-dir">' + tpLabel + '</span>' +
+          '<span class="post-nav-title">' + rp[lang] + '</span>' +
+          '</a>'
+        );
+      }).join('');
+      navEl.innerHTML = hdr + '<div class="related-notes-grid">' + cards + '</div>';
+      return;
+    }
 
     var html = '';
+    var prev = curIdx > 0 ? seriesPosts[curIdx - 1] : null;
+    var next = curIdx < seriesPosts.length - 1 ? seriesPosts[curIdx + 1] : null;
     if (prev) {
       html +=
         '<a class="post-nav-card is-prev" href="../' + prev.slug + '/' + suffix + '">' +
@@ -635,7 +1372,7 @@
         matches.sort(function (a, b) { return b.score - a.score; });
 
         if (!matches.length) {
-          bodyEl.innerHTML = '<div class="bsm-status">' + (zh ? '未找到匹配的文章或小节。试试 #LoopLM、MoE、GDN、RoPE。' : 'No matching posts or sections. Try #LoopLM, MoE, GDN, RoPE.') + '</div>';
+          bodyEl.innerHTML = '<div class="bsm-status">' + (zh ? '未找到匹配的文章或小节。试试 #TTT、MoE、RLVR、RoPE。' : 'No matching posts or sections. Try #TTT, MoE, RLVR, RoPE.') + '</div>';
           return;
         }
         var itemsHtml = matches.map(function (m) {
@@ -695,7 +1432,7 @@
         b.querySelector('.toc-search-lbl').textContent = zh ? '搜索文章 / 标签…' : 'Search notes & tags…';
       });
       if (inputEl) {
-        inputEl.placeholder = zh ? '搜索标题、正文小节或 #标签（如 #LoopLM、MoE、GDN）…' : 'Search titles, sections, or #tags (e.g. #LoopLM, MoE, GDN)…';
+        inputEl.placeholder = zh ? '搜索标题、正文小节或 #标签（如 #TTT、MoE、RLVR）…' : 'Search titles, sections, or #tags (e.g. #TTT, MoE, RLVR)…';
       }
       if (hintEl) {
         hintEl.textContent = zh ? '↑↓ 选择 · Enter 跳转 · Esc 关闭 · 支持 #标签' : '↑↓ Navigate · Enter Open · Esc Close · Try #tag';

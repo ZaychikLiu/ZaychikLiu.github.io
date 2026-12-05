@@ -6,21 +6,21 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261201c" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261201c" defer></script>
-  <title>Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill · Feiyang Liu</title>
+  <script src="../../../assets/js/toc.js?v=20261206b" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206b" defer></script>
+  <title>Why Long-Prompt Prefill Still OOMs: FFN Activation Spikes and the Weight-Reread Cost of Chunked Prefill · Feiyang Liu</title>
   <meta name="description" content="Tracing 70B 32K prefill SwiGLU spikes (0.5 + 5.25/Tp GiB), 26x chunked weight rereads (2.10 TB vs 80.5 GB KV), and PagedAttention.">
   <meta name="author" content="Feiyang Liu">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Feiyang Liu">
-  <meta property="og:title" content="Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill">
+  <meta property="og:title" content="Why Long-Prompt Prefill Still OOMs: FFN Activation Spikes and the Weight-Reread Cost of Chunked Prefill">
   <meta property="og:description" content="Tracing 70B 32K prefill SwiGLU spikes (0.5 + 5.25/Tp GiB), 26x chunked weight rereads (2.10 TB vs 80.5 GB KV), and PagedAttention.">
   <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/">
   <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/prefill-activations-and-chunked-io.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="article:published_time" content="2026-11-29T00:00:00+08:00">
-  <meta property="article:modified_time" content="2026-11-30T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-06T00:00:00+08:00">
   <meta property="article:tag" content="Prefill">
   <meta property="article:tag" content="FlashAttention">
   <meta property="article:tag" content="PagedAttention">
@@ -29,7 +29,7 @@
   <meta property="article:tag" content="Inference Systems">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@ZaychikLFY">
-  <meta name="twitter:title" content="Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill">
+  <meta name="twitter:title" content="Why Long-Prompt Prefill Still OOMs: FFN Activation Spikes and the Weight-Reread Cost of Chunked Prefill">
   <meta name="twitter:description" content="Tracing 70B 32K prefill SwiGLU spikes (0.5 + 5.25/Tp GiB), 26x chunked weight rereads (2.10 TB vs 80.5 GB KV), and PagedAttention.">
   <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/prefill-activations-and-chunked-io.png">
   <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/">
@@ -41,22 +41,24 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261201c">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill", "alternativeHeadline": "32K Prefill 的显存峰值从哪来，以及 Chunked Prefill 的访存代价", "description": "Tracing operator lifetimes in a 70B 32K prefill (0.5 + 5.25/Tp GiB SwiGLU peak), exposing the 26x weight-reread tax alongside quadratic history-KV reads in Chunked Prefill.", "datePublished": "2026-11-29T00:00:00+08:00", "dateModified": "2026-11-30T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/"}, "image": ["https://zaychikliu.github.io/assets/img/og/prefill-activations-and-chunked-io.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Prefill", "FlashAttention", "PagedAttention", "Chunked Prefill", "KV Cache"]}</script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206b">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Long-Prompt Prefill Still OOMs: FFN Activation Spikes and the Weight-Reread Cost of Chunked Prefill", "alternativeHeadline": "长文本 Prefill 为什么会突然 OOM：FFN 激活峰值与 Chunked Prefill 的权重重读代价", "description": "Tracing operator lifetimes in a 70B 32K prefill (0.5 + 5.25/Tp GiB SwiGLU peak), exposing the 26x weight-reread tax alongside quadratic history-KV reads in Chunked Prefill.", "datePublished": "2026-11-29T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/prefill-activations-and-chunked-io/"}, "image": ["https://zaychikliu.github.io/assets/img/og/prefill-activations-and-chunked-io.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Prefill", "FlashAttention", "PagedAttention", "Chunked Prefill", "KV Cache"]}</script>
 </head>
 <body>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
-    <a class="series-pill" id="series-pill" href="../../?cat=llm-arch">LLM Architecture</a>
-    <h1 id="post-title">Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill</h1>
-    <p class="post-meta" data-date-en="29 November 2026" data-date-zh="2026 年 11 月 29 日" data-updated-en="Updated Nov 30, 2026" data-updated-zh="更新于 2026 年 11 月 30 日" data-read-en="9 min read" data-read-zh="约 10 分钟"><time datetime="2026-11-29">29 November 2026</time> · Updated Nov 30, 2026 · 9 min read</p>
-    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Prefill" data-tag="Prefill">#Prefill</a> <a class="post-tag-pill" href="../../?tag=FlashAttention" data-tag="FlashAttention">#FlashAttention</a> <a class="post-tag-pill" href="../../?tag=PagedAttention" data-tag="PagedAttention">#PagedAttention</a> <a class="post-tag-pill" href="../../?tag=Chunked%20Prefill" data-tag="Chunked Prefill">#Chunked Prefill</a> <a class="post-tag-pill" href="../../?tag=KV%20Cache" data-tag="KV Cache">#KV Cache</a></div>
-    <div class="lang-switch" role="group" aria-label="Article language">
-      <button type="button" data-lang="en" aria-pressed="true">English</button>
-      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+    <div class="post-head-top">
+      <a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Inference%20Systems">Inference Systems</a>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
     </div>
+    <h1 id="post-title">Why Long-Prompt Prefill Still OOMs: FFN Activation Spikes and the Weight-Reread Cost of Chunked Prefill</h1>
+    <p class="post-meta" data-date-en="29 November 2026" data-date-zh="2026 年 11 月 29 日" data-updated-en="Updated Dec 6, 2026" data-updated-zh="更新于 2026 年 12 月 6 日" data-read-en="9 min read" data-read-zh="约 10 分钟"><time datetime="2026-11-29">29 November 2026</time> · Updated Dec 6, 2026 · 9 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Prefill" data-tag="Prefill">#Prefill</a> <a class="post-tag-pill" href="../../?tag=FlashAttention" data-tag="FlashAttention">#FlashAttention</a> <a class="post-tag-pill" href="../../?tag=PagedAttention" data-tag="PagedAttention">#PagedAttention</a> <a class="post-tag-pill" href="../../?tag=Chunked%20Prefill" data-tag="Chunked Prefill">#Chunked Prefill</a> <a class="post-tag-pill" href="../../?tag=KV%20Cache" data-tag="KV Cache">#KV Cache</a></div>
     <aside class="tldr-card" lang="en" data-lang-content="en">
     <div class="tldr-head">Key Takeaways (TL;DR)</div>
     <ul>
@@ -120,9 +122,11 @@
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>即便 8 卡节点上已经为 70B 模型权重（140 GB）和 32K 上下文 KV 算足了容量，服务一旦按 <code>--gpu-memory-utilization</code> 预先把大块空闲显存划归静态 KV 池，紧缩的剩余工作区一碰到长提示词或并发 <strong>Prefill</strong>（首字预填充，直接决定<strong>首字延迟 TTFT, Time-to-First-Token</strong>）依然会突然 OOM。为压低峰值而启用的 <strong>Chunked Prefill</strong> 能把单层 <code>5.75 GiB</code> SwiGLU 激活削平到约 <code>360 MiB</code>，但换来的不只是 <code>80.5 GB</code> 额外历史 KV 重读——它还会触发一场常被忽略的 <strong><code>2.10 TB</code> 全网权重重读（比 KV 重读高出 $26\times$）</strong>。</p>
+<p>长提示词推理常遇到一个反直觉的故障：明明已经为模型权重和 KV Cache 留够了容量，FlashAttention 也消除了 $O(N^2)$ 的注意力分数矩阵，但只要框架通过 <code>--gpu-memory-utilization</code> 把剩余显存划归静态 KV 池，一旦遭遇长输入或并发 <strong>Prefill</strong>（首字预填充，决定首字延迟 <strong>TTFT</strong>），进程依然会突然 OOM。</p>
 
-<p>这类 OOM 并非来自逐词元平稳增长的 Decode 阶段，而是源自 Prefill 前向图里生命周期截然分离的两类显存占用：一类是在单个变换层前向计算完毕后即可立即释放归还分配器的<strong>瞬时激活张量（transient activations）</strong>，其峰值集中爆发在宽维度线性升维与注意分数中间缓冲区；另一类则是必须随提示词逐层累加并长期驻留至会话结束的<strong>持久 KV Cache</strong>。在代码仓库检索、工具调用轨迹等当代 Agent 工作负载中，输入与输出词元比例常达到 <strong><code>100:1</code> 乃至 <code>1000:1</code></strong>（重度 <code>Prefill:Decode</code> 倾斜），使 Prefill 阶段的内存峰值与访存成本成为系统瓶颈核心。工业界为压低瞬时峰值广泛启用的 <strong>Chunked Prefill（分块预填充）</strong>，本质上是以额外 HBM 访存流量换取工作显存峰值下降的结构交换。</p>
+<p>罪魁祸首不在 KV Cache 本身，而是前向图里生命周期截然不同的两类显存开销（确切说是一类临时张量、一类持久缓存）：真正引爆瞬时显存的，是 <strong>SwiGLU FFN 在宽中间维度上的临时激活峰值</strong>（例如 70B 模型在 32K 输入下单层可达 <code>5.75 GiB</code> 聚合激活）。为了削平这个峰值，生产引擎普遍开启 <strong>Chunked Prefill（分块预填充）</strong>，把单次激活压回几百 MB——但很多人忽略了它背后的主要代价：分块重读的绝不止历史 KV，全网模型权重在每块上被重读一遍的总流量还要高出整整 <strong>$26\times$</strong>（以 70B 32K / $C=2048$ 计，权重重读 <code>2.10 TB</code> 远超历史 KV 重读 <code>80.5 GB</code>）。</p>
+
+<p>在代码仓库检索、多步工具调用等现代 Agent 负载中，输入与输出词元比例常达到 <code>100:1</code> 至 <code>1000:1</code>，彻底看清瞬时激活峰值与分块访存代价才能把长文本推理调稳。</p>
 
 <hr>
 
@@ -148,7 +152,7 @@
 <ul>
   <li><strong>KV Cache 持久累积</strong>：单层同时存储 Key 与 Value，各占 $32{,}768 \times 1024 \times 2\text{ B} = 64\text{ MiB}$，合并为 $128\text{ MiB/层}$；堆叠 $80$ 层共计 $80 \times 128\text{ MiB} = 10{,}240\text{ MiB} = \mathbf{10\text{ GiB}}$（即每 token 全网占 $\kappa = 10\text{ GiB} / 32{,}768 = \mathbf{320\text{ KiB/token}}$）。</li>
   <li><strong>SwiGLU 升维张量与 TP 非均匀分片</strong>：单个 <code>gate_proj</code> 或 <code>up_proj</code> 输出形状为 $[32{,}768, 28{,}672]$，在 BF16（2 B）下精准占 $32{,}768 \times 28{,}672 \times 2\text{ B} = \mathbf{1.75\text{ GiB}}$。算子未融合时显存同时持有：已在 AllReduce 后复制到每张卡上的全宽输入残差 $X$（$0.5\text{ GiB}$，<strong>不随 $T_p$ 切分</strong>），以及按列并行切分的 <code>Gate</code><span class="math-paren">（$1.75\text{ GiB}$）</span>、<code>Up</code><span class="math-paren">（$1.75\text{ GiB}$）</span>与乘积 $\mathrm{SiLU}(\text{Gate})\odot \text{Up}$<span class="math-paren">（$1.75\text{ GiB}$）</span>。全网聚合峰值为 $0.5 + 3 \times 1.75 = \mathbf{5.75\text{ GiB}}$（部分融合省略乘积缓冲时约 $4.0\text{ GiB}$），而单卡精确分片公式为 <strong>$0.5 + 5.25 / T_p$</strong>：<strong><code>TP=4</code> 时为 <code>1.81 GiB/卡</code></strong>，<strong><code>TP=8</code> 时为 <code>1.16 GiB/卡</code></strong>（并非把 $5.75\text{ GiB}$ 简单整除 $T_p$）。</li>
-  <li><strong>MoE 路由并发放大效应</strong>：如果底座从稠密 70B 换为 <strong>Top-$k$ 稀疏 MoE</strong>，即便最终激活参数量相近，分发（dispatch）阶段的激活副本也会按路由选中次数成倍扩增——例如在 Top-8 路由配置下，进入专家计算前的有效词元行数会从 $N$ 增至 $8N = 262{,}144$ 行，进一步撑大该层临时缓冲区的分配峰值。</li>
+  <li><strong>MoE 路由并发与 Grouped GEMM 对齐填充</strong>：如果底座从稠密 70B 换为 <strong>Top-$k$ 稀疏 MoE</strong>，即便最终激活参数量相近，分发（dispatch）阶段的激活副本也会按路由选中次数成倍扩增——例如在 Top-8 路由配置下，进入专家计算前的有效词元行数会从 $N$ 增至 $8N = 262{,}144$ 行；此外，硬件上的 <strong>Grouped GEMM</strong> 内核还常需将每个专家分得的实际词元数向上<strong>对齐填充（alignment padding）</strong>至矩阵瓦片边界（如 <code>128</code> 或 <code>256</code> 行的整数倍），进一步撑大该层临时缓冲区的分配峰值。</li>
 </ul>
 
 <hr>
@@ -271,7 +275,7 @@
 <p>再把算力面加上 $O(N^2)$ 注意力一起算清，才不会漏算 FLOPs：在 <code>TP=4</code> H100（聚合 BF16 算力 <code>3,956 TFLOPS</code>，聚合带宽 <code>13.4 TB/s</code>）上，70B 处理 32K tokens 的线性 GEMMs 约 <strong><code>4.59 PFLOPs</code></strong>，加上因果自注意力 $QK^\top$ 与 $PV$ 的 <strong><code>1.41 PFLOPs</code></strong>，总计 <strong><code>~6.00 PFLOPs</code></strong>（纯算力耗时下限 <strong><code>~1.52 s</code></strong>）。而全部 <code>2.24 TB</code> 权重与 <code>85 GiB</code> KV 的原始 HBM 读写仅耗时约 <strong><code>174 ms</code></strong>（其中额外权重 <code>~157 ms</code>、额外 KV <code>~6 ms</code>）——真正导致 HBM 带宽暴露并拖慢 TTFT 的条件有两个：要么分块过小跌破 Roofline 拐点<span class="math-paren">（$C &lt; B_{\text{crit}} \approx 295$）</span>，要么在数十万上下文下单个末块要拉取的历史 KV $m C\kappa$ 逐渐逼近并吃掉整段计算遮盖窗口。</p>
 
 <ol start="3">
-  <li><strong>块大小 $C$ 必须高于硬件 Roofline 拐点 $B_{\text{crit}}$</strong>：正如<a href="../dynamic-compute-roofline-scheduling/?lang=zh">为什么跳过计算在 GPU 上难提速：Roofline 拐点、MoD、CDB 与空专家</a>推导的那样，在 H100 BF16 上如果 $C &lt; B_{\text{crit}} \approx 295$，算子就会滑入权重带宽受限区并显著拉长 TTFT，因此 vLLM 与 Sarathi-Serve 普遍将块粒度维持在 $C \in [512, 2048]$。</li>
+  <li><strong>块大小 $C$ 必须高于硬件 Roofline 拐点 $B_{\text{crit}}$</strong>：正如<a href="/blog/2026/dynamic-compute-roofline-scheduling/?lang=zh">为什么跳过一半层在 GPU 上依然不提速：Roofline 带宽拐点与动态计算调度</a>推导的那样，在 H100 BF16 上如果 $C &lt; B_{\text{crit}} \approx 295$，算子就会滑入权重带宽受限区并显著拉长 TTFT，因此 vLLM 与 Sarathi-Serve 普遍将块粒度维持在 $C \in [512, 2048]$。</li>
 </ol>
 
 <p>下方 12 行脚本核对 70B 32K 的 SwiGLU 非均匀 TP 峰值、<code>26×</code> 权重 vs. KV 额外重读、<code>1.41 PF</code> 注意力 FLOPs 与 <code>854K</code> 交叉长度：</p>
@@ -344,7 +348,7 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
 
 <ul>
   <li><strong>Chunked Prefill + PagedAttention 物理块写入</strong>：每次分块推进都会把新生成的 KV 向量按固定页大小写入非连续的物理 GPU DRAM 块中。如下方 PagedAttention 示意图所示，vLLM 的 <strong>PagedAttention</strong>（Kwon et al., 2023，<code>arXiv:2309.06180</code>）通过 <code>Block Table</code> 将请求 A 的逻辑块（<code>Block 0, 1, 2</code>）动态映射到离散物理块（<code>Block 7, 1, 3</code>），并随 Prefill 分块与后续 Decode 词元逐步递增 <code># filled</code> 计数——将传统连续预分配高达 $60\%\text{–}80\%$ 的碎片浪费压缩至 <strong>$&lt;4\%$</strong>，带来 <strong>$2\text{–}4\times$</strong> 吞吐提升。</li>
-  <li><strong>自动前缀缓存（APC / SGLang RadixAttention）</strong>：在多轮对话、共享系统提示词或代码库检索中，<strong>RadixAttention</strong>（Zheng et al., 2024，<code>arXiv:2312.07104</code>）以基数树复用已有前缀 KV，直接跳过匹配前缀的全部 Chunked Prefill 计算，从根源上消除相应的 $M\cdot M_W$ 权重与二次方 KV 重读。</li>
+  <li><strong>自动前缀缓存（APC / SGLang RadixAttention）与缓存命中（Cache Hit）陷阱</strong>：很多人会把 GPU 硬件层面的 <strong>L2 Cache 命中</strong>与推理框架/API 层面的 <strong>Prefix Cache 命中</strong>混淆。前者指 50 MB 片上 SRAM 对权重或 KV 瓦片的微秒级物理重用；后者指多轮对话、长系统提示词或编码 Agent 复用跨请求共用的历史 KV 状态——<strong>RadixAttention</strong>（Zheng et al., 2024，<code>arXiv:2312.07104</code>）以基数树索引历史 KV 块，命中后直接跳过整段前缀 Prefill 计算与 $M\cdot M_W$ 权重重读，使商业 API 常见输入报价由约 <strong><span class="no-katex">&#36;</span>3.00 → <span class="no-katex">&#36;</span>0.30 / 1M tokens</strong>、长系统提示词的首字延迟（TTFT）从 <strong><code>5s</code> 骤降至 <code>0.2s</code></strong>。工程里最常见的一类低级失误是<strong>在系统提示词最开头插入动态时间戳或随机会话 ID</strong>——由于 KV 缓存严格依赖前缀逐词一致，开头哪怕改变 1 个动态 token，其后全部上下文的 Attention 状态与位置偏移都会失配，<strong>导致下游 100% 前缀缓存失效</strong>。</li>
   <li><strong>PD 分离（Prefill-Decode Disaggregation）</strong>：将超长 Prefill 路由到专用计算节点，使 Decode 节点的 ITL 与 Prefill 完全隔离，从而不必通过切块混批换取平滑延迟；代价是两套集群各需常驻权重副本并承担跨节点 RDMA 传输 KV 的带宽开销（如 <code>400 Gbps</code> IB 传输 $10\text{ GiB}$ 约 $215\text{ ms}$）。</li>
 </ul>
 
@@ -371,7 +375,9 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>Even after sizing static weights (140 GB) and resident 32K KV Cache conservatively on an 8× H100 node, serving long prompts or concurrent <strong>Prefill</strong> requests (the prompt pass governing <strong>Time-to-First-Token, TTFT</strong>) still triggers unexpected OOMs once frameworks such as vLLM pre-allocate nearly all spare VRAM into the KV pool (via <code>--gpu-memory-utilization</code>), leaving thin headroom for <strong>transient activations</strong>. Shaving a <code>5.75 GiB</code> single-layer SwiGLU spike down to <code>~360 MiB</code> via <strong>Chunked Prefill</strong>, however, triggers more than <code>80.5 GB</code> of quadratic history-KV rereads—it forces <strong><code>2.10 TB</code> of extra weight streaming across HBM, a <code>26×</code> larger I/O tax</strong>.</p>
+<p>Serving long prompts often hits a confusing failure mode: even after reserving enough GPU memory for model weights and the full KV Cache—and even with FlashAttention already eliminating $O(N^2)$ attention score matrices—an engine that pre-allocates spare VRAM into a static KV pool (via <code>--gpu-memory-utilization</code>) still crashes with out-of-memory errors as soon as a long prompt hits <strong>Prefill</strong> (the prompt forward pass governing Time-to-First-Token, <strong>TTFT</strong>).</p>
+
+<p>The culprit is the separation between persistent KV Cache and <strong>transient activations</strong> recycled layer by layer. Even when FlashAttention keeps attention outputs tiny, wide projections in <strong>SwiGLU FFNs</strong> trigger large temporary memory spikes (hitting <code>5.75 GiB</code> aggregate per layer for 70B at 32K). Serving engines tame that spike with <strong>Chunked Prefill</strong>—splitting long prompts into fixed slices to shrink temporary buffers by $N/C$—but that fix shifts the bottleneck elsewhere: re-streaming model weights from HBM once per chunk costs <strong>$26\times$ more memory bandwidth than re-reading historical KV</strong> (<code>2.10 TB</code> of weight traffic vs. <code>80.5 GB</code> of history KV at 70B / 32K / chunk <code>2048</code>). With modern coding and agent workloads skewing <code>100:1</code> to <code>1000:1</code> toward prompt ingestion, both numbers govern real serving throughput.</p>
 
 <hr>
 
@@ -397,7 +403,7 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
 <ul>
   <li><strong>Persistent KV accumulation</strong>: Each layer stores both $K$ and $V$ of shape $[32{,}768, 1024]$, occupying $2 \times 32{,}768 \times 1024 \times 2\text{ B} = 128\text{ MiB/layer}$. Across $80$ layers, aggregate KV capacity reaches $80 \times 128\text{ MiB} = 10{,}240\text{ MiB} = \mathbf{10\text{ GiB}}$, corresponding to $\kappa = \mathbf{320\text{ KiB/token}}$.</li>
   <li><strong>SwiGLU wide projections and non-uniform TP sharding</strong>: A single <code>gate_proj</code> or <code>up_proj</code> activation tensor of shape $[32{,}768, 28{,}672]$ in BF16 occupies $32{,}768 \times 28{,}672 \times 2\text{ B} = \mathbf{1.75\text{ GiB}}$. Without kernel fusion, the allocator concurrently holds the full-width replicated input residual $X$ (<code>0.5 GiB</code>, <strong>not sharded across <code>T_p</code></strong> after AllReduce) alongside column-parallel <code>Gate</code> (<code>1.75 GiB</code>), <code>Up</code> (<code>1.75 GiB</code>), and the elementwise $\mathrm{SiLU}(\text{Gate})\odot\text{Up}$ buffer (<code>1.75 GiB</code>)—summing to $0.5 + 3 \times 1.75 = \mathbf{5.75\text{ GiB}}$ aggregate (or <code>~4.0 GiB</code> when the product buffer is fused). Per GPU, SwiGLU scales as <strong>$0.5 + 5.25/T_p$</strong>: <strong><code>1.81 GiB/GPU</code></strong> at <code>TP=4</code> and <strong><code>1.16 GiB/GPU</code></strong> at <code>TP=8</code>, rather than naive <code>5.75 / T_p</code>.</li>
-  <li><strong>MoE routing amplification</strong>: Replacing the dense FFN with a <strong>Top-$k$ Mixture-of-Experts</strong> block multiplies dispatch buffer rows by routing fan-out $k$: under Top-8 routing, active token rows entering expert GEMMs expand from $N$ to $8N = 262{,}144$, scaling transient dispatch workspaces accordingly.</li>
+  <li><strong>MoE routing amplification and Grouped GEMM alignment padding</strong>: Replacing the dense FFN with a <strong>Top-$k$ Mixture-of-Experts</strong> block multiplies dispatch buffer rows by routing fan-out $k$: under Top-8 routing, active token rows entering expert GEMMs expand from $N$ to $8N = 262{,}144$; moreover, hardware <strong>Grouped GEMM</strong> kernels routinely pad per-expert token counts up to tensor-core tile boundaries (e.g., multiples of <code>128</code> or <code>256</code>), inflating transient dispatch and output buffers further.</li>
 </ul>
 
 <hr>
@@ -520,7 +526,7 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
 <p>Accounting for quadratic causal attention FLOPs completes the compute-overlap ledger: on <code>TP=4</code> H100 (<code>3,956 TFLOPS</code> BF16, <code>13.4 TB/s</code> HBM3), 70B 32K prefill executes <code>~4.59 PFLOPs</code> of linear GEMMs plus <strong><code>1.41 PFLOPs</code></strong> of causal $QK^\top/PV$ attention (<code>~6.00 PFLOPs</code> total, <strong><code>~1.52 s</code></strong> compute floor) against <strong><code>~174 ms</code></strong> raw HBM time (<code>~157 ms</code> extra weights + <code>~6 ms</code> extra KV). Latency stalls appear when $C$ drops below the Roofline ridge <span class="math-paren">($C &lt; B_{\text{crit}} \approx 295$)</span> or when single-chunk history KV <span class="math-paren">($m C \kappa$)</span> grows large enough at multi-hundred-K context to expose memory reads.</p>
 
 <ol start="3">
-  <li><strong>Chunk length must clear the Roofline ridge point $C \ge B_{\text{crit}}$</strong>: As derived in <a href="../dynamic-compute-roofline-scheduling/">Why Token Skipping Fails on GPUs: The Roofline Ridge, MoD, CDB, and Null Experts</a>, falling below the H100 BF16 ridge point <span class="math-paren">($B_{\text{crit}} \approx 295$)</span> puts chunks into the weight-bandwidth regime and inflates TTFT. Consequently, vLLM and Sarathi-Serve keep chunk sizes within $C \in [512, 2048]$.</li>
+  <li><strong>Chunk length must clear the Roofline ridge point $C \ge B_{\text{crit}}$</strong>: As derived in <a href="/blog/2026/dynamic-compute-roofline-scheduling/">Why Skipping Layers Rarely Speeds Up GPU Inference: Roofline Bandwidth Limits and Dynamic Routing</a>, falling below the H100 BF16 ridge point <span class="math-paren">($B_{\text{crit}} \approx 295$)</span> puts chunks into the weight-bandwidth regime and inflates TTFT. Consequently, vLLM and Sarathi-Serve keep chunk sizes within $C \in [512, 2048]$.</li>
 </ol>
 
 <p>The 12-line script below verifies the non-uniform TP SwiGLU spike, <code>26×</code> weight vs. KV traffic, <code>1.41 PF</code> attention FLOPs, and $N^*$:</p>
@@ -593,7 +599,7 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
 
 <ul>
   <li><strong>Chunked Prefill + PagedAttention block writes</strong>: As each chunk finishes, its new KV states are written into non-contiguous physical GPU DRAM pages rather than monolithic contiguous buffers. In the PagedAttention diagram below, vLLM's <strong>PagedAttention</strong> (Kwon et al., 2023, <code>arXiv:2309.06180</code>) translates logical KV blocks (<code>Block 0, 1, 2</code>) for Request A via the <strong>Block Table</strong> into non-contiguous physical blocks (<code>7, 1, 3</code>), incrementing <code># filled</code> dynamically across prefill chunks and subsequent decode tokens—cutting KV fragmentation waste from <code>60%–80%</code> down to <strong><code>&lt;4%</code></strong> and raising serving throughput by <strong><code>2–4×</code></strong>.</li>
-  <li><strong>Automatic Prefix Caching (APC / SGLang RadixAttention)</strong>: In multi-turn chat, tool schemas, and repo-level agent loops, <strong>RadixAttention</strong> (Zheng et al., 2024, <code>arXiv:2312.07104</code>) indexes KV pages in a radix tree so requests sharing a prefix skip chunked prefill altogether—eliminating both the $M \cdot M_W$ weight rereads and quadratic history-KV rereads on the cached prefix.</li>
+  <li><strong>Automatic Prefix Caching (APC / SGLang RadixAttention) and Cache Hit pitfalls</strong>: Engineers frequently conflate hardware <strong>GPU L2 cache hits</strong> (microsecond reuse of weight or KV tiles inside 50 MB on-chip SRAM) with serving-level <strong>Prefix Cache hits</strong> (cross-request reuse of already computed prompt KV pages). In multi-turn coding agents and shared system prompts, <strong>RadixAttention</strong> (Zheng et al., 2024, <code>arXiv:2312.07104</code>) indexes KV pages in a radix tree so prefix matches skip chunked prefill altogether—eliminating both $M \cdot M_W$ weight rereads and quadratic history-KV rereads while slashing API input cost (<strong><span class="no-katex">&#36;</span>3.00 → <span class="no-katex">&#36;</span>0.30 / 1M tokens</strong>) and TTFT (<strong><code>5s -&gt; 0.2s</code></strong>). Watch the <strong>strict-prefix trap</strong>: injecting dynamic timestamps or per-request session IDs at index 0 shifts causal context for every following token, invalidating <strong>100%</strong> of downstream prefix KV hits.</li>
   <li><strong>PD Disaggregation</strong>: Routing long prefills onto dedicated compute-optimized nodes isolates decode ITL completely without Chunked Prefill's $M\times$ weight-read tax, at the cost of dual model weight replicas and cross-node RDMA KV transfer (<code>~215 ms</code> for <code>10 GiB</code> over <code>400 Gbps</code> InfiniBand).</li>
 </ul>
 
@@ -626,7 +632,7 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
       <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
     </div>
     <pre><code>@misc{liu2026prefillactivations,
-  title  = {{Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill}},
+  title  = {{Why Long-Prompt Prefill Still OOMs: FFN Activation Spikes and the Weight-Reread Cost of Chunked Prefill}},
   author = {Feiyang Liu},
   year   = {2026},
   month  = {nov},
@@ -640,8 +646,9 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
 </main>
 <script>
   (function () {
-    var titles = { zh: '32K Prefill 的显存峰值从哪来，以及 Chunked Prefill 的访存代价', en: 'Where 32K Prefill Memory Spikes Come From—and the I/O Tax of Chunked Prefill' };
-    var pills = { zh: 'LLM 架构', en: 'LLM Architecture' };
+    var titles = { zh: '长文本 Prefill 为什么会突然 OOM：FFN 激活峰值与 Chunked Prefill 的权重重读代价', en: 'Why Long-Prompt Prefill Still OOMs: FFN Activation Spikes and the Weight-Reread Cost of Chunked Prefill' };
+    var pills = { zh: '推理系统', en: 'Inference Systems' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Inference%20Systems&lang=zh', en: '../../?cat=llm-arch&topic=Inference%20Systems' };
     function show(lang, persist) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;
@@ -658,7 +665,7 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
       document.title = titles[lang] + ' · Feiyang Liu';
       if (p) {
         p.textContent = pills[lang];
-        p.setAttribute('href', lang === 'zh' ? '../../?cat=llm-arch&lang=zh' : '../../?cat=llm-arch');
+        p.setAttribute('href', pillHrefs[lang]);
       }
       if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
       if (fb) {
@@ -676,7 +683,7 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
         var tm = pm.querySelector('time');
         var iso = tm ? tm.getAttribute('datetime') : '';
         if (dt && rd) {
-          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time> · ' + up + ' · ' + rd;
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
         }
       }
       document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
@@ -724,6 +731,7 @@ attn_pf = L * <span class="tok-num">64</span> * <span class="tok-num">2</span> *
             { left: "$$", right: "$$", display: true },
             { left: "$", right: "$", display: false }
           ],
+          ignoredClasses: ["no-katex"],
           throwOnError: false
         });
       });

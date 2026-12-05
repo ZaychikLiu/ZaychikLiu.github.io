@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206b" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206b" defer></script>
+  <title>Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales · Feiyang Liu</title>
+  <meta name="description" content="Pre-Norm sqrt(l) dilution, smooth Uniform-to-AttnRes switching, Block AttnRes, Cached PP, Block-1 pinning, Q/K/V-Split, LoomFormer, and LoopRes.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales">
+  <meta property="og:description" content="Pre-Norm sqrt(l) dilution, smooth Uniform-to-AttnRes switching, Block AttnRes, Cached PP, Block-1 pinning, Q/K/V-Split, LoomFormer, and LoopRes.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/attention-residuals-and-block-depth-routing/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/attention-residuals-and-block-depth-routing.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:tag" content="AttnRes">
+  <meta property="article:tag" content="Residual Stream">
+  <meta property="article:tag" content="LoomFormer">
+  <meta property="article:tag" content="Kimi K3">
+  <meta property="article:tag" content="Transformer Primitives">
+  <meta property="article:tag" content="Looped Depth">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales">
+  <meta name="twitter:description" content="Pre-Norm sqrt(l) dilution, smooth Uniform-to-AttnRes switching, Block AttnRes, Cached PP, Block-1 pinning, Q/K/V-Split, LoomFormer, and LoopRes.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/attention-residuals-and-block-depth-routing.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/attention-residuals-and-block-depth-routing/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206b">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales", "alternativeHeadline": "为什么用注意力替代残差加法：AttnRes 的原理、流水线缓存与重计算瓶颈", "description": "Deriving Pre-Norm sqrt(l) residual dilution and zero-init smooth switching from Full AttnRes to Block AttnRes O(N^2) I/O compression, Cached Interleaved PP transport, Block-1 activation pinning under recomputation, Q/K/V-Split aggregators, LoomFormer, LoopRes sliding windows, and Linear Depth Memory.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/attention-residuals-and-block-depth-routing/"}, "image": ["https://zaychikliu.github.io/assets/img/og/attention-residuals-and-block-depth-routing.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["AttnRes", "Residual Stream", "LoomFormer", "Kimi K3"]}</script>
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Transformer%20Primitives">Transformer Primitives</a>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="" data-updated-zh="" data-read-en="6 min read" data-read-zh="约 7 分钟"><time datetime="2026-12-06">6 December 2026</time> · 6 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=AttnRes" data-tag="AttnRes">#AttnRes</a> <a class="post-tag-pill" href="../../?tag=Residual%20Stream" data-tag="Residual Stream">#Residual Stream</a> <a class="post-tag-pill" href="../../?tag=LoomFormer" data-tag="LoomFormer">#LoomFormer</a> <a class="post-tag-pill" href="../../?tag=Kimi%20K3" data-tag="Kimi K3">#Kimi K3</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Standard Pre-Norm dilutes early updates by sqrt(l); zero-init Uniform AttnRes matches Pre-Norm identically under RMSNorm for smooth mid-run switching.</li>
+      <li>Full AttnRes pins Block 1 under activation checkpointing and hits O(L^2 Td) I/O; Block AttnRes (N=8) with Cached PP drops transport to O(N^2 Td).</li>
+      <li>Q/K/V-Split (addressing L23 Value's 0.87 embedding weight), LoomFormer (+2% FLOPs matching &gt;3x compute), LoopRes windows, and Depth Memory deepen routing precision.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>标准 Pre-Norm 按 <code>sqrt(l)</code> 稀释浅层贡献；<code>w_l = 0</code> 的 Uniform AttnRes 经后续 <code>RMSNorm</code> 尺度不变性精确等价 Pre-Norm，支持无痛中途切换。</li>
+      <li><code>Full AttnRes</code> 跨层跳跃回读把 <code>Block 1</code> 钉死在 HBM 中并产生 <code>O(L^2 Td)</code> 访存；<code>Block AttnRes (N=8)</code> 配 <code>Cached Interleaved PP</code> 将 I/O 压至 <code>O(N^2 Td)</code>。</li>
+      <li><code>Q/K/V-Split</code>（解决 <code>L23 V</code> 对原始 Embedding 的 <code>0.87</code> 依赖）、<code>LoomFormer (+2% FLOPs 追平 &gt;3x)</code>、<code>LoopRes</code> 滑窗与 <code>Linear Depth Memory</code> 推进细粒度深度路由。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. Pre-Norm $\sqrt{l}$ 稀释与 Uniform-to-AttnRes 平滑切换</a></li>
+      <li><a href="#zh-s2">2. 从 O(L²Td) 到 O(N²Td)：Block AttnRes、Cached PP 与 Block 1 钉死</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Cached Interleaved PP 工厂传送带类比</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 块内累加诱发的 Key-Value 错配与功能分区对照</a></li>
+      <li><a href="#zh-s3">3. 2026 演进支线：Q/K/V-Split、LoomFormer、LoopRes 与 Depth Memory</a></li>
+      <li><a href="#zh-s4">参考资料</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Pre-Norm $\sqrt{l}$ Dilution and Smooth Switching from Standard Residuals</a></li>
+      <li><a href="#en-s2">2. Compressing O(L²Td) to O(N²Td): Block AttnRes, Cached PP, and Block 1 Pinning</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 The Cached Interleaved PP Factory Analogy</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Key-Value Mismatch and Functional vs. Block Partitioning</a></li>
+      <li><a href="#en-s3">3. 2026 Extensions: Q/K/V-Split, LoomFormer, LoopRes, and Depth Memory</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. Pre-Norm $\sqrt{l}$ 稀释与 Uniform-to-AttnRes 平滑切换</a></li>
+      <li><a href="#zh-s2">2. 从 O(L²Td) 到 O(N²Td)：Block AttnRes、Cached PP 与 Block 1 钉死</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Cached Interleaved PP 工厂传送带类比</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 块内累加诱发的 Key-Value 错配与功能分区对照</a></li>
+      <li><a href="#zh-s3">3. 2026 演进支线：Q/K/V-Split、LoomFormer、LoopRes 与 Depth Memory</a></li>
+      <li><a href="#zh-s4">参考资料</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Pre-Norm $\sqrt{l}$ Dilution and Smooth Switching from Standard Residuals</a></li>
+      <li><a href="#en-s2">2. Compressing O(L²Td) to O(N²Td): Block AttnRes, Cached PP, and Block 1 Pinning</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 The Cached Interleaved PP Factory Analogy</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Key-Value Mismatch and Functional vs. Block Partitioning</a></li>
+      <li><a href="#en-s3">3. 2026 Extensions: Q/K/V-Split, LoomFormer, LoopRes, and Depth Memory</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>现代大语言模型的默认骨架几乎全都建立在同一条恒等跳跃连接之上：$h_l = h_1 + \sum_{i=1}^{l-1} f_i(h_i)$。但当模型堆到几十上百层，这种“永远等权叠加”的马尔可夫累加开始暴露两类退化：<strong>深层状态范数按 $\sqrt{l}$ 无界膨胀，反向稀释每层净更新；同时深层如果想回读浅层或特定中间输出，只能隔着几十层的残差和噪声硬猜。</strong></p>
+
+<p><strong>Attention Residuals（<code>AttnRes</code>, Moonshot AI, <code>arXiv:2603.15031</code>）</strong> 给出了直接重构：沿着<strong>深度轴（Layer Axis）</strong> 执行 Softmax 内容寻址，把每层输入从固定加法改为历史层输出的凸组合；而围绕它展开的 <strong>Block 化压缩、流水线缓存（Cached PP）、重计算生命周期冲突、Q/K/V 独立聚合、LoomFormer 与 LoopRes 滑窗</strong>，共同构成了深度路由机制的完整工程地图。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. Pre-Norm $\sqrt{l}$ 稀释与 Uniform-to-AttnRes 平滑切换<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>设词嵌入输出为 $v_0 = h_1 \in \mathbb{R}^{T \times d}$，第 $i$ 个子层输出为 $v_i = f_i(h_i)$。当各层增量近似正交且方差为 $\mathcal{O}(1)$ 时，标准 Pre-Norm 残差流的二范数平方随深度线性上升（$\mathbb{E}[\|h_l\|_2^2] = \mathcal{O}(l)$），导致信号幅度以 $\sqrt{l}$ 膨胀，深层输出矩阵被迫学出更大的权重才能维持存在感，并在统一学习率下与浅层出现有效更新步长失配。</p>
+
+<p><code>Full AttnRes</code> 为第 $l$ 层引入一个可学习深度查询向量 $w_l \in \mathbb{R}^d$，对所有前置子层输出先做 RMSNorm 形成键 $K_l$，再用 Softmax 权重聚合原始输出 $V_l$：</p>
+
+<p>$$h_l = \sum_{i=0}^{l-1} \alpha_{i \to l} v_i, \qquad \alpha_{i \to l} = \frac{\exp\!\left(w_l^\top \mathrm{RMSNorm}(v_i)\right)}{\sum_{j=0}^{l-1} \exp\!\left(w_l^\top \mathrm{RMSNorm}(v_j)\right)}$$</p>
+
+<p>由于 $\alpha_{i \to l} &gt; 0$ 且 $\sum_{i=0}^{l-1} \alpha_{i \to l} = 1$，无论网络深到多少层，$h_l$ 都被严格约束在历史输出的凸包内，不再发生 $\sqrt{l}$ 爆炸。更关键的工程红利是<strong>可从半路 Pre-Norm 模型无痛切换</strong>：令 $w_l = \mathbf{0}_d$ 时，所有前置权重均等退化为 $\frac{1}{l}$，此时 $h_l = \frac{1}{l} \sum_{i=0}^{l-1} v_i$ 与标准加法仅差正标量 $\frac{1}{l}$；而在 Pre-Norm 中紧跟其后的 <code>RMSNorm(c · h) = RMSNorm(h)</code> 天生对正标量缩放严格不变，因此<strong>普通 Pre-Norm 精确等价于零初始化的 Uniform AttnRes</strong>，支持对已训练大模型中途切换微调。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/attention-residuals-and-block-depth-routing/attnres-overview.png" alt="原论文图（Moonshot AI, 2026, Fig. 1）：标准等权加法残差（左）、全历史深度注意力的 Full AttnRes（中）与按块累加后再聚合的 Block AttnRes（右）（arXiv:2603.15031）。" width="1400" height="828" style="aspect-ratio: 1400 / 828;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：标准等权加法残差（左）、全历史深度注意力的 Full AttnRes（中）与按块累加后再聚合的 Block AttnRes（右）（<a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">arXiv:2603.15031</a>）。（原论文 Moonshot AI, 2026, Fig. 1）</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s2">2. 从 <code>O(L²Td)</code> 到 <code>O(N²Td)</code>：<code>Block AttnRes</code>、<code>Cached PP</code> 与 <code>Block 1</code> 钉死<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>虽然 <code>Full AttnRes</code> 每层只多了 $d$ 个查询参数，但在百卡 EP/PP 分布式集群上会同时打崩两个基础设施支柱——<strong>逐层激活重计算（Recompute）</strong> 与 <strong>跨节点流水线通信（PP）</strong>：</p>
+
+<ol>
+  <li><strong>为什么重计算会被打碎、<code>Block 1</code> 会被钉死在显存里？</strong> 普通网络开启逐层 activation checkpointing 后，算完第 $l$ 层只需要把 $h_l$ 递给第 $l+1$ 层即可释放前面激活，需要反传时再局部重算。而 <code>Full AttnRes</code> 允许第 $60$ 层跨层直读第 $1$ 块（<code>Block 1</code>）等全部早期输出 $v_0 \dots v_{l-1}$：一旦跨块跳连边界回指到 <code>Block 1</code>，显存管理器就不敢释放早期的块汇总表征，<strong>导致 <code>Block 1</code> 与前置块在整个前向生命周期内被“钉死”在 HBM 中无法像常规节点那样回收</strong>，总显存开销拉向 $\mathcal{O}(L \cdot T \cdot d)$、跨层总访存达到 $\mathcal{O}(L^2 T d)$。</li>
+  <li><strong><code>Block AttnRes</code> 降维（<code>N ≈ 8</code> 块）</strong>：将 $L$ 层切为 $N$ 个连续块（常见 $N = 8$），每块内部退回轻量局部加法累加 $b_n^{(s)} = \sum_{j=1}^{s} v_{n,j}$，仅在块边界沉淀完成的块摘要 $b_n = b_n^{(S)}$ 并与当前块局部部分和一起通过 <code>Online Softmax</code> 合并。由此跨层缓存从 $L$ 缩水为 $N$，<strong>I/O 与 PP 通信直降两个量级至 $\mathcal{O}(N^2 T d)$（算术仅 $\mathcal{O}(L N T d)$）</strong>。</li>
+</ol>
+
+<h3 id="zh-s2-1">2.1 <code>Cached Interleaved PP</code> 工厂传送带类比<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>假设跨节点流水线按虚拟 stage 运行 <code>Block AttnRes</code>。如果采用朴素转发，Stage 0 给 Stage 1 传 <code>[b_0]</code>，Stage 1 传给 Stage 2 就得重发 <code>[b_0, b_1]</code>，越往后跨网卡重复搬运越多（发送累积量为 <code>2, 4, 6...</code> 倍的膨胀块列表）。<strong><code>Cached PP</code> 的解法类似工厂多工位本地物料盒</strong>：同一张物理卡负责的前后虚拟 stage 之间只在初次跨机传递<strong>尚未见过的新增块（unseen blocks）</strong>，此前已经路过的旧块表征 <code>b_0, b_1</code> 直接留存在该物理 Rank 本地 Cache 复用，使跨 stage 通信重新缩成与层数无关的常数级，同时与双向 interleaved PP 完美重叠。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/attention-residuals-and-block-depth-routing/kimi2026-attnres-cached-pp.png" alt="原论文图（Moonshot AI, 2026, Fig. 3）：带有 Interleaved Virtual Stages 的 Cached PP 流水线缓存机制，每个物理 Rank 仅向上游接收新增未缓存块以压低跨机带宽（arXiv:2603.15031）。" width="1400" height="400" style="aspect-ratio: 1400 / 400;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：带有 Interleaved Virtual Stages 的 Cached PP 流水线缓存机制，每个物理 Rank 仅向上游接收新增未缓存块以压低跨机带宽（<a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">arXiv:2603.15031</a>）。（原论文 Moonshot AI, 2026, Fig. 3）</figcaption>
+</figure>
+
+<h3 id="zh-s2-2">2.2 块内累加诱发的 Key-Value 错配与功能分区对照<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>Block 化工程落地时，不少早期复现碰到了第 2 层（或局部末层）残差 RMS 突然飞天的问题，病灶在于 <strong>Key-Value 尺度错配</strong>：块内输出 $b_n$ 经多次加法累加后范数可能大幅膨胀；如果仅对 Key 做 $\mathrm{RMSNorm}(b_n)$ 计算相似度，却直接把未经归一化的 $b_n$ 当作 Value 加权求和，大范数块会在权重微扰下放大激活与梯度。实测证明<strong>压缩前对块 Value 补加 RMSNorm</strong>即可压平 RMS 飙升——但也必须注意这让结构趋近同时归一化输入输出的 <code>Sandwich Norm</code>，过紧的约束在大规模下会压窄特征纵横比。</p>
+
+<p>此外，在三段式循环架构（例如 <code>Inkling-2-Mini</code> 由前导 6 层 <code>Prelude</code>、中段循环 3 轮的 12 层 <code>Core</code> 与末尾 6 层 <code>Coda</code> 组成，<code>6 + 12×3 + 6</code>）中引入 Block AttnRes 时，必须把两种很容易混淆的“分块”分清楚：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>分区口径</th><th>划分对象</th><th>循环体位置与生成历史态</th><th>典型工程边界</th></tr></thead>
+    <tbody>
+      <tr><td><strong>功能循环分区 (<code>Prelude / Core / Coda</code>)</strong></td><td>按参数绑定与职能切三段</td><td>前段 Block 1（Prelude）只跑 <code>1</code> 遍，中段生成 <strong><code>v_2, v_3</code></strong> 后进入不循环 Coda（Block 4 未出场）</td><td>决定哪些层参数循环、跨轮消息看哪几段历史输出</td></tr>
+      <tr><td><strong>残差块分区 (<code>Block AttnRes</code>)</strong></td><td>按固定 $S = L/N$ 子层打包</td><td>块内常规局部残差加法，块间通过 Online Softmax 汇总 <code>b_0 ... b_{n-1}</code></td><td>决定 I/O 复杂度 $\mathcal{O}(N^2 Td)$ 与 PP 缓存通信开销</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/attention-residuals-and-block-depth-routing/kimi2026-attnres-scaling.png" alt="原论文图（Moonshot AI, 2026, Fig. 4）：从 194M 到 528M 激活参数规模对比 Baseline、Block AttnRes (N=8)、Full AttnRes 与 mHC(-lite)，Block AttnRes 实现约 1.25× 等算力加速（arXiv:2603.15031）。" width="1400" height="1065" style="aspect-ratio: 1400 / 1065;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 3</strong>：从 194M 到 528M 激活参数规模对比 Baseline、Block AttnRes (N=8)、Full AttnRes 与 mHC(-lite)，Block AttnRes 实现约 1.25× 等算力加速（<a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">arXiv:2603.15031</a>）。（原论文 Moonshot AI, 2026, Fig. 4）</figcaption>
+</figure>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 220" role="img" aria-label="深度残差双路统一对偶：Pre-Norm 固定等权 vs. AttnRes (Softmax) vs. mHC/SimpleHC (Linear)">
+      <defs>
+      <marker id="e2f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="e2f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="e2f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="e2f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="e2f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="196" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">深度残差双路统一对偶：Pre-Norm 固定等权 vs. AttnRes (Softmax) vs. mHC/SimpleHC (Linear)</text>
+
+      <rect class="tz-inner" x="24" y="48" width="236" height="114" rx="10"/>
+      <text class="tz-label" x="142" y="69" text-anchor="middle" font-size="10.5" font-weight="600">Pre-Norm（均匀稀释）</text>
+      <rect class="tz-warn" x="38" y="82" width="208" height="40" rx="7"/>
+      <text class="tz-warn-text" x="142" y="106" text-anchor="middle" font-size="9.5">B₀ + B₁ + B₂ + … (1:1:1)</text>
+      <text class="tz-sub" x="142" y="144" text-anchor="middle" font-size="9">h_l = Σ 1·v_i 均摊稀释</text>
+
+      <rect class="tz-inner" x="282" y="48" width="236" height="114" rx="10"/>
+      <text class="tz-label" x="400" y="69" text-anchor="middle" font-size="10.5" font-weight="600">Block AttnRes（深度 Softmax）</text>
+      <rect class="tz-op" x="296" y="82" width="208" height="40" rx="7"/>
+      <text class="tz-op-text" x="400" y="106" text-anchor="middle" font-size="9.5">α₀B₀ + α₁B₁ + … (Dynamic)</text>
+      <text class="tz-sub" x="400" y="144" text-anchor="middle" font-size="9">w_l^T RMSNorm(v_i)/√d → O(Nd)</text>
+
+      <rect class="tz-inner" x="540" y="48" width="236" height="114" rx="10"/>
+      <text class="tz-label" x="658" y="69" text-anchor="middle" font-size="10.5" font-weight="600">mHC / SimpleHC（多轨线性 RNN）</text>
+      <rect class="tz-node" x="554" y="82" width="208" height="40" rx="7"/>
+      <text class="tz-mono" x="658" y="106" text-anchor="middle" font-size="9">SimpleHC: H_res = I (-31% mem)</text>
+      <text class="tz-sub" x="658" y="144" text-anchor="middle" font-size="9">H_res · S + H_post · vᵀ (4 流)</text>
+
+      <rect class="tz-inner" x="24" y="170" width="752" height="28" rx="7"/>
+      <text class="tz-sub" x="400" y="188" text-anchor="middle" font-size="9.3">深度关注重点：v 范数差异与缺失 1/√d 会诱发假 Sink；动态 query w(x) 在大规模极易爆炸</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 4</strong>：深度残差统一视角：Pre-Norm 固定叠加、Block AttnRes 深度 Softmax 与 mHC/SimpleHC 多轨线性流。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s3">3. 2026 演进支线：<code>Q/K/V-Split</code>、<code>LoomFormer</code>、<code>LoopRes</code> 与 <code>Depth Memory</code><a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>随着 <code>Kimi K3</code>（<code>2.8T</code> 总参 / <code>104B</code> 激活，<code>KDA + AttnRes</code>）与 <code>SANA-Video 2.0</code>（<code>Block AttnRes + 3:1</code> 门控线性/全注意力，<code>VBench 84.30</code>）验证生产可行性，2026 下半年的研究立刻朝着<strong>“细粒度输入拆路 + 跨头垂直改线 + 滑窗跨轮精简”</strong>推进：</p>
+
+<ol>
+  <li><strong><code>Q/K/V-Split AttnRes</code>（为何深层 Value 的 <code>0.87</code> 来自原始 Embedding？）</strong>：Thinking Machines 在打造 <code>Inkling 2 Small</code>（<code>594B-A17B</code>）时剖析了单层内部特征流向，发现深刻的结构分工——注意力输出端的 Query 和 Key 往往高度依赖紧邻中高层语境，而深层（例如 Layer 23）的 <strong>Value 向量居然有高达 <code>0.87</code> 的权重直接溯源到原始 Embedding 或极浅层</strong>（与 Value Residual 发现呼应）。如果整个 Attention 子层强制共用同一个聚合向量 $h_l$ 去投影 Q/K/V，三者必然在偏好上互抢；为此 <strong><code>Q/K/V-Split AttnRes</code></strong>（等价于双路径内容聚合 <code>DCA</code>）为 Query、Key、Value 各自配备独立的深度聚合查询，再叠加静态/动态 Sink 路由与短卷积进一步压低损失。</li>
+  <li><strong><code>LoomFormer</code>（<code>arXiv:2611.30634</code>，<code>2%</code> 算力换取 <code>3×</code> 等效计算）</strong>：超越层与层之间的简单标量加权，<code>LoomFormer</code> 把每一个注意力头改造成双轴织布机——横向按 token 做常规自注意力，<strong>纵向（垂直注意力）则以归一化门控线性注意力维护一套“逐 token 矩阵记忆”充当第二条残差流，直接读取前面各层多头的压缩输出以动态组装当前头的 Q/K/V</strong>。仅凭 <strong><code>+2%</code> 的额外 FLOPs</strong>，模型在 Pythia 验证曲线上就追平甚至跑赢 <strong><code>&gt;3×</code></strong> 训练算力的常规 Transformer 基线。</li>
+  <li><strong><code>LoopRes</code> 与近期滑窗共识</strong>：对已训好常规模型（<code>1.7B–30B</code>）做深度循环扩展时，<strong><code>LoopRes</code></strong> 与 FLA 团队几乎同时收敛到同一条实证判断：<strong>循环层没必要在每次迭代回头扫全部历史残差，仅维持覆盖最近几轮状态的滑动窗口深度注意力反而更好</strong>——既压制过老历史的噪声稀释，又给每一轮配独立可训练身份编码防止输出同质化；<code>LoopRes</code> 在 3 个家族、6 个模型尺度（最高 <code>30B</code>）上相比 SFT 拿下最高 <strong><code>+37.7%</code></strong> 提升（对应常见 4 轮中核配浅表输入注入的消融同样验证滑窗优于全历史）。</li>
+  <li><strong><code>Linear Depth Memory</code>（<code>LDM</code>, <code>arXiv:2610.18809</code>）与多槽路由 <code>MSAR</code></strong>：González-Martínez 等人用统一的“深度记忆读写状态方程”重写残差流：传统加法是单槽累加，多流残差是固定 $N$ 槽覆盖，而 <code>AttnRes</code> 是只增不删的序列检索——由此改用<strong>递归最小二乘（RLS）</strong> 求解跨层检索得到 <code>LDM</code>，在 <code>400M / 1.5B</code> 上优于 Pre-LN、<code>mHC</code> 与标准 <code>AttnRes</code>；同脉络的多状态注意残差 <strong><code>MSAR</code></strong> 在 <code>18B / 28B MoE</code> 上录得 <code>1.58×</code> iso-loss 加速（对比同条件下 <code>AttnRes</code> <code>1.35×</code> 与 <code>mHC</code> <code>1.30×</code>）。</li>
+</ol>
+
+<p>下面这段短 Python 脚本直接定量对照 <code>Full AttnRes</code>、<code>Block AttnRes (N=8)</code> 与 <code>Cached Interleaved PP</code> 在跨节点阶段传递的总块体积，并复现零初始化 Uniform AttnRes 在 <code>RMSNorm</code> 下的严格尺度不变性：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+L, N, S = <span class="tok-num">64</span>, <span class="tok-num">8</span>, <span class="tok-num">4</span>  <span class="tok-com"># 64 layers split into 8 blocks, 4 PP stages</span>
+full_io = L * (L + <span class="tok-num">1</span>) // <span class="tok-num">2</span>
+block_io = N * (N + <span class="tok-num">1</span>) // <span class="tok-num">2</span> + (L // N - <span class="tok-num">1</span>) * N
+naive_pp = <span class="tok-bi">sum</span>(<span class="tok-num">2</span> * s <span class="tok-kw">for</span> s <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, S + <span class="tok-num">1</span>))
+cached_pp = <span class="tok-bi">sum</span>(<span class="tok-num">2</span> <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, S + <span class="tok-num">1</span>))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;I/O blocks: Full={full_io}, Block(N=8)={block_io}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;PP sends (chunks): Naive={naive_pp} vs Cached={cached_pp}&quot;</span>)
+
+rng = <span class="tok-bi">np</span>.random.default_rng(<span class="tok-num">0</span>)
+vs = rng.normal(size=(<span class="tok-num">8</span>, <span class="tok-num">16</span>))
+rms = <span class="tok-kw">lambda</span> x: x / <span class="tok-bi">np</span>.sqrt(<span class="tok-bi">np</span>.mean(x ** <span class="tok-num">2</span>) + <span class="tok-num">1e-12</span>)
+diff = <span class="tok-bi">np</span>.<span class="tok-bi">max</span>(<span class="tok-bi">np</span>.<span class="tok-bi">abs</span>(rms(vs.<span class="tok-bi">sum</span>(<span class="tok-num">0</span>)) - rms(vs.mean(<span class="tok-num">0</span>))))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;RMSNorm(Sum vs Uniform AttnRes) max_diff = {diff:.2e}&quot;</span>)</code></pre>
+</div>
+
+<hr>
+
+<h2 id="zh-s4">参考资料<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<ol>
+  <li>Moonshot AI (Kimi Team), <em>Attention Residuals</em>, <a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">arXiv:2603.15031</a> (2026).</li>
+  <li>Jianlin Su, <em>Attention Residuals 回忆录 / Value Residual 归一化分析</em>, Scientific Spaces (2026).</li>
+  <li>Songlin Yang (@SonglinYang4), <em>Q/K/V-Split Attention Residuals &amp; Inkling 2 / ARLoop Windowed Depth Attention Notes</em> (2026).</li>
+  <li>Xuanlei Zhao et al., <em>Unlocking the Power of Loops in Pretrained LLMs with Loop Residuals (LoopRes)</em>, <a href="https://arxiv.org/abs/2611.31094" target="_blank" rel="noopener">arXiv:2611.31094</a> (2026).</li>
+  <li>Da Xiao et al., <em>Rewirable Circuits in Transformers with Loom Attention (LoomFormer)</em>, <a href="https://arxiv.org/abs/2611.30634" target="_blank" rel="noopener">arXiv:2611.30634</a> (2026).</li>
+  <li>David González-Martínez et al., <em>Depth Memory</em>, <a href="https://arxiv.org/abs/2610.18809" target="_blank" rel="noopener">arXiv:2610.18809</a> (2026).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Nearly every modern language model relies on the same uniform identity skip connection: $h_l = h_1 + \sum_{i=1}^{l-1} f_i(h_i)$. When scaled to dozens or hundreds of layers, that unconditional summation incurs two predictable penalties: <strong>hidden-state variance grows linearly so magnitudes expand as $\sqrt{l}$, diluting net deep updates; and deeper layers have no direct mechanism to re-read shallow features without dragging accumulated intermediate noise along.</strong></p>
+
+<p><strong>Attention Residuals (<code>AttnRes</code>, Moonshot AI, <code>arXiv:2603.15031</code>)</strong> replaces fixed summation with content-addressed Softmax attention <strong>along the layer-depth axis</strong>. Making it practical on large clusters hinges on Block compression, <code>Cached PP</code>, activation recomputation lifecycle pinning, <code>Q/K/V-Split</code> projections, <code>LoomFormer</code>, and sliding-window depth attention.</p>
+
+<hr>
+
+<h2 id="en-s1">1. Pre-Norm $\sqrt{l}$ Dilution and Smooth Switching from Standard Residuals<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Denote the token embedding as $v_0 = h_1 \in \mathbb{R}^{T \times d}$ and each sublayer's standalone residual branch output as $v_i = f_i(h_i)$. If sublayer updates remain roughly orthogonal with $\mathcal{O}(1)$ variance, $\mathbb{E}[\|h_l\|_2^2] = \mathcal{O}(l)$ causes activation norms to grow as $\sqrt{l}$. Deeper projection weights inflate to maintain relative impact, creating step-size imbalance under a global learning rate.</p>
+
+<p><code>Full AttnRes</code> equips each layer $l$ with a learned depth query $w_l \in \mathbb{R}^d$, normalizing prior outputs via RMSNorm to form keys while taking a Softmax convex combination over raw layer values:</p>
+
+<p>$$h_l = \sum_{i=0}^{l-1} \alpha_{i \to l} v_i, \qquad \alpha_{i \to l} = \frac{\exp\!\left(w_l^\top \mathrm{RMSNorm}(v_i)\right)}{\sum_{j=0}^{l-1} \exp\!\left(w_l^\top \mathrm{RMSNorm}(v_j)\right)}$$</p>
+
+<p>Because $\alpha_{i \to l} &gt; 0$ and weights sum strictly to <code>1</code>, hidden states never escape the convex hull of layer outputs, halting $\sqrt{l}$ amplitude inflation. Better still, <strong>pretrained Pre-Norm models transition smoothly mid-training</strong>: setting $w_l = \mathbf{0}_d$ yields uniform weights $\alpha_{i \to l} = \frac{1}{l}$, producing $\frac{1}{l}\sum_{i=0}^{l-1} v_i$. Because every Pre-Norm block immediately applies <code>RMSNorm(c · h) = RMSNorm(h)</code>, positive scaling vanishes identically—<strong>vanilla Pre-Norm is mathematically equivalent to zero-initialized Uniform AttnRes</strong>.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/attention-residuals-and-block-depth-routing/attnres-overview.png" alt="Original figure (Moonshot AI, 2026, Fig. 1): Standard additive residuals (a), Full Attention Residuals over every sublayer (b), and Block Attention Residuals grouping intra-block sums before inter-block attention (c) (arXiv:2603.15031)." width="1400" height="828" style="aspect-ratio: 1400 / 828;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Standard additive residuals (a), Full Attention Residuals over every sublayer (b), and Block Attention Residuals grouping intra-block sums before inter-block attention (c) (<a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">arXiv:2603.15031</a>). (Source: Moonshot AI, 2026, Fig. 1)</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s2">2. Compressing <code>O(L²Td)</code> to <code>O(N²Td)</code>: Block AttnRes, Cached PP, and <code>Block 1</code> Pinning<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Although <code>Full AttnRes</code> adds only $d$ depth-query weights per layer, naive deployment strains distributed training clusters across two bottlenecks:</p>
+
+<ol>
+  <li><strong>Broken layer-wise recomputation and <code>Block 1</code> pinning</strong>: Under standard MoE Expert Parallelism (EP), activation checkpointing discards intermediate activations layer-by-layer and recomputes backward passes locally. Under <code>Full AttnRes</code>, layer <code>60</code> directly attends back to early features such as <code>Block 1</code> (<code>v_0 ... v_{l-1}</code>): <strong>long skip edges force memory allocators to pin <code>Block 1</code> and early summary buffers in HBM across the entire forward pass</strong>, expanding cross-layer I/O quadratically to $\mathcal{O}(L^2 T d)$ and state retention to $\mathcal{O}(L \cdot T \cdot d)$.</li>
+  <li><strong>Block compression (<code>N ≈ 8</code>)</strong>: <code>Block AttnRes</code> partitions $L$ layers into $N$ contiguous blocks (typically $N = 8$), restoring additive accumulation inside each block <span class="math-paren">($b_n^{(s)} = \sum_{j=1}^s v_{n,j}$)</span> and reserving depth attention solely for completed block summaries $\{b_0 \dots b_{n-1}\}$ plus the running intra-block partial sum merged via online softmax. Cache slots shrink from $L$ down to $N$, slashing cross-layer I/O and pipeline bandwidth to <strong>$\mathcal{O}(N^2 T d)$</strong> (arithmetic $\mathcal{O}(L N T d)$).</li>
+</ol>
+
+<h3 id="en-s2-1">2.1 The Cached Interleaved PP Factory Analogy<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>In naive pipeline parallelism, each downstream stage receives a growing history list (<code>[b_0]</code>, <code>[b_0, b_1]</code>, <code>[b_0, b_1, b_2]</code>), multiplying inter-node traffic across stages (<code>2, 4, 6...</code> tensors). <strong><code>Cached Interleaved PP</code></strong> works like local workstation bins on a factory line: between virtual pipeline stages hosted on different physical ranks, ranks transmit <strong>only unseen newly finalized blocks</strong>, while earlier block tensors already cached on that physical node stay locally resident—collapsing communication volume to constant per-stage increments overlapping smoothly with interleaved schedules.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/attention-residuals-and-block-depth-routing/kimi2026-attnres-cached-pp.png" alt="Original figure (Moonshot AI, 2026, Fig. 3): Cached Interleaved Pipeline Parallelism transmitting only unseen blocks between physical ranks while reusing locally cached summaries (arXiv:2603.15031)." width="1400" height="400" style="aspect-ratio: 1400 / 400;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Cached Interleaved Pipeline Parallelism transmitting only unseen blocks between physical ranks while reusing locally cached summaries (<a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">arXiv:2603.15031</a>). (Source: Moonshot AI, 2026, Fig. 3)</figcaption>
+</figure>
+
+<h3 id="en-s2-2">2.2 Key-Value Mismatch and Functional vs. Block Partitioning<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>In early block reproductions, practitioners noticed abnormal RMS spikes around Layer <code>2</code> or late blocks caused by <strong>Key-Value scale mismatch</strong>: intra-block additive sums $b_n$ grow in norm, so normalizing only Keys while leaving Values unnormalized lets high-norm blocks hijack Softmax outputs. Adding <strong>Value RMSNorm before compression</strong> eliminates RMS explosions, though caution is warranted since double-normalizing inputs and outputs approaches tight <code>Sandwich Norm</code> constraints.</p>
+
+<p>When deploying Block AttnRes inside three-stage architectures like <code>Inkling-2-Mini</code> (an untied 6-layer <code>Prelude</code>, a 12-layer <code>Core</code> repeated 3 times, and an untied 6-layer <code>Coda</code>: <code>6 + 12×3 + 6</code>), practitioners must separate two independent block partitions:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Partitioning Scheme</th><th>Grouping Criterion</th><th>Loop State Impact</th><th>Primary Systems Consequence</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Functional Loop Partition (<code>Prelude / Core / Coda</code>)</strong></td><td>Parameter tying &amp; iteration role</td><td>Block 1 runs once, middle core emits <strong><code>v_2, v_3</code></strong>, Block 4 is unseen until exit</td><td>Defines which parameters iterate and which pass summaries cross-loop messages read</td></tr>
+      <tr><td><strong>Residual Block Partition (<code>Block AttnRes</code>)</strong></td><td>Fixed $S = L/N$ contiguous layers</td><td>Intra-block sum + inter-block online softmax across <code>b_0 ... b_{n-1}</code></td><td>Controls cache I/O <span class="math-paren">($\mathcal{O}(N^2 Td)$)</span> and PP stage cache footprint</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/attention-residuals-and-block-depth-routing/kimi2026-attnres-scaling.png" alt="Original figure (Moonshot AI, 2026, Fig. 4): Scaling curve from 194M to 528M active parameters comparing Baseline, Block AttnRes (N=8), Full AttnRes, and mHC(-lite), with Block AttnRes yielding ~1.25x compute efficiency gain (arXiv:2603.15031)." width="1400" height="1065" style="aspect-ratio: 1400 / 1065;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Scaling curve from 194M to 528M active parameters comparing Baseline, Block AttnRes (N=8), Full AttnRes, and mHC(-lite), with Block AttnRes yielding ~1.25x compute efficiency gain (<a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">arXiv:2603.15031</a>). (Source: Moonshot AI, 2026, Fig. 4)</figcaption>
+</figure>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 220" role="img" aria-label="Depth Residual Duality: Pre-Norm Sum vs. Block AttnRes (Softmax) vs. mHC / SimpleHC">
+      <defs>
+      <marker id="e2f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="e2f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="e2f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="e2f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="e2f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="196" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Depth Residual Duality: Pre-Norm Sum vs. Block AttnRes (Softmax) vs. mHC / SimpleHC</text>
+
+      <rect class="tz-inner" x="24" y="48" width="236" height="114" rx="10"/>
+      <text class="tz-label" x="142" y="69" text-anchor="middle" font-size="10.5" font-weight="600">Pre-Norm (Fixed Sum)</text>
+      <rect class="tz-warn" x="38" y="82" width="208" height="40" rx="7"/>
+      <text class="tz-warn-text" x="142" y="106" text-anchor="middle" font-size="9.5">B₀ + B₁ + B₂ + … (1:1:1)</text>
+      <text class="tz-sub" x="142" y="144" text-anchor="middle" font-size="9">h_l = Σ 1·v_i dilutes history</text>
+
+      <rect class="tz-inner" x="282" y="48" width="236" height="114" rx="10"/>
+      <text class="tz-label" x="400" y="69" text-anchor="middle" font-size="10.5" font-weight="600">Block AttnRes (Depth Softmax)</text>
+      <rect class="tz-op" x="296" y="82" width="208" height="40" rx="7"/>
+      <text class="tz-op-text" x="400" y="106" text-anchor="middle" font-size="9.5">α₀B₀ + α₁B₁ + … (Dynamic)</text>
+      <text class="tz-sub" x="400" y="144" text-anchor="middle" font-size="9">w_l^T RMSNorm(v_i)/√d → O(Nd)</text>
+
+      <rect class="tz-inner" x="540" y="48" width="236" height="114" rx="10"/>
+      <text class="tz-label" x="658" y="69" text-anchor="middle" font-size="10.5" font-weight="600">mHC / SimpleHC (Depth Linear)</text>
+      <rect class="tz-node" x="554" y="82" width="208" height="40" rx="7"/>
+      <text class="tz-mono" x="658" y="106" text-anchor="middle" font-size="9">SimpleHC: H_res = I (-31% mem)</text>
+      <text class="tz-sub" x="658" y="144" text-anchor="middle" font-size="9">H_res·S + H_post·vᵀ (4 streams)</text>
+
+      <rect class="tz-inner" x="24" y="170" width="752" height="28" rx="7"/>
+      <text class="tz-sub" x="400" y="188" text-anchor="middle" font-size="9.3">Critical wiring rule: omit Key RMSNorm or 1/√d scaling and depth attention collapses into fake sinks</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 4</strong>: Unified view of depth residuals: fixed Pre-Norm summation, Block AttnRes depth Softmax, and mHC/SimpleHC linear streams.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s3">3. 2026 Extensions: <code>Q/K/V-Split</code>, <code>LoomFormer</code>, <code>LoopRes</code>, and <code>Depth Memory</code><a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>With production models like <code>Kimi K3</code> (<code>2.8T/104B</code>, pairing <code>KDA + AttnRes</code>) and <code>SANA-Video 2.0</code> (<code>Block AttnRes + 3:1</code> gated linear/full anchors, <code>VBench 84.30</code>) validating the core paradigm, recent refinements target finer routing axes:</p>
+
+<ol>
+  <li><strong><code>Q/K/V-Split AttnRes</code> (Why deep Values pull <code>0.87</code> from raw embeddings)</strong>: During <code>Inkling 2 Small</code> (<code>594B-A17B</code>) diagnostics, Songlin Yang and collaborators found sharp projection asymmetry: deep Queries and Keys query adjacent high-level layers, whereas <strong>Layer <code>23</code> Values draw <code>0.87</code> directly from shallow/raw embeddings</strong> (echoing Value Residual findings). Sharing one aggregated residual stream across Q, K, and V forces an unnecessary tug-of-war; <strong><code>Q/K/V-Split AttnRes</code></strong> (equivalent to dual-content aggregation <code>DCA</code>) gives Q, K, and V independent depth aggregators alongside <code>Dynamic Attention Sink</code> and post-block <code>ShortConv</code>.</li>
+  <li><strong><code>LoomFormer</code> (<code>arXiv:2611.30634</code>, <code>+2%</code> FLOPs matching <code>&gt;3x</code> compute)</strong>: Rather than scalar depth blending across whole layers, <code>LoomFormer</code> turns every attention head into a bidirectional loom—running normal horizontal attention over tokens while running <strong>vertical gated linear attention over a per-token matrix memory storing prior head outputs</strong> to synthesize dynamic Q/K/V circuits, matching <code>&gt;3x</code>-compute Pythia baselines with only <strong><code>+2%</code> FLOP overhead</strong>.</li>
+  <li><strong>Sliding-Window Depth Attention (<code>LoopRes</code>)</strong>: Extending depth routing to <code>1.7B–30B</code> models under <strong><code>LoopRes</code></strong> (up to <strong><code>+37.7%</code></strong> gains over SFT across 3 model families) alongside FLA's own tests converged on a crisp design principle: <strong>depth routing does not need full ancient residual retention—a sliding window over recent iterations paired with trainable per-step identities avoids stale-feature dilution</strong> and beats attending over all historical steps.</li>
+  <li><strong><code>Linear Depth Memory</code> (<code>LDM</code>, <code>arXiv:2610.18809</code>) &amp; multi-state <code>MSAR</code></strong>: Formulating depth buses as explicit memory reads/writes unifies additive residuals (single-slot overwrite), multi-stream lanes (fixed $N$-slot linear mixing), and <code>AttnRes</code> (append-only Softmax lookup). Replacing Softmax with <strong>Recursive Least Squares (RLS)</strong> depth retrieval in <code>LDM</code> outperforms Pre-LN, <code>mHC</code>, and <code>AttnRes</code> at <code>400M/1.5B</code>, while multi-state residual <code>MSAR</code> reports <code>1.58x</code> iso-loss compute acceleration on <code>18B/28B</code> MoE (versus <code>1.35x</code> for <code>AttnRes</code> and <code>1.30x</code> for <code>mHC</code>).</li>
+</ol>
+
+<p>This self-contained Python verification computes <code>Full</code> vs. <code>Block</code> AttnRes I/O complexity, compares <code>Naive PP</code> against <code>Cached Interleaved PP</code> tensor transfers, and verifies <code>RMSNorm</code> equivalence at $w_l = 0$:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+L, N, S = <span class="tok-num">64</span>, <span class="tok-num">8</span>, <span class="tok-num">4</span>  <span class="tok-com"># 64 layers split into 8 blocks, 4 PP stages</span>
+full_io = L * (L + <span class="tok-num">1</span>) // <span class="tok-num">2</span>
+block_io = N * (N + <span class="tok-num">1</span>) // <span class="tok-num">2</span> + (L // N - <span class="tok-num">1</span>) * N
+naive_pp = <span class="tok-bi">sum</span>(<span class="tok-num">2</span> * s <span class="tok-kw">for</span> s <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, S + <span class="tok-num">1</span>))
+cached_pp = <span class="tok-bi">sum</span>(<span class="tok-num">2</span> <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, S + <span class="tok-num">1</span>))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;I/O blocks: Full={full_io}, Block(N=8)={block_io}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;PP sends (chunks): Naive={naive_pp} vs Cached={cached_pp}&quot;</span>)
+
+rng = <span class="tok-bi">np</span>.random.default_rng(<span class="tok-num">0</span>)
+vs = rng.normal(size=(<span class="tok-num">8</span>, <span class="tok-num">16</span>))
+rms = <span class="tok-kw">lambda</span> x: x / <span class="tok-bi">np</span>.sqrt(<span class="tok-bi">np</span>.mean(x ** <span class="tok-num">2</span>) + <span class="tok-num">1e-12</span>)
+diff = <span class="tok-bi">np</span>.<span class="tok-bi">max</span>(<span class="tok-bi">np</span>.<span class="tok-bi">abs</span>(rms(vs.<span class="tok-bi">sum</span>(<span class="tok-num">0</span>)) - rms(vs.mean(<span class="tok-num">0</span>))))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;RMSNorm(Sum vs Uniform AttnRes) max_diff = {diff:.2e}&quot;</span>)</code></pre>
+</div>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Moonshot AI (Kimi Team), <em>Attention Residuals</em>, <a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">arXiv:2603.15031</a> (2026).</li>
+  <li>Jianlin Su, <em>Attention Residuals Memoir &amp; Value Norm Analysis</em>, Scientific Spaces (2026).</li>
+  <li>Songlin Yang (@SonglinYang4), <em>Q/K/V-Split Attention Residuals &amp; Inkling 2 / ARLoop Windowed Depth Attention Notes</em> (2026).</li>
+  <li>Xuanlei Zhao et al., <em>Unlocking the Power of Loops in Pretrained LLMs with Loop Residuals (LoopRes)</em>, <a href="https://arxiv.org/abs/2611.31094" target="_blank" rel="noopener">arXiv:2611.31094</a> (2026).</li>
+  <li>Da Xiao et al., <em>Rewirable Circuits in Transformers with Loom Attention (LoomFormer)</em>, <a href="https://arxiv.org/abs/2611.30634" target="_blank" rel="noopener">arXiv:2611.30634</a> (2026).</li>
+  <li>David González-Martínez et al., <em>Depth Memory</em>, <a href="https://arxiv.org/abs/2610.18809" target="_blank" rel="noopener">arXiv:2610.18809</a> (2026).</li>
+</ol>
+  </article>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026attentionresiduals,
+  title  = {{Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/attention-residuals-and-block-depth-routing/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '为什么用注意力替代残差加法：AttnRes 的原理、流水线缓存与重计算瓶颈', en: 'Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales' };
+    var pills = { zh: '基础模块', en: 'Transformer Primitives' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Transformer%20Primitives&lang=zh', en: '../../?cat=llm-arch&topic=Transformer%20Primitives' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

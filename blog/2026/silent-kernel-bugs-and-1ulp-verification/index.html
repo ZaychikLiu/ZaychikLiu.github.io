@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206b" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206b" defer></script>
+  <title>Silent Kernel Bugs &amp; 1-ULP Verification: Fused CE, Biased Rounding, and KohakuFA · Feiyang Liu</title>
+  <meta name="description" content="Why silent ML kernels match early and diverge at 80B-200B tokens: Fused CE BF16 accumulators, Softmax Collapse (2610.31642), KohakuFA FA4 fixes, FPRev, and TrainCheck.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Silent Kernel Bugs &amp; 1-ULP Verification: Fused CE, Biased Rounding, and KohakuFA">
+  <meta property="og:description" content="Why silent ML kernels match early and diverge at 80B-200B tokens: Fused CE BF16 accumulators, Softmax Collapse (2610.31642), KohakuFA FA4 fixes, FPRev, and TrainCheck.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/silent-kernel-bugs-and-1ulp-verification/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/silent-kernel-bugs-and-1ulp-verification.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:tag" content="Kernel Precision">
+  <meta property="article:tag" content="FlashAttention">
+  <meta property="article:tag" content="Fused Cross-Entropy">
+  <meta property="article:tag" content="Deterministic Compute">
+  <meta property="article:tag" content="TrainCheck">
+  <meta property="article:tag" content="Training &amp; RL">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Silent Kernel Bugs &amp; 1-ULP Verification: Fused CE, Biased Rounding, and KohakuFA">
+  <meta name="twitter:description" content="Why silent ML kernels match early and diverge at 80B-200B tokens: Fused CE BF16 accumulators, Softmax Collapse (2610.31642), KohakuFA FA4 fixes, FPRev, and TrainCheck.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/silent-kernel-bugs-and-1ulp-verification.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/silent-kernel-bugs-and-1ulp-verification/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206b">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Silent Kernel Bugs & 1-ULP Verification: Fused CE, Biased Rounding, and KohakuFA", "alternativeHeadline": "静默算子 Bug 与 1-ULP 验证：Fused CE、有偏舍入与 KohakuFA 修复", "description": "Dissecting silent ML kernel failures where loss matches initially and diverges after 80B-200B tokens: Fused Linear CE BF16 accumulators, Softmax Collapse/Cancellation (arXiv:2610.31642), KohakuFA fixes for 10x-1000x gradient errors on Blackwell FA4/FA3/cuDNN, FPRev reduction tree checks (2411.00442), and TrainCheck invariants.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/silent-kernel-bugs-and-1ulp-verification/"}, "image": ["https://zaychikliu.github.io/assets/img/og/silent-kernel-bugs-and-1ulp-verification.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Kernel Precision", "FlashAttention", "Fused Cross-Entropy", "Deterministic Compute", "TrainCheck"]}</script>
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Training%20%26%20RL">Training &amp; RL</a>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Silent Kernel Bugs &amp; 1-ULP Verification: Fused CE, Biased Rounding, and KohakuFA</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="" data-updated-zh="" data-read-en="6 min read" data-read-zh="约 6 分钟"><time datetime="2026-12-06">6 December 2026</time> · 6 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Kernel%20Precision" data-tag="Kernel Precision">#Kernel Precision</a> <a class="post-tag-pill" href="../../?tag=FlashAttention" data-tag="FlashAttention">#FlashAttention</a> <a class="post-tag-pill" href="../../?tag=Fused%20Cross-Entropy" data-tag="Fused Cross-Entropy">#Fused Cross-Entropy</a> <a class="post-tag-pill" href="../../?tag=Deterministic%20Compute" data-tag="Deterministic Compute">#Deterministic Compute</a> <a class="post-tag-pill" href="../../?tag=TrainCheck" data-tag="TrainCheck">#TrainCheck</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>BF16 7-bit RTNE triggers biased rounding and late Fused-CE drift after 80B-200B tokens unless logits and accumulators stay FP32.</li>
+      <li>In FP32, target margins &gt;16.6 collapse 1+delta to 1.0 (Softmax Collapse, 2610.31642), while log1p resolves distillation cancellation.</li>
+      <li>KohakuFA fixes 10x-1000x Blackwell FA4/cuDNN gradient bugs for +5% attention cost; FPRev and TrainCheck (18/20 caught) enforce invariants.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li><code>BF16</code> 7-bit 尾数在“两大一小”叠加时触发有偏 <code>RTNE</code> 舍入；<code>Fused CE</code> 沿用 <code>BF16</code> 累加会在 <code>80B–200B</code> tokens 后突然发散，必须锁死 <code>FP32</code> 累加器。</li>
+      <li>即使 <code>FP32</code> 下，目标间隔 <code>&gt;16.6</code> 触发 <code>1 + delta == 1</code> 引发 <code>Softmax Collapse</code>（<code>2610.31642</code>），蒸馏 <code>Cancellation</code> 需 <code>log1p</code> 稳定改写。</li>
+      <li><code>KohakuFA</code> 揪出 <code>FA4 / cuDNN</code> 高 logit 下三大核漏洞（含 <code>scale-then-shift</code> 抹尾数），仅 <code>+5%</code> 耗时消除 <code>10x–1000x</code> 误差；配合 <code>FPRev</code> 与 <code>TrainCheck (18/20)</code> 拦截。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 为什么 BF16 会“前几百步正常、数千步后发散”？有偏舍入与累加漂移</a></li>
+      <li><a href="#zh-s2">2. 两大重灾区：Fused Cross-Entropy 与 Blackwell FA4 高 Logit 内核漏洞</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Fused CE 延迟分层与 Standard Softmax Collapse / Cancellation</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Blackwell FA4 / FA3 / cuDNN 高 Logit 下梯度差 10x–1000x 与 KohakuFA 修复</a></li>
+      <li><a href="#zh-s3">3. 四步验收流水线与 TrainCheck / 分层确定性策略</a></li>
+      <li><a href="#zh-s4">参考资料</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Biased Rounding &amp; Hardware Reduction Trees Behind Late-Stage Drift</a></li>
+      <li><a href="#en-s2">2. Two Major Fault Zones: Fused CE and High-Logit FA4 / FA3 Kernels</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Fused Cross-Entropy Divergence and Softmax Collapse / Cancellation</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Blackwell FA4 / FA3 / cuDNN 10x–1000x Gradient Bugs &amp; KohakuFA</a></li>
+      <li><a href="#en-s3">3. Four-Step Verification &amp; TrainCheck Invariants</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 为什么 BF16 会“前几百步正常、数千步后发散”？有偏舍入与累加漂移</a></li>
+      <li><a href="#zh-s2">2. 两大重灾区：Fused Cross-Entropy 与 Blackwell FA4 高 Logit 内核漏洞</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Fused CE 延迟分层与 Standard Softmax Collapse / Cancellation</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Blackwell FA4 / FA3 / cuDNN 高 Logit 下梯度差 10x–1000x 与 KohakuFA 修复</a></li>
+      <li><a href="#zh-s3">3. 四步验收流水线与 TrainCheck / 分层确定性策略</a></li>
+      <li><a href="#zh-s4">参考资料</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Biased Rounding &amp; Hardware Reduction Trees Behind Late-Stage Drift</a></li>
+      <li><a href="#en-s2">2. Two Major Fault Zones: Fused CE and High-Logit FA4 / FA3 Kernels</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Fused Cross-Entropy Divergence and Softmax Collapse / Cancellation</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Blackwell FA4 / FA3 / cuDNN 10x–1000x Gradient Bugs &amp; KohakuFA</a></li>
+      <li><a href="#en-s3">3. Four-Step Verification &amp; TrainCheck Invariants</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>训练脚本没有报错、CUDA 核函数满负载运行、甚至前几千步的 Loss 曲线和参考基线完全贴在一起——直到消耗数万卡时在 <code>80B–200B</code> tokens 之后两条曲线突然出现隐秘分层，或者反向梯度悄悄偏离真值几十上百倍。这类<strong>“程序毫无报错、表面指标看似健康、实则底层数值长期带偏”</strong>的故障，是大模型 Infra 中最棘手的静默正确性 Bug（Silent Kernel Bugs）。</p>
+
+<p>不同于可以直接抓堆栈的显式越界，静默算子缺陷全部发生在有限精度浮点的“1-ULP 边缘与归约树顺序”之间。本文从底层的浮点位结构与归约拓扑出发，逐一剖析三大高发内核漏洞及全自动验证体系。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 为什么 <code>BF16</code> 会“前几百步正常、数千步后发散”？有偏舍入与累加漂移<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>对比 <code>FP32</code>（<code>23</code> 位尾数）、<code>FP16</code>（<code>10</code> 位尾数）与 <code>BF16</code>（只有 <strong><code>7</code></strong> 位尾数，在 <code>1.0</code> 处最小步距 <strong><code>ulp(1.0) = 2^-7 ≈ 0.0078</code></strong>），<code>BF16</code> 的危险远不止“随机噪声略大”。在标准统计学中，零均值随机误差 $\mathbb{E}[\varepsilon] = 0$ 在长程迭代里会自行相消；但在 IEEE 754 默认的<strong>向偶舍入（Round-to-Nearest-Even，RTNE）</strong>下，一旦累加器遇到<strong>“两个相近尺度大数加上一个落于半 ULP 边上的小数”</strong>，确定性进位规则会打破对称性，让 $\mathbb{E}[\varepsilon] \neq 0$。</p>
+
+<p>工程社区精炼地总结为：<strong>“低精度训练怕的是有偏偏差，而不是零均值随机误差。”</strong> 经上万步单向积分后，微小偏移就把参数和 logits 推入畸形区间。</p>
+
+<p>更雪上加霜的是跨卡与硬件实现的不透明性——Peichen Xie 等人在 <strong><code>FPRev</code></strong>（<code>arXiv:2411.00442</code>）中专门构造测试向量，非侵入式探测出 PyTorch / NumPy CPU 与 GPU Tensor Core 背后完全未写进文档的分层归约树拓扑（如下图：即便改变 32 个输入的局部加和树，也能差出 <code>1–2 ULP</code> 漂移）。而在分布式集合通信里，不同 rank 若意外混用 <code>FP32</code> 与 <code>BF16</code> 执行 <code>torch.distributed.broadcast</code> 会直接按比特覆写缓冲区而不转精度，<code>Tree AllReduce</code> 与 <code>Ring AllReduce</code> 在大数吃小数上表现各异（二叉树分段求和并非绝对优于串行，最严边界仍靠 <strong>FP32 归约或 Kahan 补偿</strong> 守底）。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/silent-kernel-bugs-and-1ulp-verification/yuan2025-fp-formats.png" alt="原论文图（Yuan et al., 2025, Fig. 2）：IEEE FP32 (23b 尾数)、FP16 (10b) 与 Google BF16 (仅 7b 尾数) 位域对比，解释为什么 BF16 在百万次乘加后更容易碰撞与舍入漂移（arXiv:2506.09501）。" width="1229" height="422" style="aspect-ratio: 1229 / 422;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：IEEE FP32 (23b 尾数)、FP16 (10b) 与 Google BF16 (仅 7b 尾数) 位域对比，解释为什么 BF16 在百万次乘加后更容易碰撞与舍入漂移（<a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a>）。（原论文 Yuan et al., 2025, Fig. 2）</figcaption>
+</figure>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/silent-kernel-bugs-and-1ulp-verification/xie2024-fp-accum-order.png" alt="原论文图（Xie et al., 2024, Fig. 1）：FPRev 探测出的真实 GPU/库归约累加树拓扑示例，底层累加顺序决定最终舍入偏差方向（arXiv:2411.00442）。" width="1400" height="536" style="aspect-ratio: 1400 / 536;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：FPRev 探测出的真实 GPU/库归约累加树拓扑示例，底层累加顺序决定最终舍入偏差方向（<a href="https://arxiv.org/abs/2411.00442" target="_blank" rel="noopener">arXiv:2411.00442</a>）。（原论文 Xie et al., 2024, Fig. 1）</figcaption>
+</figure>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 184" role="img" aria-label="静默算子漏洞定位：Fused CE 延迟分叉、Softmax Collapse 与 KohakuFA 三修复">
+      <defs>
+      <marker id="f16f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="f16f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="f16f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="f16f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="f16f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="160" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">静默算子漏洞定位：Fused CE 延迟分叉、Softmax Collapse 与 KohakuFA 三修复</text>
+      <rect class="tz-warn" x="24" y="50" width="234" height="104" rx="10"/>
+      <text class="tz-warn-text" x="141" y="80" text-anchor="middle" font-size="10.2" font-weight="600">Fused CE (BF16 累加)</text>
+      <text class="tz-sub" x="141" y="106" text-anchor="middle" font-size="9.0">80B-200B 后突然分叉</text>
+      <text class="tz-sub" x="141" y="126" text-anchor="middle" font-size="9.0">输入/累加器强制 FP32</text>
+      <rect class="tz-node" x="282" y="50" width="234" height="104" rx="10"/>
+      <text class="tz-label" x="399" y="80" text-anchor="middle" font-size="10.2" font-weight="600">Softmax Collapse (2610.31642)</text>
+      <text class="tz-sub" x="399" y="106" text-anchor="middle" font-size="9.0">1 + delta == 1 抹零目标梯度</text>
+      <text class="tz-sub" x="399" y="126" text-anchor="middle" font-size="9.0">log1p 防抵消 + 162 核校验</text>
+      <rect class="tz-op" x="540" y="50" width="236" height="104" rx="10"/>
+      <text class="tz-op-text" x="658" y="80" text-anchor="middle" font-size="10.2" font-weight="600">KohakuFA (>10^5 logits)</text>
+      <text class="tz-sub" x="658" y="106" text-anchor="middle" font-size="9.0">修复 FA4/cuDNN 1000x 错</text>
+      <text class="tz-sub" x="658" y="126" text-anchor="middle" font-size="9.0">先减最大值后缩放 (+5%)</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 3</strong>：静默算子漏洞图谱：Fused CE 延迟分叉、Softmax Collapse 抹零梯度与 KohakuFA 三修复。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s2">2. 两大重灾区：<code>Fused Cross-Entropy</code> 与 <code>Blackwell FA4</code> 高 Logit 内核漏洞<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s2-1">2.1 <code>Fused CE</code> 延迟分层与 Standard <code>Softmax</code> Collapse / Cancellation<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>为避免一次性把 <code>[B*T, V]</code> 巨大词表 logits 矩阵物化到 HBM，现代框架普遍启用 <code>Fused Linear Cross-Entropy</code>（如 <code>Liger-Kernel</code>、<code>Apple ml-cross-entropy</code>、<code>FLA-flce</code>）。然而多个主流库都曾复现同一症状：<strong>前几百步曲线完美重合，<code>80B–200B</code> tokens 后两条曲线无征兆分叉！</strong></p>
+
+<p>病因极其直白：早期实现为省显存或默认跟随 <code>weight.dtype</code>，在分块求对数和（LSE）或<strong>跨分块梯度累加器上沿用了 <code>BF16</code></strong>——每次累加掺入 $2^{-7}$ 级舍入残余；前期大梯度盖住了误差，后期精调期有偏累加反超真实梯度，推偏更新方向。务必在所有融合交叉熵核中锁死：<strong>输入 <code>hidden_state</code>、切片 logits 算子与反向累加器全程 <code>FP32</code></strong>（或参考 <code>linear_cross_entropy_loss</code> 纯 FP32 累加路径）。</p>
+
+<p>更进一步，Jonathan T. Barron 等人在 <em><strong>A Fix for Softmax and Cross-Entropy</strong></em>（<code>arXiv:2610.31642</code>）揭示了标准 FP32 Softmax 本身的数学漏洞：</p>
+
+<ol>
+  <li><strong><code>Softmax Collapse</code></strong>：当正确类 logit 比其余所有类高出 <code>&gt; 16.6</code> 时，其余指数和 $\delta = \sum_{j \ne y} e^{z_j - m} &lt; 2^{-24}$，在 FP32 中 <code>1.0 + delta</code> 直接舍入成 <strong><code>1.0</code></strong>！目标类梯度 <code>p_y - 1</code> 强行归零，非目标小正梯度却因大于最小正规数 $10^{-38}$ 继续往外推，彻底打破梯度和为零守恒律。</li>
+  <li><strong><code>Softmax Cancellation</code></strong>：蒸馏 <code>KL</code> 中若师生 logits 接近，大数相减的灾难性抵消残留非零假梯度，需用 <strong><code>log1p</code></strong> 在对数域改写。对于更广泛的算子舍入安全，<em>When Rounding Breaks Machine Learning</em> 利用 <code>TorchLean</code>、<code>FloatLib</code> 与 <code>Lean</code> 对跨 PyTorch/JAX/NumPy 的 <code>162</code> 个算子条目、<code>7.8</code> 亿个输出完成机器形式化证明校验，直接标出每个中间舍入界限。在替代激活/注意力机制上，<code>Continuous Softmax</code> 借助非对称二阶差分短卷积扩展分布表达，而 <code>BF16 Tie-Argmax</code> 缓解（通过缩放常数控制 logits 碰撞概率）也在一线实现中被采纳。</li>
+</ol>
+
+<h3 id="zh-s2-2">2.2 <code>Blackwell FA4 / FA3 / cuDNN</code> 高 Logit 下梯度差 <strong><code>10x–1000x</code></strong> 与 <strong><code>KohakuFA</code></strong> 修复<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>Tri Dao 在 FlashAttention 讨论区曾专门澄清：<strong>常规 GPU 版 FlashAttention 的 Tensor Core 执行 <code>P·V</code> 时本质已在使用 <code>FP32</code> 累加（早期纯 PyTorch 复现论文曾误用 BF16 归约）；然而只要把前向输出 <code>O</code> 写入 BF16，反向的 <code>rowsum(OdO)</code> 依然会引发系统偏移。</strong></p>
+
+<p>到了 NVIDIA Blackwell（<code>sm_100+</code>）时代，开源项目 <strong><code>KohakuFA</code></strong> 横向对比 <code>FlashAttention-4</code>、<code>cuDNN</code> 与 <code>FlexAttention</code> 时，发现当注意力 logits 超过 $10^5$，三者反向梯度全部出现高达 <strong><code>10x–1000x</code></strong> 的严重出错，直接揪出三个隐蔽核实现漏洞：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>漏洞编号</th><th>内核出错阶段</th><th>错误机制</th><th><code>KohakuFA</code> 精确修复与代价</th></tr></thead>
+    <tbody>
+      <tr><td><strong>漏洞 #1</strong></td><td>分块 <code>LSE</code> 合并与保存</td><td>在线 softmax 跨块合并保存精度不足，引发长序列重缩放系数漂移</td><td>统一高精度保存及合并在线 <code>LSE</code> 状态</td></tr>
+      <tr><td><strong>漏洞 #2</strong></td><td>缩放与移位次序</td><td><strong>先缩放后减最大值（Scale-then-shift）</strong>，超大 logits 减去最大值前已砍掉有效尾数</td><td>改为严格<strong>先减最大值后缩放（Shift-then-scale）</strong></td></tr>
+      <tr><td><strong>漏洞 #3</strong></td><td><code>scale * dS</code> 进 Tensor Core 前</td><td>在送入 MMA 指令前过早向 BF16/FP8 舍入，直接抹平微弱打分梯度</td><td>保留足够中间位宽直至累加完成</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>按上述三点使用 Gluon 重写修复后，仅付出大约 <strong><code>+5%</code></strong> 注意力核耗时，就能把高自信长程注意力的反向梯度拉回“可信区间”。</p>
+
+<p>算子之外，日常训练框架里也常藏着“伪装成优化成功或硬件算错”的假阳/假阴性漏洞：例如 Python <code>for</code> 循环作用域复用残留 <code>processed</code> 变量导致样本被悄然清空、从而出现假收敛 <code>loss -&gt; 0</code>；评测漏加 <code>--max_length=training_len</code> 让 RoPE 外推瞬间炸成 <code>PPL=200</code>；以及 <code>datasets 4.x</code> 移除 <code>trust_remote_code</code> 与并发 <code>map</code> 静默切错分片。</p>
+
+<hr>
+
+<h2 id="zh-s3">3. 四步验收流水线与 <code>TrainCheck</code> / 分层确定性策略<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>工程上不能等到千亿 run 第 8 天才靠目测找 Bug，应当在算子准入阶段落地四级防御体系：</p>
+
+<ol>
+  <li><strong>Karpathy 单样本过拟合与 Step-by-Step 参考对比</strong>：开确定性开关（<code>FLASH_ATTENTION_DETERMINISTIC=1</code>）对新算子做连续几百步的逐张量差分测试；并在极高均值键 $\bar{k}$ 与大 logits <span class="math-paren">($&gt; 10^5$)</span> 合成数据下专门断言 <code>max|sum_j dS_j|</code> 守恒精度。</li>
+  <li><strong><code>TrainCheck</code> 主动不变量检测</strong>：从已验证健康的运行管线中自动抽取 API 契约与跨算子不变量，在线监控运行时张量规则——公开评测证实 <strong><code>TrainCheck</code> 成功捕获 <code>20</code> 个真实世界静默错误中的 <code>18</code> 个</strong>，已在 <code>BLOOM-176B</code> 等超大训练中落地防护。</li>
+  <li><strong>分层 <code>Fully Deterministic</code> 算力权衡</strong>：算子准入期与消融 Debug 期强制全确定性；进入生产主干 Run 时，开启全套确定性的性能损耗通常在 <strong><code>≤10%</code></strong> 以内（但跨节点异步和容错坏包丢弃难以绝对 bitwise 一致，因此改为固定种子定时比对逐层 <code>layerwise RMS &lt;= 0.001</code> 并保留 <code>Transformer Engine</code> 参考降级开关）。</li>
+  <li><strong>管道哈希与防篡改自检</strong>：常规阶段对 <code>.bin</code> 数据块跑高速 <code>xxhash</code>、关键节点与容器中核心 Python/PyTorch/CUDA 扩展定期核验 <strong><code>SHA-256</code></strong> 指纹，彻底封死磁盘静默比特翻转或共享环境污染引发的“隐身实验失败”。</li>
+</ol>
+
+<p>以下可运行 Python 脚本直接演示 <strong><code>Softmax Collapse</code> (<code>delta &lt; 2^-24</code> 让 <code>1 + delta == 1.0</code> 归零真实梯度)</strong>、<code>log1p</code> 对数稳定修复，以及 <strong>Shift-then-Scale vs Scale-then-Shift 在大 logits 下的误差对比</strong>：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+<span class="tok-com"># 1. Softmax Collapse in FP32 when target margin &gt; 17</span>
+logits = <span class="tok-bi">np</span>.array([<span class="tok-num">18.5</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>], dtype=<span class="tok-bi">np</span>.float32)
+m = <span class="tok-bi">np</span>.<span class="tok-bi">max</span>(logits)
+exps = <span class="tok-bi">np</span>.exp(logits - m)
+p_y = exps[<span class="tok-num">0</span>] / <span class="tok-bi">np</span>.<span class="tok-bi">sum</span>(exps)
+delta = <span class="tok-bi">float</span>(<span class="tok-bi">np</span>.<span class="tok-bi">sum</span>(exps[<span class="tok-num">1</span>:]))
+logp_log1p = -<span class="tok-bi">np</span>.log1p(delta)
+g_y = <span class="tok-bi">float</span>(p_y) - <span class="tok-num">1.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;FP32 p_y={float(p_y):.8f}, grad(p_y-1)={g_y:.2e}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Non-target sum={delta:.3e}, &quot;</span>
+      f<span class="tok-str">&quot;true -log(1+d)={logp_log1p:.3e}&quot;</span>)
+
+<span class="tok-com"># 2. Shift-then-scale vs Scale-then-shift under 1e5 logits in FP16</span>
+big = <span class="tok-bi">np</span>.array([<span class="tok-num">100000.0</span>, <span class="tok-num">99999.0</span>], dtype=<span class="tok-bi">np</span>.float32)
+sf = (big - <span class="tok-bi">np</span>.<span class="tok-bi">max</span>(big)).astype(<span class="tok-bi">np</span>.float16) * <span class="tok-bi">np</span>.float16(<span class="tok-num">0.125</span>)
+sc = (big * <span class="tok-bi">np</span>.float32(<span class="tok-num">0.125</span>)).astype(<span class="tok-bi">np</span>.float16)
+df = sc - <span class="tok-bi">np</span>.<span class="tok-bi">max</span>(sc)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Shift-first FP16 delta={float(sf[0] - sf[1]):.3f}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Scale-first FP16 delta={float(df[0] - df[1]):.3f}&quot;</span>)</code></pre>
+</div>
+
+<p>只要把 <code>FP32</code> 累加边界、<code>Shift-then-scale</code> 次序与 <code>1-ULP / 不变量</code> 单元测试跑进每一次核上线，静默 Bug 就再也藏不住。</p>
+
+<hr>
+
+<h2 id="zh-s4">参考资料<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<ol>
+  <li>Peichen Xie, Yanjie Gao, Yang Wang, and Jilong Xue, <em>Revealing Floating-Point Accumulation Orders in Software/Hardware Implementations (FPRev)</em>, <a href="https://arxiv.org/abs/2411.00442" target="_blank" rel="noopener">arXiv:2411.00442</a> (2024).</li>
+  <li>Jonathan T. Barron, Dan Gnanapragasam, and Michael Tschannen, <em>A Fix for Softmax and Cross-Entropy</em>, <a href="https://arxiv.org/abs/2610.31642" target="_blank" rel="noopener">arXiv:2610.31642</a> (2026).</li>
+  <li>KohakuBlueleaf, <em>KohakuFA: Precision-Verified Blackwell FlashAttention Fixes</em> (2026) &amp; Tri Dao, <em>flash-attention Discussion #1931</em> (2026).</li>
+  <li>OrderLab, <em>TrainCheck: Catching Silent Errors in Deep Learning Training with Automated Proactive Checks</em> (2026).</li>
+  <li>Robert Johnson (<code>robertj1.com</code>), <em>When Rounding Breaks Machine Learning: Formal Verification across 162 Kernels</em> (2026) &amp; FLA <code>3.3-01-02</code> / <code>3.3-04-01</code>.</li>
+  <li>Jiayi Yuan et al., <em>Understanding and Mitigating Numerical Sources of Nondeterminism in LLM Inference</em>, <a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a> (2025).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Silent correctness failures are the hardest infrastructure bugs in LLM training: code executes without crashes at peak Tensor Core utilization, and loss tracks baselines for hundreds of steps—only for runs to diverge silently after <code>80B–200B</code> tokens or accumulate <code>10x–1000x</code> wrong gradients inside backward attention kernels.</p>
+
+<p>Tracing floating-point representation boundaries, undocumented hardware reduction trees, and formal <code>1-ULP</code> tests exposes how those invisible drifts originate and how to trap them permanently.</p>
+
+<hr>
+
+<h2 id="en-s1">1. Biased Rounding &amp; Hardware Reduction Trees Behind Late-Stage Drift<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Compared with <code>FP32</code> (<code>23</code> mantissa bits) and <code>FP16</code> (<code>10</code> mantissa bits), <strong><code>BF16</code> retains just <code>7</code> mantissa bits (<code>ulp(1.0) = 2^-7 ≈ 0.0078</code>)</strong>. Zero-mean stochastic noise <span class="math-paren">($\mathbb{E}[\varepsilon] = 0$)</span> cancels harmlessly across steps; deterministic <strong>Round-to-Nearest-Even (<code>RTNE</code>)</strong> breaks symmetry whenever accumulators repeatedly add two large-scale terms and a residual near half an ULP, leaving systematic <strong>biased rounding</strong> <span class="math-paren">($\mathbb{E}[\varepsilon] \neq 0$)</span> that integrates silently across tens of thousands of optimizer updates until logits and hidden activations drift out of healthy bounds.</p>
+
+<p>Adding to the hazard, summation trees differ invisibly across libraries, kernels, and chips. Using specially crafted adversarial inputs, Peichen Xie et al. (<strong><code>FPRev</code></strong>, <code>arXiv:2411.00442</code>) non-invasively reverse-engineered undocumented reduction topologies across PyTorch, NumPy CPUs, and GPU Tensor Cores, proving that even rearranging a 32-element sum shifts results by <code>1–2 ULPs</code>. Across distributed training ranks, calling <code>torch.distributed.broadcast</code> with mismatched <code>FP32</code> and <code>BF16</code> tensors overwrites raw buffer bits silently without casting, while tree versus ring <code>AllReduce</code> topologies accumulate unequal rounding drift whenever operands span wide dynamic ranges—making <strong><code>FP32</code> accumulators or Kahan compensated sums</strong> essential guards.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/silent-kernel-bugs-and-1ulp-verification/yuan2025-fp-formats.png" alt="Original paper figure (Yuan et al., 2025, Fig. 2): Bit-width comparison across FP32 (23-bit mantissa), FP16 (10-bit), and BF16 (7-bit), showing why 7-bit mantissas collapse and accumulate bias over long reductions (arXiv:2506.09501)." width="1229" height="422" style="aspect-ratio: 1229 / 422;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Original paper figure (Yuan et al., 2025, Fig. 2): Bit-width comparison across FP32 (23-bit mantissa), FP16 (10-bit), and BF16 (7-bit), showing why 7-bit mantissas collapse and accumulate bias over long reductions (<a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a>).</figcaption>
+</figure>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/silent-kernel-bugs-and-1ulp-verification/xie2024-fp-accum-order.png" alt="Original paper figure (Xie et al., 2024, Fig. 1): Undocumented 32-element parallel hardware accumulation tree exposed by FPRev, illustrating how summation order steers rounding drift (arXiv:2411.00442)." width="1400" height="536" style="aspect-ratio: 1400 / 536;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Original paper figure (Xie et al., 2024, Fig. 1): Undocumented 32-element parallel hardware accumulation tree exposed by FPRev, illustrating how summation order steers rounding drift (<a href="https://arxiv.org/abs/2411.00442" target="_blank" rel="noopener">arXiv:2411.00442</a>).</figcaption>
+</figure>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 184" role="img" aria-label="Silent Kernel Bugs: Delayed Fused-CE Drift, Softmax Collapse &amp; KohakuFA Fixes">
+      <defs>
+      <marker id="f16f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="f16f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="f16f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="f16f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="f16f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="160" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Silent Kernel Bugs: Delayed Fused-CE Drift, Softmax Collapse &amp; KohakuFA Fixes</text>
+      <rect class="tz-warn" x="24" y="50" width="234" height="104" rx="10"/>
+      <text class="tz-warn-text" x="141" y="80" text-anchor="middle" font-size="10.2" font-weight="600">Fused CE (BF16 Accum)</text>
+      <text class="tz-sub" x="141" y="106" text-anchor="middle" font-size="9.0">Diverges at 80B-200B tok</text>
+      <text class="tz-sub" x="141" y="126" text-anchor="middle" font-size="9.0">Lock logits &amp; grad in FP32</text>
+      <rect class="tz-node" x="282" y="50" width="234" height="104" rx="10"/>
+      <text class="tz-label" x="399" y="80" text-anchor="middle" font-size="10.2" font-weight="600">Softmax Collapse</text>
+      <text class="tz-sub" x="399" y="106" text-anchor="middle" font-size="9.0">1 + delta == 1.0 zeros grad</text>
+      <text class="tz-sub" x="399" y="126" text-anchor="middle" font-size="9.0">log1p cancel fix &amp; checks</text>
+      <rect class="tz-op" x="540" y="50" width="236" height="104" rx="10"/>
+      <text class="tz-op-text" x="658" y="80" text-anchor="middle" font-size="10.2" font-weight="600">KohakuFA (>10^5)</text>
+      <text class="tz-sub" x="658" y="106" text-anchor="middle" font-size="9.0">Fixes 10x-1000x FA4 bugs</text>
+      <text class="tz-sub" x="658" y="126" text-anchor="middle" font-size="9.0">Shift-then-scale (+5% time)</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Silent kernel failure map: delayed Fused-CE drift, Softmax Collapse gradient zeroing, and KohakuFA Blackwell fixes.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s2">2. Two Major Fault Zones: <code>Fused CE</code> and High-Logit <code>FA4</code> / <code>FA3</code> Kernels<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s2-1">2.1 <code>Fused Cross-Entropy</code> Divergence and <code>Softmax</code> Collapse / Cancellation<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>Fused Linear Cross-Entropy libraries (<code>Liger-Kernel</code>, Apple <code>ml-cross-entropy</code>, <code>FLA-flce</code>) avoid materializing <code>[B*T, V]</code> vocab matrices, yet multiple libraries reproduced a puzzling delayed failure: initial curves match PyTorch references, then bifurcate or <code>NaN</code> around <code>80B–200B</code> tokens. Defaulting chunked logits or <strong>cross-chunk gradient accumulators to <code>BF16</code> (<code>weight.dtype</code>)</strong> accumulates $2^{-7}$-scale rounding offsets that stay hidden beneath large early gradients before dominating late fine-tuning. Always lock <strong><code>hidden_state</code>, chunked logits, and backward accumulators to <code>FP32</code></strong>.</p>
+
+<p>Even in standard <code>FP32</code>, Jonathan T. Barron et al. (<strong><code>arXiv:2610.31642</code></strong>) identified two classic numeric defects inside cross-entropy and knowledge-distillation pipelines:</p>
+
+<ol>
+  <li><strong><code>Softmax Collapse</code></strong>: When $z_y - \max_j z_j = 0$ leaves non-target exponential sum $\delta = \sum_{j \ne y} e^{z_j - m} &lt; 2^{-24}$ (logit margin <code>&gt; 16.6</code>), FP32 evaluates <code>1.0 + delta == 1.0</code>, zeroing the target gradient <code>p_y - 1</code> while tiny non-target tokens <span class="math-paren">($&gt; 10^{-38}$)</span> keep pushing outward—violating gradient conservation $\sum_i (p_i - y_i) = 0$ and silently biasing late-stage logit calibration.</li>
+  <li><strong><code>Softmax Cancellation</code></strong>: In knowledge distillation, subtracting nearly matching teacher and student probabilities suffers catastrophic floating-point cancellation that leaves nonzero residual error gradients, solved algebraically via <code>log1p</code>. Complementary formal verification work (<em>When Rounding Breaks Machine Learning</em>) machine-checked <code>162</code> operators across <code>780M</code> concrete outputs using <code>TorchLean</code>, <code>FloatLib</code>, and <code>Lean</code> to bound intermediate rounding trajectories, while practical attention modules increasingly adopt <code>Continuous Softmax</code> asymmetric second-difference convolution filters and <code>BF16 Tie-Argmax</code> logit rescaling safeguards.</li>
+</ol>
+
+<h3 id="en-s2-2">2.2 <code>Blackwell FA4 / FA3 / cuDNN</code> <code>10x–1000x</code> Gradient Bugs &amp; <code>KohakuFA</code><a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>As Tri Dao clarified on <code>flash-attention</code> (#1931), production GPU FlashAttention accumulates <code>P·V</code> inside Tensor Cores in <strong>FP32</strong> (unlike naive PyTorch BF16 baselines that suffer severe intermediate drift), yet casting the final forward attention output <code>O</code> back to <code>BF16</code> still leaves systematic truncation error inside backward <code>rowsum(OdO)</code>. Worse yet, on NVIDIA Blackwell (<code>sm_100+</code>), open-source <strong><code>KohakuFA</code></strong> benchmarked <code>FlashAttention-4</code>, <code>cuDNN</code>, and <code>FlexAttention</code> under high-confidence sequences where attention logits exceed $&gt; 10^5$ and exposed <strong><code>10x–1000x</code> backward gradient errors</strong> stemming from three concrete kernel defects:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Kernel Bug</th><th>Fault Stage</th><th>Failure Mechanism</th><th><code>KohakuFA</code> Remediation &amp; Overhead</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Bug #1</strong></td><td>Online <code>LSE</code> Merge</td><td>Insufficient precision preserving intermediate log-sum-exp rescales across blocks</td><td>High-precision LSE state storage &amp; rescaling</td></tr>
+      <tr><td><strong>Bug #2</strong></td><td>Scale vs. Shift Order</td><td><strong>Scale-then-shift</strong> strips mantissa precision on large logits before subtracting max</td><td>Strict <strong>shift-then-scale</strong> ordering</td></tr>
+      <tr><td><strong>Bug #3</strong></td><td><code>scale * dS</code> Casting</td><td>Downcasting <code>scale * dS</code> before Tensor Core MMA truncates small score gradients</td><td>Maintain wider intermediate mantissas into MMA</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Fixing these three lines in Gluon restores trustworthy backward gradients across confident long-context attention heads at just <strong><code>~5%</code></strong> kernel runtime overhead, eliminating silent gradient distortion before multi-week pretraining checkpoints drift irrecoverably off reference baselines.</p>
+
+<p>Beyond CUDA kernels, everyday training frameworks hide workflow bugs that masquerade as convergence breakthroughs or hardware errors: Python <code>for</code>-loop variable leakage resetting sample caches into fake <code>loss -&gt; 0</code>, missing <code>--max_length=training_len</code> causing <code>PPL=200</code> RoPE extrapolation shocks, or <code>datasets 4.x</code> dropping <code>trust_remote_code</code> and silently mis-sharding parallel <code>map</code> workers.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Four-Step Verification &amp; <code>TrainCheck</code> Invariants<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Waiting until day 8 of a trillion-token cluster run wastes millions of GPU-hours; teams should gate every kernel integration and training container behind a four-stage verification harness:</p>
+
+<ol>
+  <li><strong>Karpathy Single-Sample Overfit &amp; Step Diffs</strong>: Pair <code>FLASH_ATTENTION_DETERMINISTIC=1</code> step-by-step tensor diffing against FP32 ground truth over several hundred steps, explicitly constructing synthetic batches with large mean-key $\bar{k}$ and $&gt; 10^5$ logits to assert <code>max|sum_j dS_j|</code> row conservation. Simultaneously beware workflow bugs masquerading as optimization wins: Python <code>for</code>-loop variable leakage clearing training samples into fake <code>loss -&gt; 0</code>, missing <code>--max_length=training_len</code> triggering <code>PPL=200</code> RoPE shocks, or <code>datasets 4.x</code> dropping <code>trust_remote_code</code> and mis-sharding parallel <code>map</code> workers.</li>
+  <li><strong><code>TrainCheck</code> Proactive Invariants</strong>: Automatically extracts API contracts and cross-operator numerical invariants from validated reference runs to flag violations live—successfully reproducing <strong><code>18 of 20</code> real-world silent deep learning errors</strong> and protecting frontier runs such as <code>BLOOM-176B</code>.</li>
+  <li><strong>Tiered Determinism</strong>: Require full determinism (<code>&lt;=10%</code> throughput overhead) during kernel qualification and ablations; in huge asynchronous production runs where bit-exactness conflicts with fault-tolerant packet drops, enforce periodic fixed-seed checks keeping <code>layerwise RMS &lt;= 0.001</code> alongside instant <code>Transformer Engine</code> fallback switches.</li>
+  <li><strong>End-to-End Checksums</strong>: Guard <code>.bin</code> shards with fast <code>xxhash</code> verification during data streaming and verify <code>SHA-256</code> fingerprints across checkpoints and container <code>PyTorch</code>/CUDA C++ extensions to trap silent disk bit flips or shared-cluster tampering before spending compute.</li>
+</ol>
+
+<p>The runnable Python check below verifies FP32 <code>Softmax Collapse</code> ($\delta &lt; 2^{-24}$ clamping <code>1 + delta</code> to <code>1.0</code>), <code>log1p</code> recovery, and <code>shift-then-scale</code> precision preservation on $10^5$ logits:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+<span class="tok-com"># 1. Softmax Collapse in FP32 when target margin &gt; 17</span>
+logits = <span class="tok-bi">np</span>.array([<span class="tok-num">18.5</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>], dtype=<span class="tok-bi">np</span>.float32)
+m = <span class="tok-bi">np</span>.<span class="tok-bi">max</span>(logits)
+exps = <span class="tok-bi">np</span>.exp(logits - m)
+p_y = exps[<span class="tok-num">0</span>] / <span class="tok-bi">np</span>.<span class="tok-bi">sum</span>(exps)
+delta = <span class="tok-bi">float</span>(<span class="tok-bi">np</span>.<span class="tok-bi">sum</span>(exps[<span class="tok-num">1</span>:]))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;FP32 p_y={float(p_y):.8f}, grad={float(p_y)-1:.2e}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Tail delta={delta:.3e}, true -log1p={-np.log1p(delta):.3e}&quot;</span>)
+
+<span class="tok-com"># 2. Shift-first vs Scale-first under 1e5 logits in FP16</span>
+big = <span class="tok-bi">np</span>.array([<span class="tok-num">100000.0</span>, <span class="tok-num">99999.0</span>], dtype=<span class="tok-bi">np</span>.float32)
+s1 = (big - <span class="tok-bi">np</span>.<span class="tok-bi">max</span>(big)).astype(<span class="tok-bi">np</span>.float16) * <span class="tok-bi">np</span>.float16(<span class="tok-num">0.125</span>)
+s2 = (big * <span class="tok-bi">np</span>.float32(<span class="tok-num">0.125</span>)).astype(<span class="tok-bi">np</span>.float16)
+d2 = s2 - <span class="tok-bi">np</span>.<span class="tok-bi">max</span>(s2)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Shift-first delta={float(s1[0]-s1[1]):.3f}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Scale-first delta={float(d2[0]-d2[1]):.3f}&quot;</span>)</code></pre>
+</div>
+
+<p>Putting FP32 cross-chunk accumulators, strict shift-then-scale logit ordering, <code>FPRev</code> reduction-tree fingerprinting, cryptographic binary shard checksums, explicit kernel-boundary tolerance gates, and <code>TrainCheck</code> invariant assertions in front of every kernel merge converts agonizing multi-month silent numerical drift hunts into deterministic upfront engineering unit checks.</p>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Peichen Xie, Yanjie Gao, Yang Wang, and Jilong Xue, <em>Revealing Floating-Point Accumulation Orders in Software/Hardware Implementations (FPRev)</em>, <a href="https://arxiv.org/abs/2411.00442" target="_blank" rel="noopener">arXiv:2411.00442</a> (2024).</li>
+  <li>Jonathan T. Barron, Dan Gnanapragasam, and Michael Tschannen, <em>A Fix for Softmax and Cross-Entropy</em>, <a href="https://arxiv.org/abs/2610.31642" target="_blank" rel="noopener">arXiv:2610.31642</a> (2026).</li>
+  <li>KohakuBlueleaf, <em>KohakuFA: Precision-Verified Blackwell FlashAttention Fixes</em> (2026) &amp; Tri Dao, <em>flash-attention Discussion #1931</em> (2026).</li>
+  <li>OrderLab, <em>TrainCheck: Catching Silent Errors in Deep Learning Training with Automated Proactive Checks</em> (2026).</li>
+  <li>Robert Johnson (<code>robertj1.com</code>), <em>When Rounding Breaks Machine Learning: Formal Verification across 162 Kernels</em> (2026) &amp; FLA <code>3.3-01-02</code> / <code>3.3-04-01</code>.</li>
+  <li>Jiayi Yuan et al., <em>Understanding and Mitigating Numerical Sources of Nondeterminism in LLM Inference</em>, <a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a> (2025).</li>
+</ol>
+  </article>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026silentkernelbugsan,
+  title  = {{Silent Kernel Bugs &amp; 1-ULP Verification: Fused CE, Biased Rounding, and KohakuFA}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/silent-kernel-bugs-and-1ulp-verification/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '静默算子 Bug 与 1-ULP 验证：Fused CE、有偏舍入与 KohakuFA 修复', en: 'Silent Kernel Bugs & 1-ULP Verification: Fused CE, Biased Rounding, and KohakuFA' };
+    var pills = { zh: '训练稳态与 RL', en: 'Training & RL' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Training%20%26%20RL&lang=zh', en: '../../?cat=llm-arch&topic=Training%20%26%20RL' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

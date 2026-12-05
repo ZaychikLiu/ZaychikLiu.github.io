@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206b" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206b" defer></script>
+  <title>Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall · Feiyang Liu</title>
+  <meta name="description" content="Why reversing inner-loop gradient signs improves LaCT-LLM perplexity, MesaNet RLS &amp; BF16 CG divergence, and GPU vs. TPU on-chip SRAM limits.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall">
+  <meta property="og:description" content="Why reversing inner-loop gradient signs improves LaCT-LLM perplexity, MesaNet RLS &amp; BF16 CG divergence, and GPU vs. TPU on-chip SRAM limits.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/ttt-loss-geometry-cg-and-sram-wall/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/ttt-loss-geometry-cg-and-sram-wall.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:tag" content="TTT">
+  <meta property="article:tag" content="Linear Attention">
+  <meta property="article:tag" content="MesaNet">
+  <meta property="article:tag" content="LaCT">
+  <meta property="article:tag" content="SRAM">
+  <meta property="article:tag" content="Attention &amp; RoPE">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall">
+  <meta name="twitter:description" content="Why reversing inner-loop gradient signs improves LaCT-LLM perplexity, MesaNet RLS &amp; BF16 CG divergence, and GPU vs. TPU on-chip SRAM limits.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/ttt-loss-geometry-cg-and-sram-wall.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/ttt-loss-geometry-cg-and-sram-wall/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206b">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall", "alternativeHeadline": "TTT 为什么有时梯度上升反而更好：损失几何、CG 数值崩溃与 SRAM 硬件墙", "description": "Explaining why reversing inner-loop gradient signs improves LaCT-LLM perplexity (16.19 vs. 16.43): dot-product vs. L2 erasure divergence, mean-field GD unification, LaCT chunk arithmetic intensity, MesaNet CG numerical collapse without active-system masking, and the GPU 768 KiB SM vs. TPU 128 MiB SRAM wall.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/ttt-loss-geometry-cg-and-sram-wall/"}, "image": ["https://zaychikliu.github.io/assets/img/og/ttt-loss-geometry-cg-and-sram-wall.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["TTT", "Linear Attention", "MesaNet", "LaCT", "SRAM"]}</script>
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Attention%20%26%20RoPE">Attention &amp; RoPE</a>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="" data-updated-zh="" data-read-en="5 min read" data-read-zh="约 7 分钟"><time datetime="2026-12-06">6 December 2026</time> · 5 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=TTT" data-tag="TTT">#TTT</a> <a class="post-tag-pill" href="../../?tag=Linear%20Attention" data-tag="Linear Attention">#Linear Attention</a> <a class="post-tag-pill" href="../../?tag=MesaNet" data-tag="MesaNet">#MesaNet</a> <a class="post-tag-pill" href="../../?tag=LaCT" data-tag="LaCT">#LaCT</a> <a class="post-tag-pill" href="../../?tag=SRAM" data-tag="SRAM">#SRAM</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Dot-product TTT omits rank-1 erasure when v stays unnormalized, letting outer -W_V absorb inner gradient ascent (LaCT-LLM hits 16.19 vs. 16.43 PPL).</li>
+      <li>Regularized feature-space GD unifies Linear Attention, DeltaNet, and MesaNet under (H_t + lambda I)^(-1) M_t alongside causal In-Place TTT updates.</li>
+      <li>MesaNet CG collapses in BF16 without active-row masking, while 2-layer TTT-MLP needs ~3.25 MiB/head—spilling 768 KiB GPU SMs yet fitting 128 MiB TPU SRAM.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>点积损失仅对 q,k 归一化而不归一化 v 与输出，漏掉擦除项使外循环可通过 -W_V 吸收上升符号（LaCT-LLM 梯度上升反录得 16.19 vs 16.43）。</li>
+      <li>平均场正则化梯度下降把线性注意力、DeltaNet 与 MesaNet 统一进 (H_t + lambda I)^(-1) M_t；In-Place TTT 在 MLP 内部执行严格因果先用后更新。</li>
+      <li>MesaNet Prefill/反向在无 active_mask 时会触发 BF16 CG 除零崩溃；2-MLP 单头 3.25 MiB 溢出 GPU 768 KiB SM 却可全驻留 TPU 128 MiB SRAM。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 点积损失 vs L2 擦除：为什么内循环反转符号也能涨点？</a></li>
+      <li><a href="#zh-s2">2. LaCT 大分块算术强度、TTT-MLP 与 In-Place TTT 演进</a></li>
+      <li><a href="#zh-s3">3. MesaNet 的 CG 数值灾难与片上 SRAM 硬件墙</a></li>
+      <li><a href="#zh-s4">参考资料</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Dot-Product vs. L2 Loss: Why Gradient Ascent Works</a></li>
+      <li><a href="#en-s2">2. Large-Chunk LaCT Arithmetic Intensity &amp; In-Place TTT</a></li>
+      <li><a href="#en-s3">3. MesaNet CG Collapse and the GPU vs. TPU SRAM Wall</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 点积损失 vs L2 擦除：为什么内循环反转符号也能涨点？</a></li>
+      <li><a href="#zh-s2">2. LaCT 大分块算术强度、TTT-MLP 与 In-Place TTT 演进</a></li>
+      <li><a href="#zh-s3">3. MesaNet 的 CG 数值灾难与片上 SRAM 硬件墙</a></li>
+      <li><a href="#zh-s4">参考资料</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Dot-Product vs. L2 Loss: Why Gradient Ascent Works</a></li>
+      <li><a href="#en-s2">2. Large-Chunk LaCT Arithmetic Intensity &amp; In-Place TTT</a></li>
+      <li><a href="#en-s3">3. MesaNet CG Collapse and the GPU vs. TPU SRAM Wall</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>把序列隐藏状态升级成一套<strong>测试时通过在线梯度下降自我更新的快速权重（Fast Weights）</strong>——即 <strong>Test-Time Training（TTT）</strong>——是后 Softmax 注意力最有吸引力的方向之一。Yu Sun 等人（<code>arXiv:2407.04620</code>）在 350M 到 1.3B 尺度下证明，TTT-Linear 与 TTT-MLP 能够像全注意力 Transformer 一样顺着 32K 上下文持续压低困惑度，而不是像定长状态 RNN 那样在 16K 之后停滞。</p>
+
+<p>但最近两项实证却暴露出一个反直觉的漏洞：在基于 KV 绑定的 TTT 模型（如 LaCT-LLM）里，<strong>把内循环学习率 $\eta$ 直接反号变成“梯度上升”（甚至在 2–64 步内把内循环损失愈训愈差），测试集语言建模困惑度竟然比标准梯度下降还好</strong>（<code>16.19</code> 胜过 <code>16.43</code>）！更麻烦的是，一旦为了提速把多步梯度优化换成精确闭式求解（<code>MesaNet</code>），前向与隐式反传里的共轭梯度（<strong>Conjugate Gradient, <code>CG</code></strong>）迭代极易在 BF16 Tensor Core 上突然炸成 <code>NaN</code>，且双层非线性内循环权重与激活会瞬间撞上约 <strong><code>4×</code> 的 GPU 片上 <code>SRAM</code> 容量缺口</strong>。弄清这背后的数学等价性与硬件内存边界，比盲目堆叠更大内循环 MLP 重要得多。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ttt-loss-geometry-cg-and-sram-wall/sun2024-ttt-context-scaling.png" alt="原论文图（Sun et al., 2024, Fig. 2）：对比 Transformer、Mamba、TTT-Linear 与 TTT-MLP 的 FLOP 对齐缩放曲线（左）与 32K 序列位置上的困惑度持续下降能力，Mamba 在 16K 后收敛放缓而 TTT 继续贴近全注意力（arXiv:2407.04620）。" width="1745" height="556" style="aspect-ratio: 1745 / 556;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：对比 Transformer、Mamba、TTT-Linear 与 TTT-MLP 的 FLOP 对齐缩放曲线（左）与 32K 序列位置上的困惑度持续下降能力，Mamba 在 16K 后收敛放缓而 TTT 继续贴近全注意力（<a href="https://arxiv.org/abs/2407.04620" target="_blank" rel="noopener">arXiv:2407.04620</a>）。（原论文 Sun et al., 2024, Fig. 2）</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s1">1. 点积损失 vs L2 擦除：为什么内循环反转符号也能涨点？<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>把快权重递归写进统一在线更新框架：$S_t = \alpha_t S_{t-1} - \beta_t \nabla_S \mathcal{L}(S_{t-1}; k_t, v_t)$，输出 $o_t = S_t^\top q_t$。表面上看，L2 重构损失 $\mathcal{L}_{\text{L2}} = \frac{1}{2}\|S^\top k_t - v_t\|_2^2$ 与负点积对齐损失 $\mathcal{L}_{\text{dot}} = -\langle S^\top k_t, v_t \rangle$ 似乎只有常数的差别——<strong>这是最危险的直觉陷阱</strong>：</p>
+
+<p>$$\begin{aligned}
+\nabla_S \mathcal{L}_{\text{L2}} &= k_t (S_{t-1}^\top k_t - v_t)^\top = \underbrace{k_t k_t^\top S_{t-1}}_{\text{旧记忆擦除项}} - k_t v_t^\top, \\
+\nabla_S \mathcal{L}_{\text{dot}} &= -k_t v_t^\top
+\end{aligned}$$</p>
+
+<p>即便工程上对向量做归一化 $\|u\|_2 = \|v\|_2 = 1$ 使 $\frac{1}{2}\|u - v\|_2^2 = 1 - \langle u, v \rangle$ 在标量值上完全一致，<strong>主流实现（如 <code>LaCT</code>）只对输入的 $q_t, k_t$ 做 $\ell_2$ 归一化，从未归一化目标向量 $v_t$ 与输出 $S_{t-1}^\top k_t$</strong>。一旦采用点积损失，对状态矩阵 $S$ 的偏导里就彻底缺少“先在 $k_t$ 方向上擦除旧值”的投影项 $k_t k_t^\top S_{t-1}$，动力学直接退回不带清除机制的普通线性注意力叠加。</p>
+
+<p>Junchen Liu 等人（<em><strong>Test-Time Training with KV Binding Is Secretly Linear Attention</strong></em>, <code>arXiv:2602.21204</code>）进一步拆穿了点积型 TTT 的“在线记忆”叙事：因为内循环每步写回的梯度仅仅取决于 $k_t v_t^\top$，当<strong>外循环优化器（AdamW / Muon）把价值投影权重符号学反成 $-W_V$</strong> 时，即便内循环强行变成梯度上升<span class="math-paren">（$+\eta \nabla \mathcal{L}$）</span>，整个复合算子对外展现的算术流与正常下降几乎对称！实测显示，在 LaCT-LLM 上：</p>
+
+<ul>
+  <li>把内循环步数从 <code>1</code> 拉大到 <code>64</code>，内循环重构损失虽然一路往下跌，<strong>下游任务性能却反而系统性恶化</strong>（新视角合成 PSNR 从约 <code>25.9</code> 跌到 <code>16.8</code>，语言建模困惑度从约 <code>15.18</code> 恶化到 <code>15.74</code>）；</li>
+  <li>把内循环改为反向梯度上升时，困惑度从基线 <code>16.43</code> 微降至 <code>16.19</code>，而直接把查询替换成键<span class="math-paren">（$Q \leftarrow K$）</span>的对照甚至录得 <code>16.18</code>。</li>
+</ul>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ttt-loss-geometry-cg-and-sram-wall/liu2026-ttt-inner-vs-perf.png" alt="原论文图（Liu et al., 2026, Fig. 1）：基于 LaCT 将 TTT 内循环迭代从 1 步增加到 64 步，虽然内循环损失持续下降，但视觉重建 PSNR 从 25.9 掉到 16.8、语言建模困惑度从 15.18 涨到 15.74（arXiv:2602.21204）。" width="981" height="524" style="aspect-ratio: 981 / 524;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：基于 LaCT 将 TTT 内循环迭代从 1 步增加到 64 步，虽然内循环损失持续下降，但视觉重建 PSNR 从 25.9 掉到 16.8、语言建模困惑度从 15.18 涨到 15.74（<a href="https://arxiv.org/abs/2602.21204" target="_blank" rel="noopener">arXiv:2602.21204</a>）。（原论文 Liu et al., 2026, Fig. 1）</figcaption>
+</figure>
+
+<p>如果进一步按平均场与特征空间正则化重排梯度下降（参考苏剑林关于 TTT 与特征空间 GD 的统一推导），对历史窗内滑块梯度对齐问题 $\min_{\Delta S} \frac{1}{2}\sum_{s=1}^t \gamma^{t-s}\|\Delta S^\top k_s + \eta g_s\|_2^2 + \frac{\lambda}{2}\|\Delta S\|_F^2$ 求解最优增量，直接得到闭式岭回归更新：</p>
+
+<p>$$\Delta S_t^* = -\eta \,(H_t + \lambda I)^{-1} M_t, \qquad H_t = \sum_{s=1}^t \gamma^{t-s} k_s k_s^\top, \quad M_t = \sum_{s=1}^t \gamma^{t-s} k_s g_s^\top$$</p>
+
+<p>这条公式把线性状态家族放进同一张坐标纸：$H_t \to 0, \gamma = 0$ 就是经典线性注意力，$H_t \to 0$ 带衰变就是动量 SGD，仅保留当前步 $s=t$ 且 $\lambda \to 0$ 就是 DeltaNet，而保留全窗口逆协方差矩阵 $(H_t + \lambda I)^{-1}$ 则是 <strong>MesaNet</strong> 式的二阶自适应正交记忆。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 228" role="img" aria-label="TTT 内循环目标函数分岔、MesaNet CG 病态条件与片上 SRAM 硬件墙">
+      <defs>
+      <marker id="g1f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="g1f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="g1f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="g1f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="g1f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="204" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">TTT 内循环目标函数分岔、MesaNet CG 病态条件与片上 SRAM 硬件墙</text>
+      <rect class="tz-inner" x="24" y="48" width="236" height="108" rx="10"/>
+      <text class="tz-label" x="142" y="72" text-anchor="middle" font-size="10.0" font-weight="600">Dot-Product (-Sᵀk·v)</text>
+      <text class="tz-sub" x="142" y="96" text-anchor="middle" font-size="8.8">无擦除: 梯度为 -k·vᵀ</text>
+      <text class="tz-sub" x="142" y="116" text-anchor="middle" font-size="8.8">外循环 -W_V 吸收上升符号</text>
+      <text class="tz-sub" x="142" y="138" text-anchor="middle" font-size="8.6">LaCT 大块 C≈10³ 才喂饱 TC</text>
+      <rect class="tz-warn" x="282" y="48" width="236" height="108" rx="10"/>
+      <text class="tz-warn-text" x="400" y="72" text-anchor="middle" font-size="10.0" font-weight="600">L2 / Delta &amp; MesaNet</text>
+      <text class="tz-sub" x="400" y="96" text-anchor="middle" font-size="8.8">DeltaNet 擦除 k·(Sᵀk - v)ᵀ</text>
+      <text class="tz-sub" x="400" y="116" text-anchor="middle" font-size="8.8">MesaNet 闭式 (H_t+Λ)⁻¹ B_t</text>
+      <text class="tz-sub" x="400" y="138" text-anchor="middle" font-size="8.6">无激活掩码时 BF16 CG 除零</text>
+      <rect class="tz-op" x="540" y="48" width="236" height="108" rx="10"/>
+      <text class="tz-op-text" x="658" y="72" text-anchor="middle" font-size="10.0" font-weight="600">SRAM 容量边界 (2-MLP)</text>
+      <text class="tz-sub" x="658" y="96" text-anchor="middle" font-size="8.8">单头约需 ~3.25 MiB (C=512)</text>
+      <text class="tz-sub" x="658" y="116" text-anchor="middle" font-size="8.8">GPU SM: ~768 KiB (溢回 HBM)</text>
+      <text class="tz-sub" x="658" y="138" text-anchor="middle" font-size="8.6">TPU v5e: 128 MiB/core 全驻留</text>
+      <line x1="262" y1="102" x2="278" y2="102" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#g1f1-zh-arr)"/>
+      <line x1="520" y1="102" x2="536" y2="102" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#g1f1-zh-arr)"/>
+      <rect class="tz-inner" x="24" y="168" width="752" height="34" rx="8"/>
+      <rect class="tz-warn" x="34" y="175" width="44" height="20" rx="4"/>
+      <rect class="tz-op" x="410" y="175" width="354" height="20" rx="4"/>
+      <text class="tz-label" x="88" y="189" font-size="8.8">GPU 单 SM (~768 KiB)</text>
+      <text class="tz-op-text" x="587" y="189" text-anchor="middle" font-size="8.8">TPU v5e (每核 128 MiB ≈ 170× GPU SM)</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 3</strong>：TTT 内循环目标函数（无擦除点积 vs. L2/MesaNet RLS）与 GPU 768 KiB SM 对 TPU 128 MiB 片上 SRAM 硬件墙。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s2">2. <code>LaCT</code> 大分块算术强度、<code>TTT-MLP</code> 与 <code>In-Place TTT</code> 演进<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>为什么传统逐词小步 DeltaNet/TTT 在现代 GPU 上很难跑出全速？核心受制于 Tensor Core 权重访存算术强度。对每块大小 $C$ 的大块权重更新（如 <code>LaCT</code>），块内并行乘加 FLOPs 随 $C$ 线性增长而快权重状态搬运字节不变：</p>
+
+<p>$$\mathrm{AI}_{\text{weight}}(C) \approx \frac{6 \, C \, P_W}{c_{\text{io}} \, P_W \cdot 2\text{ B}} \propto C$$</p>
+
+<p>在 Hopper <code>H100</code>（<code>989 TFLOPS</code> BF16 / <code>3.35 TB/s</code> HBM3，屋脊拐点约 <strong><code>295 FLOPs/Byte</code></strong>）上，$C = 16\text{–}64$ 的传统分块完全陷在显存带宽受限区；只有把块推高到 $C \sim \mathcal{O}(10^3)$，才能真正把快权重更新喂进 Tensor Core 算力墙。但大块也会立即带出工程与表征折衷：</p>
+
+<ul>
+  <li><strong>块边界不连续与检索盲区</strong>：因为快权重只在整块结尾才一次性刷新，块末输出 $o_{iC}$ 与下一块开头 $o_{iC+1}$ 会出现阶跃跳变；实际 <code>lact_llm</code> 源码中被迫将 $Q, K, V$ 与滑动窗口局部注意力（SWA）深度共享以修补局部连贯性，且单纯基于内积重放的 LaCT 在仅 <code>100</code> tokens 的 <code>Phonebook</code> 键值回忆与 <code>NIAH-3</code> 长检索上依然频繁翻车；</li>
+  <li><strong><code>TTT-MLP</code> 固定首层与 <code>In-Place TTT</code></strong>：在双层 MLP 快权重里，同时微调 $W_1$ 与 $W_2$ 会造成两层特征空间互踢漂移，<strong>直接冻结首层<span class="math-paren">（$\mathrm{lr}_{W_1}=0$）</span>反而能再降约 <code>0.02</code> 语言模型损失</strong>；块内必须叠入局部 RoPE 防止同块词元表征坍缩成均匀均值。Guhao Feng 等人（<em><strong>In-Place Test-Time Training</strong></em>, <code>arXiv:2604.06169</code>）进一步把块更新直接插进每个 MLP 下投影分支执行“先应用当前快权重、再用激活与移位值原地更新”（<strong>Apply-then-Update</strong>），避免在主干之外另起高延迟辅助模块。另须警惕：<code>TTT-e2e</code> 若直接拿模型<strong>自身吐出的序列</strong>原地自更新会诱发持续性退化，而若在内循环引入 <code>Muon</code> 类正交更新，跨列构造 $X_k X_k^\top$ 的片上依赖会把单头维度死死锁在 <code>headdim &lt;= 128</code>。</li>
+</ul>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ttt-loss-geometry-cg-and-sram-wall/feng2026-inplace-ttt.png" alt="原论文图（Feng et al., 2026, Fig. 1）：In-Place Test-Time Training 直接在主干 MLP 内部按分块执行严格因果的“先应用 W_down(i)、再借激活与词元衍生值 V 原地更新快权重”闭环（arXiv:2604.06169）。" width="1982" height="846" style="aspect-ratio: 1982 / 846;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 4</strong>：In-Place Test-Time Training 直接在主干 MLP 内部按分块执行严格因果的“先应用 W_down(i)、再借激活与词元衍生值 V 原地更新快权重”闭环（<a href="https://arxiv.org/abs/2604.06169" target="_blank" rel="noopener">arXiv:2604.06169</a>）。（原论文 Feng et al., 2026, Fig. 1）</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s3">3. <code>MesaNet</code> 的 CG 数值灾难与片上 <code>SRAM</code> 硬件墙<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>既然多步梯度下降调参敏感、反转符号还能混过去，能不能直接像递归最小二乘（RLS）那样每步求精确逆矩阵解？<strong><code>MesaNet</code></strong> 给出了精确解形式，也暴露了精确解在通用 GPU 上的两个硬骨头（记初始先验 $H_0 = \Lambda$）：</p>
+
+<p>$$\begin{aligned}
+S_t^* &= H_t^{-1} B_t, \\
+H_t &= \gamma_t H_{t-1} + \beta_t k_t k_t^\top, \qquad B_t = \gamma_t B_{t-1} + \beta_t k_t v_t^\top
+\end{aligned}$$</p>
+
+<p>在推理 <strong>Decode</strong> 阶段，依托 Sherman–Morrison 秩一求逆恒等式，可以直接维护衰减精度逆矩阵 $P_t = H_t^{-1}$ 实现严格 $O(d_k^2)$ 单步递推（若在静态加性正则 $(H_t' + \Lambda)^{-1}$ 口径下，分块或含衰减项时便无法单靠秩一递推保持静态 $\Lambda$，转入块间仍须数值迭代求解）：</p>
+
+<p>$$P_t = \gamma_t^{-1} \!\left( P_{t-1} - \frac{\beta_t P_{t-1} k_t k_t^\top P_{t-1}}{\gamma_t + \beta_t k_t^\top P_{t-1} k_t} \right)$$</p>
+
+<p>问题全爆发在 <strong>Prefill 与隐式反向传播</strong>阶段。与 DeltaNet/KDA 不同，$(H_t + \Lambda)^{-1}$ <strong>失去了因果下三角 WY 分块求逆的直接可拆分结构</strong>，系统不得不在线性系统 $A_t \bar{q}_t = B_t \bar{o}_t$ 上跑共轭梯度（Conjugate Gradient, <code>CG</code>）。一旦在 BF16 Tensor Core 的分块 Triton 核里运行 CG，两条致命隐患会一起兑现：</p>
+
+<ol>
+  <li><strong>无激活系统掩码导致的零除爆炸</strong>：批内某些已经提前收敛的词元位置残差极小<span class="math-paren">（$\|r^{(m)}\|_2^2 \to 0$）</span>，在仅 <code>7</code> 位尾数的 <code>BF16</code> 浮点上计算步长 $\alpha_m = \|r^{(m)}\|_2^2 / \langle p^{(m)}, A p^{(m)} \rangle$ 时，如果不对每行施加严格的 <strong><code>active system masking</code></strong> 及时冻结已收敛行，微弱舍入残差会在下一次正交归一化中炸飞范数；</li>
+  <li><strong>缺失预条件器的病态放大</strong>：为了保住硬件分块吞吐，分块 Triton CG 核几乎无法构造非平凡对称预条件矩阵 $M^{-1}$；一旦正则项 $\Lambda \succ 0$ 不够强、导致条件数 $\kappa(A_t)$ 在长上下文累加后飙升，有限步 Krylov 幂会直接把更新推到 <code>NaN</code>。</li>
+</ol>
+
+<p>最后一层卡住非线性 TTT 工程落地的，是 <strong>片上 SRAM 容量差距</strong>。以双层 MLP 快权重（隐藏宽 $d_h = 1024$，头维 $d_k = d_v = 128$，块大小 $C = 512$，<code>BF16</code>）为例，单头单步需要常驻片上的权重/梯度与中间激活总字节为：</p>
+
+<p>$$\text{Bytes}_{\text{on-chip}} \approx 2\big[ 2(d_k d_h + d_h d_v) + C(d_k + 2d_h + d_v) \big] \approx \mathbf{3.25\text{ MiB / head}}$$</p>
+
+<p>NVIDIA GPU 单个 SM 总共只有约 <strong><code>768 KiB</code></strong> 寄存器与共享内存（全卡 <code>132</code> SM 合计约百 MB 却被严格隔离在各自 SM 内部且受限于 bank 冲突），<code>3.25 MiB</code> 单头快权重连一个 SM 都装不下，迫使非线性 TTT 在 GPU 上每步反复往返 HBM 彻底丧失带宽优势；相反 Google <strong>TPU v5e 单核独占 <code>128 MiB</code> 统一切片 SRAM</strong>（比单 GPU SM 大出超 <strong><code>170×</code></strong>），配合 JAX <code>(fwd, jvp)</code> 自动微分与 XLA 融合，能把整套非线性内循环权重与激活锁死在片上跑通。</p>
+
+<p>下面这段可运行脚本定量验证两点：<strong>当无 <code>active_mask</code> 保护已收敛行时 BF16 舍入下的共轭梯度发散</strong>，以及 <strong><code>2-Layer MLP TTT</code> 单头 <code>3.25 MiB</code> 片上空间估算</strong>：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+<span class="tok-com"># 1. Converged row + BF16 noise blows up unmasked CG beta/p</span>
+r0 = <span class="tok-bi">np</span>.array([<span class="tok-num">1e-6</span>, <span class="tok-num">0.4</span>, <span class="tok-num">0.2</span>, <span class="tok-num">0.1</span>])  <span class="tok-com"># row 0 already converged</span>
+p = r0.copy()
+eps_bf16 = <span class="tok-bi">np</span>.array([<span class="tok-num">3e-3</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>])  <span class="tok-com"># ~7-bit rounding noise</span>
+r1 = r0 + eps_bf16
+beta_bad = (r1[<span class="tok-num">0</span>] ** <span class="tok-num">2</span>) / <span class="tok-bi">max</span>(r0[<span class="tok-num">0</span>] ** <span class="tok-num">2</span>, <span class="tok-num">1e-24</span>)
+p1_bad = r1[<span class="tok-num">0</span>] + beta_bad * p[<span class="tok-num">0</span>]
+active_mask = (r0 ** <span class="tok-num">2</span>) &gt; <span class="tok-num">1e-8</span>  <span class="tok-com"># freeze converged rows</span>
+p1_ok = <span class="tok-bi">np</span>.where(active_mask, r0, <span class="tok-num">0.0</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Unmasked CG: beta={beta_bad:.1e}, p={p1_bad:.2f}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Masked CG:   p={p1_ok[0]:.1f}&quot;</span>)
+
+<span class="tok-com"># 2. On-chip SRAM bytes for 2-layer TTT-MLP head (BF16, C=512)</span>
+dk = dv = <span class="tok-num">128</span>
+dh, chunk = <span class="tok-num">1024</span>, <span class="tok-num">512</span>
+elems = <span class="tok-num">2</span> * (dk * dh + dh * dv) + chunk * (dk + <span class="tok-num">2</span> * dh + dv)
+mib = (<span class="tok-num">2</span> * elems) / (<span class="tok-num">1024</span> ** <span class="tok-num">2</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;2-layer TTT-MLP SRAM/head = {mib:.2f} MiB vs 0.75 MiB SM&quot;</span>)</code></pre>
+</div>
+
+<p>对于把 TTT 当成全注意力长期替代方案的架构决策而言，我的判断很明确：<strong>点积变体本身更接近特定结构约束下的线性注意力，唯有真正在内循环保留擦除动力学、把线性递归留在 GPU 友好通道、而将大块非线性快权重交给 <code>In-Place</code> 融合或大 SRAM 加速器（如 TPU）时，测试时训练的额外复杂度才算真正付出了合理的硬件代价</strong>。</p>
+
+<hr>
+
+<h2 id="zh-s4">参考资料<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<ol>
+  <li>Yu Sun, Xinhao Li, Karan Dalal et al., <em>Learning to (Learn at Test Time): RNNs with Expressive Hidden States</em>, <a href="https://arxiv.org/abs/2407.04620" target="_blank" rel="noopener">arXiv:2407.04620</a> (2024).</li>
+  <li>Junchen Liu, Sven Elflein, Or Litany, Zan Gojcic, and Ruilong Li, <em>Test-Time Training with KV Binding Is Secretly Linear Attention</em>, <a href="https://arxiv.org/abs/2602.21204" target="_blank" rel="noopener">arXiv:2602.21204</a> (2026).</li>
+  <li>Guhao Feng, Shengjie Luo, Kai Hua, Ge Zhang, Di He, Wenhao Huang, and Tianle Cai, <em>In-Place Test-Time Training</em>, <a href="https://arxiv.org/abs/2604.06169" target="_blank" rel="noopener">arXiv:2604.06169</a> (2026).</li>
+  <li>Tianyuan Zhang et al., <em>Test-Time Training Done Right (LaCT)</em> &amp; Johannes von Oswald et al., <em>MesaNet: Sequence Modeling by Locally Optimal Test-Time Training</em>, FLA Synthesis (<code>1-1/05-01..03</code>, <code>2-3/01-02..03</code>) &amp; Jianlin Su (#11875, #11993) (2025–2026).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Turning sequence hidden states into fast weights updated at inference time—<strong>Test-Time Training (TTT)</strong>—emerged as one of the clearest conceptual breaks from fixed-state RNNs. Yu Sun et al. (<code>arXiv:2407.04620</code>) demonstrated from 350M to 1.3B parameters that <code>TTT-Linear</code> and <code>TTT-MLP</code> continue lowering perplexity along 32K token horizons instead of plateauing past 16K like Mamba.</p>
+
+<p>Yet two sharp empirical findings upended simple "online memorization" intuition. First, inside modern KV-binding TTT layers (<code>LaCT-LLM</code>), flipping the inner learning rate negative—running <strong>gradient ascent</strong> that pushes inner reconstruction loss <em>upward</em> across 2–64 inner steps—outperformed standard gradient descent on language modeling perplexity (<code>16.19</code> vs. <code>16.43</code>)! Second, replacing iterative inner gradient steps with closed-form ridge regression (<code>MesaNet</code>) immediately hits BF16 Conjugate Gradient (<code>CG</code>) instabilities and a <code>4×</code> on-chip SRAM deficit on GPUs.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ttt-loss-geometry-cg-and-sram-wall/sun2024-ttt-context-scaling.png" alt="Original figure (Sun et al., 2024, Fig. 2): FLOP-matched scaling (left) and 32K context perplexity trajectories (right), where TTT-Linear and TTT-MLP continue reducing loss up to 32K while Mamba flattens past 16K (arXiv:2407.04620)." width="1745" height="556" style="aspect-ratio: 1745 / 556;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: FLOP-matched scaling (left) and 32K context perplexity trajectories (right), where TTT-Linear and TTT-MLP continue reducing loss up to 32K while Mamba flattens past 16K (<a href="https://arxiv.org/abs/2407.04620" target="_blank" rel="noopener">arXiv:2407.04620</a>). (Source: Sun et al., 2024, Fig. 2)</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s1">1. Dot-Product vs. L2 Loss: Why Gradient Ascent Works<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Writing recurrent fast-weight state updates uniformly as $S_t = \alpha_t S_{t-1} - \beta_t \nabla_S \mathcal{L}(S_{t-1}; k_t, v_t)$ with readout $o_t = S_t^\top q_t$, practitioners frequently assume dot-product alignment $\mathcal{L}_{\text{dot}} = -\langle S^\top k_t, v_t \rangle$ matches L2 regression $\mathcal{L}_{\text{L2}} = \frac{1}{2}\|S^\top k_t - v_t\|_2^2$ up to a constant when inputs are $\ell_2$-normalized. Comparing exact gradients exposes why that equivalence breaks:</p>
+
+<p>$$\begin{aligned}
+\nabla_S \mathcal{L}_{\text{L2}} &= k_t (S_{t-1}^\top k_t - v_t)^\top = \underbrace{k_t k_t^\top S_{t-1}}_{\text{erasure term}} - k_t v_t^\top, \\
+\nabla_S \mathcal{L}_{\text{dot}} &= -k_t v_t^\top
+\end{aligned}$$</p>
+
+<p>Because architectures like <code>LaCT</code> normalize $q_t$ and $k_t$ without normalizing $v_t$ or the readout $S_{t-1}^\top k_t$, dot-product updates omit the rank-1 erasure factor $k_t k_t^\top S_{t-1}$ completely and reduce to standard additive linear attention.</p>
+
+<p>Worse for the gradient-descent metaphor, Junchen Liu et al. (<strong><code>arXiv:2602.21204</code></strong>) proved that outer-loop optimizers (<code>AdamW</code> / <code>Muon</code>) simply flip the learned sign of value projections <span class="math-paren">($-W_V$)</span> whenever $\eta \to -\eta$, absorbing inner <strong>gradient ascent</strong> effortlessly:</p>
+
+<ul>
+  <li>Increasing <code>LaCT</code> inner-loop optimization steps from <code>1</code> to <code>64</code> steadily drives inner loss downward, yet <strong>degrades downstream task metrics monotonically</strong>—novel-view synthesis PSNR plunges from <code>~25.9</code> to <code>~16.8</code>, while LLM perplexity worsens from <code>~15.18</code> to <code>~15.74</code>;</li>
+  <li>On <code>LaCT-LLM</code>, flipping the update into gradient ascent achieves <strong><code>16.19</code></strong> perplexity versus <strong><code>16.43</code></strong> baseline, while replacing queries with keys <span class="math-paren">($Q \leftarrow K$)</span> reaches <strong><code>16.18</code></strong>.</li>
+</ul>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ttt-loss-geometry-cg-and-sram-wall/liu2026-ttt-inner-vs-perf.png" alt="Original figure (Liu et al., 2026, Fig. 1): Increasing LaCT inner-loop iterations from 1 to 64 drives inner optimization loss down while task PSNR collapses from 25.9 to 16.8 and LLM perplexity rises from 15.18 to 15.74 (arXiv:2602.21204)." width="981" height="524" style="aspect-ratio: 981 / 524;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Increasing LaCT inner-loop iterations from 1 to 64 drives inner optimization loss down while task PSNR collapses from 25.9 to 16.8 and LLM perplexity rises from 15.18 to 15.74 (<a href="https://arxiv.org/abs/2602.21204" target="_blank" rel="noopener">arXiv:2602.21204</a>). (Source: Liu et al., 2026, Fig. 1)</figcaption>
+</figure>
+
+<p>Putting feature-space regularized gradient descent into one mean-field optimization objective $\min_{\Delta S} \frac{1}{2}\sum_{s=1}^t \gamma^{t-s}\|\Delta S^\top k_s + \eta g_s\|_2^2 + \frac{\lambda}{2}\|\Delta S\|_F^2$ yields a clean closed-form unification:</p>
+
+<p>$$\Delta S_t^* = -\eta \,(H_t + \lambda I)^{-1} M_t, \qquad H_t = \sum_{s=1}^t \gamma^{t-s} k_s k_s^\top, \quad M_t = \sum_{s=1}^t \gamma^{t-s} k_s g_s^\top$$</p>
+
+<p>Setting $H_t \to 0, \gamma = 0$ recovers vanilla linear attention; keeping only $\gamma &gt; 0$ gives momentum SGD; keeping only $s=t$ with $\lambda \to 0$ yields DeltaNet's rank-1 erasure; and retaining the inverse empirical covariance $(H_t + \lambda I)^{-1}$ gives second-order <code>MesaNet</code>.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 228" role="img" aria-label="TTT Inner Objective Split, MesaNet CG Breakdown, and the On-Chip SRAM Wall">
+      <defs>
+      <marker id="g1f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="g1f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="g1f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="g1f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="g1f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="204" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">TTT Inner Objective Split, MesaNet CG Breakdown, and the On-Chip SRAM Wall</text>
+      <rect class="tz-inner" x="24" y="48" width="236" height="108" rx="10"/>
+      <text class="tz-label" x="142" y="72" text-anchor="middle" font-size="10.0" font-weight="600">Dot-Product (-Sᵀk·v)</text>
+      <text class="tz-sub" x="142" y="96" text-anchor="middle" font-size="8.8">No erasure: grad = -k·vᵀ</text>
+      <text class="tz-sub" x="142" y="116" text-anchor="middle" font-size="8.8">Outer -W_V absorbs sign flip</text>
+      <text class="tz-sub" x="142" y="138" text-anchor="middle" font-size="8.6">Needs LaCT C≈10³ for Tensor Core</text>
+      <rect class="tz-warn" x="282" y="48" width="236" height="108" rx="10"/>
+      <text class="tz-warn-text" x="400" y="72" text-anchor="middle" font-size="10.0" font-weight="600">L2 / Delta &amp; MesaNet</text>
+      <text class="tz-sub" x="400" y="96" text-anchor="middle" font-size="8.8">Delta erases k·(Sᵀk - v)ᵀ</text>
+      <text class="tz-sub" x="400" y="116" text-anchor="middle" font-size="8.8">MesaNet solves (H_t+Λ)⁻¹ B_t</text>
+      <text class="tz-sub" x="400" y="138" text-anchor="middle" font-size="8.6">BF16 CG explodes w/o active mask</text>
+      <rect class="tz-op" x="540" y="48" width="236" height="108" rx="10"/>
+      <text class="tz-op-text" x="658" y="72" text-anchor="middle" font-size="10.0" font-weight="600">On-Chip SRAM (2-Layer MLP)</text>
+      <text class="tz-sub" x="658" y="96" text-anchor="middle" font-size="8.8">~3.25 MiB/head at C=512, d_h=1024</text>
+      <text class="tz-sub" x="658" y="116" text-anchor="middle" font-size="8.8">GPU SM: ~768 KiB (spills HBM)</text>
+      <text class="tz-sub" x="658" y="138" text-anchor="middle" font-size="8.6">TPU v5e: 128 MiB/core resident</text>
+      <line x1="262" y1="102" x2="278" y2="102" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#g1f1-en-arr)"/>
+      <line x1="520" y1="102" x2="536" y2="102" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#g1f1-en-arr)"/>
+      <rect class="tz-inner" x="24" y="168" width="752" height="34" rx="8"/>
+      <rect class="tz-warn" x="34" y="175" width="44" height="20" rx="4"/>
+      <rect class="tz-op" x="410" y="175" width="354" height="20" rx="4"/>
+      <text class="tz-label" x="88" y="189" font-size="8.8">GPU SM (~768 KiB)</text>
+      <text class="tz-op-text" x="587" y="189" text-anchor="middle" font-size="8.8">TPU v5e (128 MiB / Core ≈ 170x GPU SM)</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 3</strong>: TTT inner objectives (dot-product without erasure vs. L2 / MesaNet RLS) and the GPU 768 KiB SM vs. TPU 128 MiB SRAM wall.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s2">2. Large-Chunk <code>LaCT</code> Arithmetic Intensity &amp; <code>In-Place TTT</code><a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Small recurrent chunk sizes <span class="math-paren">($C = 16\text{–}64$)</span> starve Tensor Cores because fast-weight matrix reads stay constant while compute grows with chunk length:</p>
+
+<p>$$\mathrm{AI}_{\text{weight}}(C) \approx \frac{6 \, C \, P_W}{c_{\text{io}} \, P_W \cdot 2\text{ B}} \propto C$$</p>
+
+<p>On <code>H100</code> (<code>989 TFLOPS</code> BF16 against <code>3.35 TB/s</code> HBM3, ridge point ~<strong><code>295 FLOPs/Byte</code></strong>), <code>LaCT</code> pushes chunks into the $C \sim \mathcal{O}(10^3)$ regime specifically to climb above the memory wall. Yet large chunks carry real architectural compromises:</p>
+
+<ul>
+  <li><strong>Chunk boundary jumps &amp; retrieval gaps</strong>: Updating weights only at chunk ends causes discontinuous jumps between $o_{iC}$ and $o_{iC+1}$. In <code>lact_llm</code>, $Q, K, V$ projections are shared with sliding-window attention (<code>SWA</code>) to patch local syntax, while raw LaCT still stumbles on <code>100</code>-token <code>Phonebook</code> lookups and <code>NIAH-3</code> at <code>32K</code>;</li>
+  <li><strong>Freezing $W_1$ &amp; <code>In-Place TTT</code></strong>: Inside two-layer <code>TTT-MLP</code>, co-training $W_1$ and $W_2$ causes moving-target feature drift—<strong>freezing $W_1$ <span class="math-paren">($\mathrm{lr}_{W_1}=0$)</span> lowers validation loss by <code>0.02</code></strong>, provided intra-chunk RoPE prevents token homogenization. Guhao Feng et al. (<strong><code>arXiv:2604.06169</code></strong>) take a cleaner route with <strong>In-Place TTT</strong>, updating $W_{\text{down}}$ directly inside core MLP blocks via causal apply-then-update passes (while noting <code>TTT-e2e</code> degrades on self-generated tokens and inner <code>Muon</code> loops cap head dimension at <code>headdim &lt;= 128</code> due to $X_k X_k^\top$ SRAM bounds).</li>
+</ul>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ttt-loss-geometry-cg-and-sram-wall/feng2026-inplace-ttt.png" alt="Original figure (Feng et al., 2026, Fig. 1): In-Place Test-Time Training updates W_down directly inside MLP blocks via a causal apply-then-update cycle per chunk (arXiv:2604.06169)." width="1982" height="846" style="aspect-ratio: 1982 / 846;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 4</strong>: In-Place Test-Time Training updates W_down directly inside MLP blocks via a causal apply-then-update cycle per chunk (<a href="https://arxiv.org/abs/2604.06169" target="_blank" rel="noopener">arXiv:2604.06169</a>). (Source: Feng et al., 2026, Fig. 1)</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s3">3. <code>MesaNet</code> CG Collapse and the GPU vs. TPU <code>SRAM</code> Wall<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Rather than tuning inner step sizes heuristically, <strong><code>MesaNet</code></strong> solves regularized Recursive Least Squares directly at each step (folding initial regularization into $H_0 = \Lambda$):</p>
+
+<p>$$\begin{aligned}
+S_t^* &= H_t^{-1} B_t, \\
+H_t &= \gamma_t H_{t-1} + \beta_t k_t k_t^\top, \qquad B_t = \gamma_t B_{t-1} + \beta_t k_t v_t^\top
+\end{aligned}$$</p>
+
+<p>During autoregressive <strong>Decode</strong>, maintaining the decaying inverse precision matrix $P_t = H_t^{-1}$ via Sherman–Morrison stays strictly $O(d_k^2)$ per step (with a fixed additive $+\Lambda$ ridge across decaying steps, chunked prefill requires iterative linear solves rather than naive rank-1 propagation):</p>
+
+<p>$$P_t = \gamma_t^{-1} \!\left( P_{t-1} - \frac{\beta_t P_{t-1} k_t k_t^\top P_{t-1}}{\gamma_t + \beta_t k_t^\top P_{t-1} k_t} \right)$$</p>
+
+<p>During <strong>Prefill</strong> and <strong>implicit differentiation</strong>, however, solving $A_t \bar{q}_t = B_t \bar{o}_t$ loses causal lower-triangular WY decomposition and relies on Conjugate Gradient (<code>CG</code>). Running CG inside BF16 Triton tiles breaks for two concrete reasons:</p>
+
+<ol>
+  <li><strong>Zero-residual division without <code>active system masking</code></strong>: Already-converged rows hit $\|r^{(m)}\|_2^2 \approx 0$ first; on 7-bit BF16 mantissas, updating inactive systems divides rounding floor by near-zero denominators and blows up norms;</li>
+  <li><strong>Missing preconditioners</strong>: Tiled GPU kernels cannot easily construct dense symmetric preconditioners $M^{-1}$, letting rising condition numbers $\kappa(A_t)$ trigger <code>NaN</code> spikes unless $\Lambda \succ 0$ stays strictly heavy.</li>
+</ol>
+
+<p>Finally, nonlinear two-layer <code>TTT-MLP</code> (<code>d_k = d_v = 128</code>, <code>d_h = 1024</code>, <code>C = 512</code>, <code>BF16</code>) needs roughly:</p>
+
+<p>$$\text{Bytes}_{\text{on-chip}} \approx 2\big[ 2(d_k d_h + d_h d_v) + C(d_k + 2d_h + d_v) \big] \approx \mathbf{3.25\text{ MiB / head}}$$</p>
+
+<p>Against an NVIDIA GPU SM's <code>~768 KiB</code> combined SRAM and register file (<code>~100 MB</code> across <code>132</code> isolated SMs), <code>3.25 MiB/head</code> spills straight to HBM. On <strong>Google TPU v5e</strong>, a unified <strong><code>128 MiB</code> SRAM per core</strong> (<code>&gt;170x</code> a GPU SM) combined with JAX <code>(fwd, jvp)</code> compilation keeps weights and intermediate activations resident on-chip throughout the inner loop.</p>
+
+<p>The runnable Python snippet reproduces BF16 CG divergence without active-row masking and verifies the <code>3.25 MiB/head</code> SRAM calculation:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+<span class="tok-com"># 1. Converged row + BF16 noise blows up unmasked CG beta/p</span>
+r0 = <span class="tok-bi">np</span>.array([<span class="tok-num">1e-6</span>, <span class="tok-num">0.4</span>, <span class="tok-num">0.2</span>, <span class="tok-num">0.1</span>])  <span class="tok-com"># row 0 already converged</span>
+p = r0.copy()
+eps_bf16 = <span class="tok-bi">np</span>.array([<span class="tok-num">3e-3</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>])  <span class="tok-com"># ~7-bit rounding noise</span>
+r1 = r0 + eps_bf16
+beta_bad = (r1[<span class="tok-num">0</span>] ** <span class="tok-num">2</span>) / <span class="tok-bi">max</span>(r0[<span class="tok-num">0</span>] ** <span class="tok-num">2</span>, <span class="tok-num">1e-24</span>)
+p1_bad = r1[<span class="tok-num">0</span>] + beta_bad * p[<span class="tok-num">0</span>]
+active_mask = (r0 ** <span class="tok-num">2</span>) &gt; <span class="tok-num">1e-8</span>  <span class="tok-com"># freeze converged rows</span>
+p1_ok = <span class="tok-bi">np</span>.where(active_mask, r0, <span class="tok-num">0.0</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Unmasked CG: beta={beta_bad:.1e}, p={p1_bad:.2f}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Masked CG:   p={p1_ok[0]:.1f}&quot;</span>)
+
+dk = dv = <span class="tok-num">128</span>
+dh, chunk = <span class="tok-num">1024</span>, <span class="tok-num">512</span>
+elems = <span class="tok-num">2</span> * (dk * dh + dh * dv) + chunk * (dk + <span class="tok-num">2</span> * dh + dv)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;2-layer TTT-MLP SRAM/head = {2 * elems / 1024**2:.2f} MiB&quot;</span>)</code></pre>
+</div>
+
+<p>Practically, dot-product TTT behaves far closer to constrained linear attention than to true test-time optimization. Unless architectures explicitly keep erasure dynamics (<code>Delta</code> / <code>Mesa</code>), protect BF16 CG loops with active masking, or target high-SRAM accelerators where large non-linear fast weights actually stay on-chip, simpler chunkwise linear recurrences win the FLOP-to-latency tradeoff.</p>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Yu Sun, Xinhao Li, Karan Dalal et al., <em>Learning to (Learn at Test Time): RNNs with Expressive Hidden States</em>, <a href="https://arxiv.org/abs/2407.04620" target="_blank" rel="noopener">arXiv:2407.04620</a> (2024).</li>
+  <li>Junchen Liu, Sven Elflein, Or Litany, Zan Gojcic, and Ruilong Li, <em>Test-Time Training with KV Binding Is Secretly Linear Attention</em>, <a href="https://arxiv.org/abs/2602.21204" target="_blank" rel="noopener">arXiv:2602.21204</a> (2026).</li>
+  <li>Guhao Feng, Shengjie Luo, Kai Hua, Ge Zhang, Di He, Wenhao Huang, and Tianle Cai, <em>In-Place Test-Time Training</em>, <a href="https://arxiv.org/abs/2604.06169" target="_blank" rel="noopener">arXiv:2604.06169</a> (2026).</li>
+  <li>Tianyuan Zhang et al., <em>Test-Time Training Done Right (LaCT)</em> &amp; Johannes von Oswald et al., <em>MesaNet</em>, FLA Synthesis (<code>1-1/05-01..03</code>, <code>2-3/01-02..03</code>) &amp; Jianlin Su (#11875, #11993) (2025–2026).</li>
+</ol>
+  </article>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026tttlossgeometrycga,
+  title  = {{Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/ttt-loss-geometry-cg-and-sram-wall/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: 'TTT 为什么有时梯度上升反而更好：损失几何、CG 数值崩溃与 SRAM 硬件墙', en: 'Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall' };
+    var pills = { zh: '注意力与 RoPE', en: 'Attention & RoPE' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Attention%20%26%20RoPE&lang=zh', en: '../../?cat=llm-arch&topic=Attention%20%26%20RoPE' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

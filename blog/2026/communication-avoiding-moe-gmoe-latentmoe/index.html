@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206b" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206b" defer></script>
+  <title>Cutting Cross-Node All-to-All in MoE: LatentMoE Traps, Grouped Pools, and Head Parallelism · Feiyang Liu</title>
+  <meta name="description" content="Comparing LatentMoE DCCA (hidden/2, top-K*2 vs. SwiGLU ex2 ALU exposure), GMoE isolated group pools, O(1) Head Parallel, and ScMoE overlap.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Cutting Cross-Node All-to-All in MoE: LatentMoE Traps, Grouped Pools, and Head Parallelism">
+  <meta property="og:description" content="Comparing LatentMoE DCCA (hidden/2, top-K*2 vs. SwiGLU ex2 ALU exposure), GMoE isolated group pools, O(1) Head Parallel, and ScMoE overlap.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/communication-avoiding-moe-gmoe-latentmoe/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/communication-avoiding-moe-gmoe-latentmoe.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:tag" content="MoE">
+  <meta property="article:tag" content="LatentMoE">
+  <meta property="article:tag" content="GMoE">
+  <meta property="article:tag" content="Head Parallel">
+  <meta property="article:tag" content="ScMoE">
+  <meta property="article:tag" content="MoE &amp; Routing">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Cutting Cross-Node All-to-All in MoE: LatentMoE Traps, Grouped Pools, and Head Parallelism">
+  <meta name="twitter:description" content="Comparing LatentMoE DCCA (hidden/2, top-K*2 vs. SwiGLU ex2 ALU exposure), GMoE isolated group pools, O(1) Head Parallel, and ScMoE overlap.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/communication-avoiding-moe-gmoe-latentmoe.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/communication-avoiding-moe-gmoe-latentmoe/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206b">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Cutting Cross-Node All-to-All in MoE: LatentMoE Traps, Grouped Pools, and Head Parallelism", "alternativeHeadline": "怎么省掉 MoE 跨节点 All-to-All 通信：LatentMoE 的带宽陷阱、分组路由与头并行", "description": "Analyzing cross-node EP traffic reduction across LatentMoE (DCCA projection and hidden/2 + top-K*2 arithmetic vs. SwiGLU ALU exposure), GMoE's multi-group isolated expert pools, Head Parallel's O(1) deterministic routing, and ScMoE overlapped execution.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/communication-avoiding-moe-gmoe-latentmoe/"}, "image": ["https://zaychikliu.github.io/assets/img/og/communication-avoiding-moe-gmoe-latentmoe.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["MoE", "LatentMoE", "GMoE", "Head Parallel", "ScMoE"]}</script>
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=MoE%20%26%20Routing">MoE &amp; Routing</a>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Cutting Cross-Node All-to-All in MoE: LatentMoE Traps, Grouped Pools, and Head Parallelism</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="" data-updated-zh="" data-read-en="5 min read" data-read-zh="约 6 分钟"><time datetime="2026-12-06">6 December 2026</time> · 5 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a> <a class="post-tag-pill" href="../../?tag=LatentMoE" data-tag="LatentMoE">#LatentMoE</a> <a class="post-tag-pill" href="../../?tag=GMoE" data-tag="GMoE">#GMoE</a> <a class="post-tag-pill" href="../../?tag=Head%20Parallel" data-tag="Head Parallel">#Head Parallel</a> <a class="post-tag-pill" href="../../?tag=ScMoE" data-tag="ScMoE">#ScMoE</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>LatentMoE DCCA with hidden/2 + top-K*2 leaves wire volume unchanged (1x) while halving K_gemm arithmetic intensity and exposing SwiGLU ex2/rcp latency (requiring mufu.tanh).</li>
+      <li>GMoE splits hidden states into G parallel groups with dedicated routers and pools, beating fine-grained MoE on 13/13 benchmarks (up to 69B/5T) and LatentMoE on 10/13.</li>
+      <li>Head Parallel achieves O(1) deterministic wire traffic (up to 1.61x speedup), while ScMoE overlaps All-to-All behind local Attention at the cost of one-step staleness.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li><code>LatentMoE</code>（<code>DCCA</code>）若用 <code>hidden/2 + top-K*2</code> 补偿容量，跨节点 <code>All-to-All</code> 流量归零为 <code>1x</code>，却因 <code>K_gemm</code> 减半暴露 <code>SwiGLU ex2/rcp</code> ALU 延迟（需用 <code>mufu.tanh</code>）。</li>
+      <li><code>GMoE</code> 平行分 <code>G</code> 组低维投影与独立专家池：细粒度 MoE 需 <code>1.79x</code> 稀疏度才打平，<code>69B / 5T</code> 下在 <code>13/13</code> 基准胜出（<code>1.4T</code> 下 <code>10/13</code> 胜过 <code>LatentMoE</code>）。</li>
+      <li><code>Head Parallel</code> 按头分卡把流量锁定成 <code>O(1)</code> 静态确定性（最高 <code>1.61x</code> 提速）；<code>ScMoE</code> 用快捷错位与本地 <code>Attn</code> 并行掩盖通信但带来上下文滞后。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. LatentMoE (arXiv:2601.18089)：从 CDAC 到 DCCA 的带宽与算子博弈</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 hidden/2 与 top-K*2 的带宽零和与 mufu.tanh 瓶颈</a></li>
+      <li><a href="#zh-s2">2. GMoE (arXiv:2611.36205)：多投影独立专家池与正交缩放</a></li>
+      <li><a href="#zh-s3">3. Head Parallel (arXiv:2602.04870)、ScMoE 与 Grove MoE</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 四条通信规避路线定量对比</a></li>
+      <li><a href="#zh-s4">参考资料</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. LatentMoE (arXiv:2601.18089): CDAC to DCCA Traffic and ALU Exposure</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Why hidden/2, top-K*2 Cancels Wire Savings and Exposes ex2/rcp</a></li>
+      <li><a href="#en-s2">2. GMoE (arXiv:2611.36205): Grouped Independent Projections and Expert Pools</a></li>
+      <li><a href="#en-s3">3. Head Parallel (arXiv:2602.04870), ScMoE, and Grove MoE</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Quantitative Tradeoff Across Communication-Avoiding MoEs</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. LatentMoE (arXiv:2601.18089)：从 CDAC 到 DCCA 的带宽与算子博弈</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 hidden/2 与 top-K*2 的带宽零和与 mufu.tanh 瓶颈</a></li>
+      <li><a href="#zh-s2">2. GMoE (arXiv:2611.36205)：多投影独立专家池与正交缩放</a></li>
+      <li><a href="#zh-s3">3. Head Parallel (arXiv:2602.04870)、ScMoE 与 Grove MoE</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 四条通信规避路线定量对比</a></li>
+      <li><a href="#zh-s4">参考资料</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. LatentMoE (arXiv:2601.18089): CDAC to DCCA Traffic and ALU Exposure</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Why hidden/2, top-K*2 Cancels Wire Savings and Exposes ex2/rcp</a></li>
+      <li><a href="#en-s2">2. GMoE (arXiv:2611.36205): Grouped Independent Projections and Expert Pools</a></li>
+      <li><a href="#en-s3">3. Head Parallel (arXiv:2602.04870), ScMoE, and Grove MoE</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Quantitative Tradeoff Across Communication-Avoiding MoEs</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>当专家并行（Expert Parallelism，EP）跨出单机 NVLink 进入多机 InfiniBand 网络后，每层前向与反向各两次的 <code>All-to-All</code> 往往取代矩阵乘法，成为扩卡效率的首要制约。围绕如何在不损伤模型能力的前提下压缩或掩盖这笔跨节点流量，工业界与学界连续演化出四类正交解法——<strong>低秩潜空间路由（<code>LatentMoE</code> / <code>BigMac</code>）</strong>、<strong>分组投影独立专家池（<code>GMoE</code>）</strong>、<strong>头并行确定性调度（<code>Head Parallel</code>）</strong> 与 <strong>计算图错位重叠（<code>ScMoE</code> / <code>DeepEP</code>）</strong>。</p>
+
+<p>只压缩张量宽度却把激活数翻倍，通信流量的乘积到底省没省下来？本文逐项算清每一条路线的流量、FLOPs 与硬件指令开销。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. <code>LatentMoE</code> (<code>arXiv:2601.18089</code>)：从 <code>CDAC</code> 到 <code>DCCA</code> 的带宽与算子博弈<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>标准细粒度 MoE 在 EP 中的执行序可概括为 <strong><code>CDAC</code></strong>（<code>Communicate -&gt; Descend -&gt; Ascend -&gt; Communicate</code>）：隐状态先以完整宽度 $d$ 经 <code>Dispatch All-to-All</code> 发送给目标专家节点，在专家内部执行两步投影并聚合激活，再以宽度 $d$ 经过 <code>Combine All-to-All</code> 传回。记单卡批词元数为 $M = B \cdot T$、单元素精度字节数为 $b$（如 BF16 为 <code>2</code> 字节、FP8 为 <code>1</code> 字节），单向通信字节量为：</p>
+
+<p>$$V_{\text{CDAC}} = M \cdot K \cdot d \cdot b$$</p>
+
+<p>由 Venmugil Elango 等人在 NVIDIA 软硬件协同论文 <strong><code>LatentMoE</code></strong>（<code>arXiv:2601.18089</code>）系统探索并在 <code>Nemotron-3</code> 等大尺寸模型上落地的结构（与 <code>BigMac</code> 同源），则把执行序改写成 <strong><code>DCCA</code></strong>（<code>Descend -&gt; Communicate -&gt; Communicate -&gt; Ascend</code>）。在跨卡传输前，每张卡先用本地共享矩阵 $W_{\text{down}} \in \mathbb{R}^{d \times d_{\text{lat}}}$（压缩比 $r = d / d_{\text{lat}}$）压进窄维度潜空间 $Z = X W_{\text{down}}$，让所有路由专家的计算与跨节点双向 <code>All-to-All</code> 全部留在 $d_{\text{lat}}$ 宽度内，最后再由共享升维矩阵 $W_{\text{up}} \in \mathbb{R}^{d_{\text{lat}} \times d}$ 还原：</p>
+
+<p>$$Y = \left(\sum_{i \in \text{Top-}K'} g_i(X)\, E_i^{\text{lat}}(X W_{\text{down}})\right) W_{\text{up}}, \qquad \frac{V_{\text{DCCA}}}{V_{\text{CDAC}}} = \frac{K'}{r \cdot K}$$</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/communication-avoiding-moe-gmoe-latentmoe/latentmoe2026-arch.png" alt="原论文图（Elango et al., 2026）：LatentMoE 的 DCCA 执行结构，在 Dispatch 之前完成共享降维、潜空间专家计算与 Combine 后共享升维（arXiv:2601.18089）。" width="1400" height="815" style="aspect-ratio: 1400 / 815;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：LatentMoE 的 DCCA 执行结构，在 Dispatch 之前完成共享降维、潜空间专家计算与 Combine 后共享升维（<a href="https://arxiv.org/abs/2601.18089" target="_blank" rel="noopener">arXiv:2601.18089</a>）。（原论文 Elango et al., 2026）</figcaption>
+</figure>
+
+<h3 id="zh-s1-1">1.1 <code>hidden/2</code> 与 <code>top-K*2</code> 的带宽零和与 <code>mufu.tanh</code> 瓶颈<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p>上式立刻暴露出一处关键补偿摩擦：若直接将送入专家的宽度砍半<span class="math-paren">（$r = 2$）</span>而维持原有激活专家数<span class="math-paren">（$K' = K$）</span>，信息瓶颈会带来明显验证损失；早期缩维消融往往需要同步将总专家数与激活数翻倍<span class="math-paren">（$K' = 2K$）</span>来找回组合表达自由度。一旦采用 <strong><code>hidden/2, top-K*2</code></strong> 配方：</p>
+
+<p>$$\frac{V_{\text{DCCA}}}{V_{\text{CDAC}}} = \frac{2K}{2 \cdot K} = 1$$</p>
+
+<p>纯通信字节数<strong>一字节没省</strong>，反而引发两类隐蔽开销：</p>
+
+<ol>
+  <li><strong>小 <code>K_gemm</code> 放大 <code>SwiGLU</code> 非线性 ALU 延迟</strong>：当内积归约维 $K_{\text{gemm}}$ 从 $d$ 减半为 $d/2$，单次 Grouped GEMM 的算术强度减半。原本被 Tensor Core 周期彻底掩盖的逐元素激活指令直接暴露——<code>SwiGLU</code> 中的 Sigmoid 依赖 GPU 特殊函数单元的指数与倒数指令序列（<code>ex2</code> 与 <code>rcp</code>），指令条数正比于中间激活元素数而非 $K_{\text{gemm}}$。在 Blackwell 与 Rubin 等新代卡上，这段 ALU 延迟反客为主拖垮端到端速度，工程上不得不改用 <code>mufu.tanh</code> 近似 Sigmoid 才能挽回算子吞吐。</li>
+  <li><strong>低秩瓶颈处的 <code>RMSNorm</code> 与局部残差之争</strong>：在 <code>x -&gt; W_down -&gt; (Norm?) -&gt; MoE_lat -&gt; W_up -&gt; +</code> 结构中，到底该不该加中间 <code>RMSNorm</code> 与局部旁路？部分实践认为额外串联投影与 <code>RMSNorm</code> 实质拉长了深度变换链从而贡献涨点，若加内部局部残差等于缩短有效深度；反对者则指出涨点主要来自 <code>Double Top-K</code> 细粒度红利，而多余 <code>RMSNorm</code> 只会徒增显存读出压力，且用 FlexAttention 等通用核去硬凑小专家分组 GEMM 实测 MFU 会跌至 <code>3%–6%</code>。</li>
+</ol>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 186" role="img" aria-label="通信规避 MoE 四条路线：LatentMoE、GMoE 分组池、Head Parallel 与 ScMoE">
+      <defs>
+      <marker id="f12f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="f12f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="f12f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="f12f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="f12f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="162" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">通信规避 MoE 四条路线：LatentMoE、GMoE 分组池、Head Parallel 与 ScMoE</text>
+      <rect class="tz-warn" x="24" y="48" width="176" height="106" rx="10"/>
+      <text class="tz-warn-text" x="112" y="80" text-anchor="middle" font-size="10.2" font-weight="600">LatentMoE (DCCA)</text>
+      <text class="tz-sub" x="112" y="106" text-anchor="middle" font-size="8.6">hidden/2 + top-K*2</text>
+      <text class="tz-sub" x="112" y="124" text-anchor="middle" font-size="8.6">流量 1x，暴露 ex2 延迟</text>
+      <rect class="tz-op" x="216" y="48" width="176" height="106" rx="10"/>
+      <text class="tz-op-text" x="304" y="80" text-anchor="middle" font-size="10.2" font-weight="600">GMoE (G 个独立组)</text>
+      <text class="tz-sub" x="304" y="106" text-anchor="middle" font-size="8.6">独立路由与专属池</text>
+      <text class="tz-sub" x="304" y="124" text-anchor="middle" font-size="8.6">13/13 基准胜过细粒度</text>
+      <rect class="tz-inner" x="408" y="48" width="176" height="106" rx="10"/>
+      <text class="tz-label" x="496" y="80" text-anchor="middle" font-size="10.2" font-weight="600">Head Parallel</text>
+      <text class="tz-sub" x="496" y="106" text-anchor="middle" font-size="8.6">按头分卡 O(1) 流量</text>
+      <text class="tz-sub" x="496" y="124" text-anchor="middle" font-size="8.6">零偏斜，最高 1.61x 提速</text>
+      <rect class="tz-node" x="600" y="48" width="176" height="106" rx="10"/>
+      <text class="tz-label" x="688" y="80" text-anchor="middle" font-size="10.2" font-weight="600">ScMoE (快捷错位)</text>
+      <text class="tz-sub" x="688" y="106" text-anchor="middle" font-size="8.6">Attn 与 MoE 并发</text>
+      <text class="tz-sub" x="688" y="124" text-anchor="middle" font-size="8.6">掩盖 100% All-to-All</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 2</strong>：通信规避 MoE 四条路线对比：LatentMoE DCCA、GMoE 分组独立池、Head Parallel O(1) 与 ScMoE 错位计算重叠。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s2">2. <code>GMoE</code> (<code>arXiv:2611.36205</code>)：多投影独立专家池与正交缩放<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>既然把全宽向量粗暴降维会损伤容量、而放大 $K'$ 又吃掉通信收益，Chao Wang 等人在 <strong><code>Grouped Mixture-of-Experts (GMoE)</code></strong>（<code>arXiv:2611.36205</code>）中沿另一条正交轴切分：把 $d$ 维隐状态平行投影成 $G$ 个互不干扰的低维组（维度均为 $d / G$），<strong>每一组独占独立的路由器与本组专属专家池</strong>：</p>
+
+<p>$$Y_{\text{GMoE}} = \sum_{g=1}^{G} W_{\text{out},g} \sum_{j=1}^{K_g} \alpha_{g,j}(X_g)\, E_{g,j}(X W_{\text{in},g})$$</p>
+
+<p>因为每个专家只面对各自固定小组的低维输入，路由器与专家集合天然按组解耦，甚至可直接把不同组按静态拓扑映射到各张卡内部：</p>
+
+<ul>
+  <li><strong>更优的数据与参数缩放斜率</strong>：在受控消融中，传统细粒度 MoE 需要把稀疏度放大约 <strong><code>1.79×</code></strong> 才能追上 <code>GMoE</code> 的验证损失。</li>
+  <li><strong>跨尺度实测压倒标准细粒度与 <code>LatentMoE</code></strong>：扩展至最高 <strong><code>69B</code> 总参 / <code>5T</code> tokens</strong> 训练，<code>GMoE</code> 在 <strong><code>13/13</code></strong> 项主流评测基准上全面胜过标准细粒度 MoE；而在 <strong><code>1.4T</code> tokens</strong> 等规模对比中，也在 <strong><code>10/13</code></strong> 项基准上击败了 <code>LatentMoE</code>。</li>
+</ul>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/communication-avoiding-moe-gmoe-latentmoe/wang2026-gmoe-arch.png" alt="原论文图（Wang et al., 2026）：Grouped Mixture-of-Experts 结构示意，将隐状态投影为 G 个低维独立组并分别接入专属路由器与专家池（arXiv:2611.36205）。" width="1400" height="845" style="aspect-ratio: 1400 / 845;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 3</strong>：Grouped Mixture-of-Experts 结构示意，将隐状态投影为 G 个低维独立组并分别接入专属路由器与专家池（<a href="https://arxiv.org/abs/2611.36205" target="_blank" rel="noopener">arXiv:2611.36205</a>）。（原论文 Wang et al., 2026）</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s3">3. <code>Head Parallel</code> (<code>arXiv:2602.04870</code>)、<code>ScMoE</code> 与 <code>Grove MoE</code><a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>除了调整单个专家的投影维度，另外三条结构线分别主攻<strong>通信确定性</strong>、<strong>拓扑重叠掩盖</strong>与<strong>矩阵结构复用</strong>：</p>
+
+<ol>
+  <li><strong><code>Multi-Head LatentMoE &amp; Head Parallel (HP)</code></strong>（Cui et al., 2026, <code>arXiv:2602.04870</code>）：借鉴多头注意力把激活切成 $H$ 个潜空间头，再通过 <code>Head Parallel</code> 按头分卡。每张卡只负责一部分头在所有专家上的投影与局部路由，无论单步激活数 $k$ 调得多大，跨卡集合通信量始终保持 <strong><code>O(1)</code> 与严格静态确定性</strong>（彻底消除 EP 的负载偏斜、元数据包拆装和热点掉队），配合 IO 感知核在等价性能下实现最高 <strong><code>1.61×</code></strong> 训练加速（翻倍细粒度时仍快 <strong><code>1.11×</code></strong>）。</li>
+  <li><strong><code>ScMoE</code> 错位计算重叠</strong>（Cai et al., 2024, <code>arXiv:2404.05019</code>）：不压缩数据体积，而是拆掉 <code>Attention -&gt; MoE</code> 的串行硬依赖。让第 $l$ 层路由专家直接读取上一层输出或快捷路径 $X^{(l)}$，使得跨节点 <code>All-to-All</code> 恰好与本卡 QKV、FlashAttention 及共享专家矩阵乘同期并发，在理想拓扑下能掩盖接近 <strong><code>100%</code></strong> 通信开销（实测训练提速 <strong><code>1.49×</code></strong>、推理 <strong><code>1.82×</code></strong>，被美团 LongCat-Flash 采用）；但代价是路由专家落后当前层 Attention 一步上下文，长程及后训练阶段需盯紧陈旧特征分布与梯度漂移。</li>
+  <li><strong><code>Grove MoE</code>（伴随矩阵复用）</strong>：通过可逆线性变换构造伴随矩阵专家（Adjugate Experts）复用骨干参数块，在 <code>8×8</code> MoE 设置下录得约 <strong><code>1.3×</code></strong> 训练速度提升与 <strong><code>0.8%</code></strong> 困惑度改善；而另一侧试图让相邻层复用同一套 <code>Router Index</code> 的简化方案，实测则因跨层仍必须先聚合后进 Attention 而直接掉点，证明省调度不能靠盲目复用上层索引。</li>
+</ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/communication-avoiding-moe-gmoe-latentmoe/headparallel2026-ep-vs-hp.png" alt="原论文图（Cui et al., 2026）：标准 Expert Parallelism（随 k 线性增大的动态不确定流量）对比 Multi-Head LatentMoE + Head Parallel 的 O(1) 确定性均衡通信（arXiv:2602.04870）。" width="745" height="492" style="aspect-ratio: 745 / 492;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 4</strong>：标准 Expert Parallelism（随 k 线性增大的动态不确定流量）对比 Multi-Head LatentMoE + Head Parallel 的 O(1) 确定性均衡通信（<a href="https://arxiv.org/abs/2602.04870" target="_blank" rel="noopener">arXiv:2602.04870</a>）。（原论文 Cui et al., 2026）</figcaption>
+</figure>
+
+<h3 id="zh-s3-1">3.1 四条通信规避路线定量对比<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>架构路线</th><th>通信改写机制</th><th>跨节点流量倍率</th><th>核心收益</th><th>引入的硬件/算法约束</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>LatentMoE</code> (<code>DCCA</code>)</strong></td><td>先共享降维再 <code>All-to-All</code></td><td>$K' / (r \cdot K)$</td><td>若 <code>K&#x27;=K</code> 可真省 $r\times$ 带宽</td><td>若 <code>K&#x27;=2K</code> 则流量零节省且暴露 <code>SwiGLU</code> ALU 瓶颈</td></tr>
+      <tr><td><strong><code>GMoE</code></strong></td><td>多组低维投影 + 独立专家池</td><td>按组静态本地化</td><td>同 loss 少 <code>1.79x</code> 稀疏度，<code>13/13</code> 胜出</td><td>需重新规划多组投影与跨组输出聚合比例</td></tr>
+      <tr><td><strong><code>Head Parallel</code></strong></td><td>多头潜路由按头分卡</td><td><code>O(1)</code> 确定流量</td><td>无热点拖尾、零动态元数据，最高 <code>1.61x</code> 提速</td><td>需同步配合 IO 感知路由分组核函数</td></tr>
+      <tr><td><strong><code>ScMoE</code></strong></td><td><code>Attn</code> 与 <code>MoE</code> 快捷错位并发</td><td>总字节不变，延迟全盖</td><td>无需改 EP 库即可掩盖 <code>All-to-All</code> 延迟</td><td>引入跨半步上下文滞后（Stale Features/Gradients）</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>以下可运行脚本对比标准 <code>CDAC</code>、不同 <code>(r, K&#x27;)</code> 配方的 <code>LatentMoE DCCA</code> 相对通信倍率、算术强度衰减比，以及 <code>Head Parallel</code> 静态恒定流量曲线：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">def</span> <span class="tok-fn">dcca_ratio</span>(r: <span class="tok-bi">float</span>, k_scale: <span class="tok-bi">float</span>) -&gt; <span class="tok-bi">tuple</span>[<span class="tok-bi">float</span>, <span class="tok-bi">float</span>]:
+    comm_ratio = k_scale / r
+    <span class="tok-com"># Grouped GEMM reduction dimension K_gemm shrinks by r</span>
+    k_gemm_ratio = <span class="tok-num">1.0</span> / r
+    <span class="tok-kw">return</span> comm_ratio, k_gemm_ratio
+
+
+<span class="tok-kw">for</span> name, r, ks <span class="tok-kw">in</span> [
+    (<span class="tok-str">&quot;Baseline CDAC (r=1, K&#x27;=K)&quot;</span>, <span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>),
+    (<span class="tok-str">&quot;LatentMoE pure (r=2, K&#x27;=K)&quot;</span>, <span class="tok-num">2.0</span>, <span class="tok-num">1.0</span>),
+    (<span class="tok-str">&quot;LatentMoE comp (r=2, K&#x27;=2K)&quot;</span>, <span class="tok-num">2.0</span>, <span class="tok-num">2.0</span>),
+    (<span class="tok-str">&quot;Aggressive 4x (r=4, K&#x27;=2K)&quot;</span>, <span class="tok-num">4.0</span>, <span class="tok-num">2.0</span>),
+]:
+    c, g = dcca_ratio(r, ks)
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{name:30s} -&gt; comm={c:.2f}x, K_gemm={g:.2f}x&quot;</span>)</code></pre>
+</div>
+
+<p>工程落地时，如果集群侧已经跑通成熟的 <code>DeepEP</code> 或双微批流水线掩盖基础设施，贸然切换成 <code>hidden/2, top-K*2</code> 的潜空间 MoE 很容易把通信账单清零的同时把硬件团队拖进 <code>mufu.tanh</code> 调优；此时按组解耦的 <code>GMoE</code> 与具有 <code>O(1)</code> 确定性流量的 <code>Head Parallel</code> 往往比单纯压缩宽度更有实际性价比。</p>
+
+<hr>
+
+<h2 id="zh-s4">参考资料<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<ol>
+  <li>Venmugil Elango et al., <em>LatentMoE: Toward Optimal Accuracy per FLOP and Parameter in Mixture of Experts</em>, <a href="https://arxiv.org/abs/2601.18089" target="_blank" rel="noopener">arXiv:2601.18089</a> (2026).</li>
+  <li>Chao Wang et al., <em>Grouped Mixture-of-Experts</em>, <a href="https://arxiv.org/abs/2611.36205" target="_blank" rel="noopener">arXiv:2611.36205</a> (2026).</li>
+  <li>Chenwei Cui, Rockwell Jackson, Benjamin Joseph Herrera, Ana María Tárano, and Hannah Kerner, <em>Multi-Head LatentMoE and Head Parallel: Communication-Efficient and Deterministic MoE Parallelism</em>, <a href="https://arxiv.org/abs/2602.04870" target="_blank" rel="noopener">arXiv:2602.04870</a> (2026).</li>
+  <li>Weilin Cai, Juyong Jiang, Le Qin, Junwei Cui, Sunghun Kim, and Jiayi Huang, <em>Shortcut-connected Expert Parallelism for Accelerating Mixture-of-Experts (ScMoE)</em>, <a href="https://arxiv.org/abs/2404.05019" target="_blank" rel="noopener">arXiv:2404.05019</a> (2024).</li>
+  <li>Huawei &amp; USTC, <em>BigMac: A Communication-Efficient Mixture-of-Experts Model Structure for Fast Training and Inference</em>, AAAI (2025).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Once Expert Parallelism (<code>EP</code>) crosses single-node NVLink boundaries onto InfiniBand fabrics, two <code>All-to-All</code> collectives per layer (forward Dispatch + Combine, mirrored in backward) frequently overtake Tensor Core GEMMs as the dominant scaling wall. Four distinct architectural families now tackle this bottleneck: <strong>latent low-rank routing (<code>LatentMoE</code> / <code>BigMac</code>)</strong>, <strong>independent grouped expert pools (<code>GMoE</code>)</strong>, <strong>deterministic head partitioning (<code>Head Parallel</code>)</strong>, and <strong>topological computation overlap (<code>ScMoE</code>)</strong>.</p>
+
+<p>Reducing routed vector width while doubling active expert counts raises an immediate accounting question: does total wire traffic actually drop, or does the compensation cancel the gain while starving arithmetic intensity?</p>
+
+<hr>
+
+<h2 id="en-s1">1. <code>LatentMoE</code> (<code>arXiv:2601.18089</code>): <code>CDAC</code> to <code>DCCA</code> Traffic and ALU Exposure<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>In standard fine-grained MoE under EP, each layer executes <strong><code>CDAC</code></strong> (<code>Communicate -&gt; Descend -&gt; Ascend -&gt; Communicate</code>): hidden states travel across nodes at full width $d$, execute narrow expert projections remotely, and return at width $d$. For $M = B \cdot T$ local tokens and $b$ bytes per element (<code>2</code> for BF16, <code>1</code> for FP8), one-way cross-rank traffic equals:</p>
+
+<p>$$V_{\text{CDAC}} = M \cdot K \cdot d \cdot b$$</p>
+
+<p>Systematically studied by Venmugil Elango et al. in <strong><code>LatentMoE</code></strong> (<code>arXiv:2601.18089</code>, adopted in <code>Nemotron-3</code> Super/Ultra alongside <code>BigMac</code>), <strong><code>DCCA</code></strong> (<code>Descend -&gt; Communicate -&gt; Communicate -&gt; Ascend</code>) inserts a shared local down-projection $W_{\text{down}} \in \mathbb{R}^{d \times d_{\text{lat}}}$ <span class="math-paren">($r = d / d_{\text{lat}}$)</span> before Dispatch, confines all expert compute and cross-node traffic to width $d_{\text{lat}}$, and projects back via shared $W_{\text{up}} \in \mathbb{R}^{d_{\text{lat}} \times d}$:</p>
+
+<p>$$Y = \left(\sum_{i \in \text{Top-}K'} g_i(X)\, E_i^{\text{lat}}(X W_{\text{down}})\right) W_{\text{up}}, \qquad \frac{V_{\text{DCCA}}}{V_{\text{CDAC}}} = \frac{K'}{r \cdot K}$$</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/communication-avoiding-moe-gmoe-latentmoe/latentmoe2026-arch.png" alt="Original paper figure (Elango et al., 2026): LatentMoE DCCA execution layout compressing activations before All-to-All dispatch and expanding via shared weights after combine (arXiv:2601.18089)." width="1400" height="815" style="aspect-ratio: 1400 / 815;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Original paper figure (Elango et al., 2026): LatentMoE DCCA execution layout compressing activations before All-to-All dispatch and expanding via shared weights after combine (<a href="https://arxiv.org/abs/2601.18089" target="_blank" rel="noopener">arXiv:2601.18089</a>).</figcaption>
+</figure>
+
+<h3 id="en-s1-1">1.1 Why <code>hidden/2, top-K*2</code> Cancels Wire Savings and Exposes <code>ex2/rcp</code><a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p>Compressing token dimensions to $d/2$ without changing sparsity creates an information bottleneck that degrades validation loss. Standard empirical recipes therefore compensate by doubling total experts and active slots <span class="math-paren">($K' = 2K$)</span>. Plugging $r = 2, K' = 2K$ into the ratio yields:</p>
+
+<p>$$\frac{V_{\text{DCCA}}}{V_{\text{CDAC}}} = \frac{2K}{2 \cdot K} = 1$$</p>
+
+<p>Cross-node bytes remain <strong>unchanged</strong> while introducing two kernel penalties:</p>
+
+<ol>
+  <li><strong>Shrunk <code>K_gemm</code> exposes SwiGLU <code>ex2/rcp</code> latency</strong>: Halving the GEMM reduction dimension from $d$ to $d/2$ cuts per-expert arithmetic intensity in half. Elementwise <code>SwiGLU</code> Sigmoid operations rely on GPU special-function exponential and reciprocal instructions (<code>ex2</code> and <code>rcp</code>) whose issue count scales with intermediate element count rather than <code>K_gemm</code>. On Blackwell and Rubin chips, Tensor Core cycles no longer hide those SFU cycles, forcing engineers to approximate Sigmoid with <code>mufu.tanh</code> just to preserve throughput. Meanwhile, naive implementations that emulate fine-grained experts through attention interfaces like FlexAttention collapse MFU to <code>3%–6%</code>.</li>
+  <li><strong>Bottleneck <code>RMSNorm</code> and chain-depth debates</strong>: Teams remain divided on inserting a <code>Norm</code> or local residual bypass inside <code>x -&gt; W_down -&gt; (Norm?) -&gt; MoE_lat -&gt; W_up</code>. Proponents of removing local skips argue the extra sequential chain creates representation gains lost when bypassed; skeptics contend <code>Double Top-K</code> supplies the real accuracy lift while extra <code>Norm</code> reads merely tax HBM bandwidth.</li>
+</ol>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 186" role="img" aria-label="Communication-Avoiding MoE: LatentMoE, GMoE, Head Parallel &amp; ScMoE">
+      <defs>
+      <marker id="f12f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="f12f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="f12f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="f12f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="f12f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="162" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Communication-Avoiding MoE: LatentMoE, GMoE, Head Parallel &amp; ScMoE</text>
+      <rect class="tz-warn" x="24" y="48" width="176" height="106" rx="10"/>
+      <text class="tz-warn-text" x="112" y="80" text-anchor="middle" font-size="10.2" font-weight="600">LatentMoE (DCCA)</text>
+      <text class="tz-sub" x="112" y="106" text-anchor="middle" font-size="8.6">d/2 + top-K*2 = 1x</text>
+      <text class="tz-sub" x="112" y="124" text-anchor="middle" font-size="8.6">exposes ex2 ALU cost</text>
+      <rect class="tz-op" x="216" y="48" width="176" height="106" rx="10"/>
+      <text class="tz-op-text" x="304" y="80" text-anchor="middle" font-size="10.2" font-weight="600">GMoE (G Groups)</text>
+      <text class="tz-sub" x="304" y="106" text-anchor="middle" font-size="8.6">isolated group pools</text>
+      <text class="tz-sub" x="304" y="124" text-anchor="middle" font-size="8.6">13/13 wins vs. MoE</text>
+      <rect class="tz-inner" x="408" y="48" width="176" height="106" rx="10"/>
+      <text class="tz-label" x="496" y="80" text-anchor="middle" font-size="10.2" font-weight="600">Head Parallel</text>
+      <text class="tz-sub" x="496" y="106" text-anchor="middle" font-size="8.6">O(1) deterministic wire</text>
+      <text class="tz-sub" x="496" y="124" text-anchor="middle" font-size="8.6">up to 1.61x speedup</text>
+      <rect class="tz-node" x="600" y="48" width="176" height="106" rx="10"/>
+      <text class="tz-label" x="688" y="80" text-anchor="middle" font-size="10.2" font-weight="600">ScMoE (Overlap)</text>
+      <text class="tz-sub" x="688" y="106" text-anchor="middle" font-size="8.6">shortcut hides 100%</text>
+      <text class="tz-sub" x="688" y="124" text-anchor="middle" font-size="8.6">All-to-All behind Attn</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Communication-avoiding MoEs: LatentMoE DCCA, GMoE isolated pools, O(1) Head Parallel, and ScMoE overlap.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s2">2. <code>GMoE</code> (<code>arXiv:2611.36205</code>): Grouped Independent Projections and Expert Pools<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Instead of projecting all experts from one compressed bottleneck, Chao Wang et al. propose <strong><code>Grouped Mixture-of-Experts (GMoE)</code></strong> (<code>arXiv:2611.36205</code>), projecting hidden states in parallel into $G$ distinct low-dimensional groups of width $d / G$, where <strong>each group operates its own independent router and dedicated pool of experts</strong>:</p>
+
+<p>$$Y_{\text{GMoE}} = \sum_{g=1}^{G} W_{\text{out},g} \sum_{j=1}^{K_g} \alpha_{g,j}(X_g)\, E_{g,j}(X W_{\text{in},g})$$</p>
+
+<p>Decoupled group-specific pools naturally avoid arbitrary cross-pool contention and exhibit stronger empirical scaling slopes:</p>
+
+<ul>
+  <li>Conventional fine-grained MoE requires <strong><code>1.79x</code></strong> higher sparsity ratio to match <code>GMoE</code> validation loss in controlled runs.</li>
+  <li>Scaled up to <strong><code>69B</code> parameters on <code>5T</code> tokens</strong>, <code>GMoE</code> outperforms fine-grained MoE on <strong><code>13/13</code></strong> downstream benchmarks, and beats <code>LatentMoE</code> on <strong><code>10/13</code></strong> benchmarks in <code>1.4T</code>-token comparisons.</li>
+</ul>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/communication-avoiding-moe-gmoe-latentmoe/wang2026-gmoe-arch.png" alt="Original paper figure (Wang et al., 2026): Grouped Mixture-of-Experts projecting hidden states into G parallel low-dimensional streams, each paired with an independent router and dedicated expert pool (arXiv:2611.36205)." width="1400" height="845" style="aspect-ratio: 1400 / 845;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Original paper figure (Wang et al., 2026): Grouped Mixture-of-Experts projecting hidden states into G parallel low-dimensional streams, each paired with an independent router and dedicated expert pool (<a href="https://arxiv.org/abs/2611.36205" target="_blank" rel="noopener">arXiv:2611.36205</a>).</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s3">3. <code>Head Parallel</code> (<code>arXiv:2602.04870</code>), <code>ScMoE</code>, and <code>Grove MoE</code><a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Three complementary lines optimize determinism, communication overlap, and parameter reuse:</p>
+
+<ol>
+  <li><strong><code>Multi-Head LatentMoE &amp; Head Parallel (HP)</code></strong> (Cui et al., 2026, <code>arXiv:2602.04870</code>): Splits latent representations into $H$ heads and shards heads across ranks rather than partitioning tokens dynamically by router choice. Cross-rank traffic becomes <strong><code>O(1)</code> in active $k$</strong>, balanced by construction, and completely deterministic with zero metadata packing—delivering up to <strong><code>1.61x</code></strong> faster training than standard EP at equal quality (<code>1.11x</code> faster even with doubled expert granularity).</li>
+  <li><strong><code>ScMoE</code> Overlapped Shortcuts</strong> (Cai et al., 2024, <code>arXiv:2404.05019</code>): Breaks the strict serial dependency between Attention and MoE FFN so routed experts read from pre-attention states or shortcut buses (<code>Y = X + Attn(X) + MoE(X)</code>), overlapping up to <strong><code>100%</code></strong> of <code>All-to-All</code> latency behind local compute (<code>1.49x</code> training / <code>1.82x</code> inference speedup, adopted in Meituan LongCat-Flash). The tradeoff is feature/gradient staleness relative to the current layer's attention update.</li>
+  <li><strong><code>Grove MoE</code> vs. Naive Index Reuse</strong>: <code>Grove MoE</code> derives adjugate experts via invertible transforms to gain <strong><code>1.3x</code></strong> training speed and <strong><code>-0.8%</code></strong> perplexity in <code>8x8</code> setups, whereas reusing adjacent layers' raw router indices degrades loss without removing inter-layer synchronization—since consecutive Transformer layers must still finish <code>Combine</code> and pass normalized states back into the next <code>Attention</code> block before proceeding.</li>
+</ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/communication-avoiding-moe-gmoe-latentmoe/headparallel2026-ep-vs-hp.png" alt="Original paper figure (Cui et al., 2026): Data-dependent Expert Parallelism traffic scaling linearly with k versus O(1) balanced deterministic Head Parallelism across Multi-Head LatentMoE (arXiv:2602.04870)." width="745" height="492" style="aspect-ratio: 745 / 492;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 4</strong>: Original paper figure (Cui et al., 2026): Data-dependent Expert Parallelism traffic scaling linearly with k versus O(1) balanced deterministic Head Parallelism across Multi-Head LatentMoE (<a href="https://arxiv.org/abs/2602.04870" target="_blank" rel="noopener">arXiv:2602.04870</a>).</figcaption>
+</figure>
+
+<h3 id="en-s3-1">3.1 Quantitative Tradeoff Across Communication-Avoiding MoEs<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Design Family</th><th>Traffic Mechanism</th><th>Wire Multiplier</th><th>Primary Strength</th><th>Key Engineering Constraint</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>LatentMoE</code> (<code>DCCA</code>)</strong></td><td>Shared projection before Dispatch</td><td>$K' / (r \cdot K)$</td><td>Saves $r\times$ bytes when $K'=K$</td><td><code>K&#x27;=2K</code> cancels savings and exposes <code>ex2/rcp</code> ALU</td></tr>
+      <tr><td><strong><code>GMoE</code></strong></td><td><code>G</code> projections + isolated pools</td><td>Static local pools</td><td><code>1.79x</code> sparsity advantage; <code>13/13</code> wins</td><td>Requires tuning group count <code>G</code> and projections</td></tr>
+      <tr><td><strong><code>Head Parallel</code></strong></td><td>Shard latent heads across ranks</td><td><code>O(1)</code> vs. <code>k</code></td><td>Zero imbalance, zero metadata (<code>1.61x</code>)</td><td>Needs IO-aware fused multi-head kernels</td></tr>
+      <tr><td><strong><code>ScMoE</code></strong></td><td>Shortcut decouples <code>Attn</code>/<code>MoE</code></td><td>Full overlap</td><td>Hides <code>All-to-All</code> without complex EP runtime</td><td>Introduces one-step context/gradient staleness</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>The short script below quantifies relative communication multipliers and <code>K_gemm</code> shrinkage across <code>CDAC</code> and <code>DCCA</code> parameterizations:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">def</span> <span class="tok-fn">dcca_ratio</span>(r: <span class="tok-bi">float</span>, k_scale: <span class="tok-bi">float</span>) -&gt; <span class="tok-bi">tuple</span>[<span class="tok-bi">float</span>, <span class="tok-bi">float</span>]:
+    comm_ratio = k_scale / r
+    k_gemm_ratio = <span class="tok-num">1.0</span> / r
+    <span class="tok-kw">return</span> comm_ratio, k_gemm_ratio
+
+
+<span class="tok-kw">for</span> name, r, ks <span class="tok-kw">in</span> [
+    (<span class="tok-str">&quot;Baseline CDAC (r=1, K&#x27;=K)&quot;</span>, <span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>),
+    (<span class="tok-str">&quot;LatentMoE pure (r=2, K&#x27;=K)&quot;</span>, <span class="tok-num">2.0</span>, <span class="tok-num">1.0</span>),
+    (<span class="tok-str">&quot;LatentMoE comp (r=2, K&#x27;=2K)&quot;</span>, <span class="tok-num">2.0</span>, <span class="tok-num">2.0</span>),
+    (<span class="tok-str">&quot;Aggressive 4x (r=4, K&#x27;=2K)&quot;</span>, <span class="tok-num">4.0</span>, <span class="tok-num">2.0</span>),
+]:
+    c, g = dcca_ratio(r, ks)
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{name:30s} -&gt; comm={c:.2f}x, K_gemm={g:.2f}x&quot;</span>)</code></pre>
+</div>
+
+<p>When clusters already run mature <code>DeepEP</code> dual-microbatch overlap, switching blindly to <code>hidden/2, top-K*2</code> <code>LatentMoE</code> often trades zero real wire savings for kernel <code>mufu.tanh</code> and <code>ex2/rcp</code> ALU friction. Conversely, <code>GMoE</code>'s isolated group pools, <code>ScMoE</code>'s shortcut decoupling, and deterministic <code>Head Parallel</code> (<code>arXiv:2602.04870</code>) deliver hardware-software wins directly anchored in byte traffic, balanced rank load, and compute-communication overlap.</p>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Venmugil Elango et al., <em>LatentMoE: Toward Optimal Accuracy per FLOP and Parameter in Mixture of Experts</em>, <a href="https://arxiv.org/abs/2601.18089" target="_blank" rel="noopener">arXiv:2601.18089</a> (2026).</li>
+  <li>Chao Wang et al., <em>Grouped Mixture-of-Experts</em>, <a href="https://arxiv.org/abs/2611.36205" target="_blank" rel="noopener">arXiv:2611.36205</a> (2026).</li>
+  <li>Chenwei Cui, Rockwell Jackson, Benjamin Joseph Herrera, Ana María Tárano, and Hannah Kerner, <em>Multi-Head LatentMoE and Head Parallel: Communication-Efficient and Deterministic MoE Parallelism</em>, <a href="https://arxiv.org/abs/2602.04870" target="_blank" rel="noopener">arXiv:2602.04870</a> (2026).</li>
+  <li>Weilin Cai, Juyong Jiang, Le Qin, Junwei Cui, Sunghun Kim, and Jiayi Huang, <em>Shortcut-connected Expert Parallelism for Accelerating Mixture-of-Experts (ScMoE)</em>, <a href="https://arxiv.org/abs/2404.05019" target="_blank" rel="noopener">arXiv:2404.05019</a> (2024).</li>
+  <li>Huawei &amp; USTC, <em>BigMac: A Communication-Efficient Mixture-of-Experts Model Structure for Fast Training and Inference</em>, AAAI (2025).</li>
+</ol>
+  </article>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026communicationavoid,
+  title  = {{Cutting Cross-Node All-to-All in MoE: LatentMoE Traps, Grouped Pools, and Head Parallelism}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/communication-avoiding-moe-gmoe-latentmoe/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '怎么省掉 MoE 跨节点 All-to-All 通信：LatentMoE 的带宽陷阱、分组路由与头并行', en: 'Cutting Cross-Node All-to-All in MoE: LatentMoE Traps, Grouped Pools, and Head Parallelism' };
+    var pills = { zh: 'MoE 与路由', en: 'MoE & Routing' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=MoE%20%26%20Routing&lang=zh', en: '../../?cat=llm-arch&topic=MoE%20%26%20Routing' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

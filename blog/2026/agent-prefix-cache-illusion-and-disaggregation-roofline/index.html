@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206b" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206b" defer></script>
+  <title>Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines · Feiyang Liu</title>
+  <meta name="description" content="Why 99.5% agent prefix cache hit rates hide O(N^2 Delta) billing growth, Claude Code TTL regressions, Suffix Cache Reuse, and PD/AFD/EPD rooflines.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines">
+  <meta property="og:description" content="Why 99.5% agent prefix cache hit rates hide O(N^2 Delta) billing growth, Claude Code TTL regressions, Suffix Cache Reuse, and PD/AFD/EPD rooflines.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/agent-prefix-cache-illusion-and-disaggregation-roofline/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/agent-prefix-cache-illusion-and-disaggregation-roofline.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:tag" content="Prefix Cache">
+  <meta property="article:tag" content="Inference Systems">
+  <meta property="article:tag" content="PD Disaggregation">
+  <meta property="article:tag" content="AFD">
+  <meta property="article:tag" content="Compaction">
+  <meta property="article:tag" content="Inference Systems">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines">
+  <meta name="twitter:description" content="Why 99.5% agent prefix cache hit rates hide O(N^2 Delta) billing growth, Claude Code TTL regressions, Suffix Cache Reuse, and PD/AFD/EPD rooflines.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/agent-prefix-cache-illusion-and-disaggregation-roofline.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/agent-prefix-cache-illusion-and-disaggregation-roofline/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206b">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines", "alternativeHeadline": "99% 前缀缓存命中率为什么账单还是爆了：Agent 缓存幻觉与 PD/AFD/EPD 分离边界", "description": "Deriving why 99.5% cumulative prefix hit rates hide invariant N*Delta uncached compute and O(N^2 Delta) scanned tokens in agent loops, covering Claude Code's 5m TTL regression (+20-32% cost), Suffix Cache Reuse (-35% FLOPs, 2609.37725), PD-Multiplexing contention, AFD bandwidth floors (2602.09721), and EPD.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/agent-prefix-cache-illusion-and-disaggregation-roofline/"}, "image": ["https://zaychikliu.github.io/assets/img/og/agent-prefix-cache-illusion-and-disaggregation-roofline.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Prefix Cache", "Inference Systems", "PD Disaggregation", "AFD", "Compaction"]}</script>
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Inference%20Systems">Inference Systems</a>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="" data-updated-zh="" data-read-en="5 min read" data-read-zh="约 6 分钟"><time datetime="2026-12-06">6 December 2026</time> · 5 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Prefix%20Cache" data-tag="Prefix Cache">#Prefix Cache</a> <a class="post-tag-pill" href="../../?tag=Inference%20Systems" data-tag="Inference Systems">#Inference Systems</a> <a class="post-tag-pill" href="../../?tag=PD%20Disaggregation" data-tag="PD Disaggregation">#PD Disaggregation</a> <a class="post-tag-pill" href="../../?tag=AFD" data-tag="AFD">#AFD</a> <a class="post-tag-pill" href="../../?tag=Compaction" data-tag="Compaction">#Compaction</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Quadratic O(N^2 Delta) denominator inflation lifts displayed prefix hit rates to 99.5% without cutting uncached tokens; 5m vs. 1h TTL regressions spike spend 20%-32%.</li>
+      <li>CLM Suffix Cache Reuse trims server compute 35% (10.98 to 7.14 PFLOPs/Q) at exact 60.2% accuracy alongside Cursor RL compaction, Context Cascade Compression, and rtk.</li>
+      <li>PD-Multiplexing loses on shared HBM traffic, stateless Decode triggers O(N^2) RDMA copies without Unified KV Pools, and AFD narrows to Superpod non-LA MoEs.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>多轮累计命中率因 O(N^2 Delta) 分母膨胀自动飙至 99.5%，但每轮净增未缓存词与输入总扫描量并未减少；TTL 从 1h 退回 5m 即可抬高 20%-32% 成本。</li>
+      <li>CLM 后缀缓存复用在不掉点（60.2%）下砍掉 35% 服务端 FLOPs，配合 Cursor RL 压实、Context Cascade Compression (20x) 与 rtk 削减二次输入源。</li>
+      <li>PD-Multiplexing 争抢 HBM 输给 Chunked Prefill；无状态 D 节点多轮会引发 O(N^2) 重传；AFD 仅限 Superpod 非线性 MoE，EPD 视觉卸载提速 1.2x-1.3x。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 99.5% 命中率幻觉、TTL 回退与后缀重用压缩</a></li>
+      <li><a href="#zh-s2">2. PD 分离陷阱、AFD 物理死区与 EPD 三层架构选型</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 分离拓扑选型速查表：硬件条件与盈利边界</a></li>
+      <li><a href="#zh-s3">参考资料</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. The 99.5% Hit-Rate Illusion, TTL Regressions &amp; Suffix Reuse</a></li>
+      <li><a href="#en-s2">2. PD Traps, the AFD Dead Zone, and EPD Offload</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Serving Disaggregation Selection Matrix</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 99.5% 命中率幻觉、TTL 回退与后缀重用压缩</a></li>
+      <li><a href="#zh-s2">2. PD 分离陷阱、AFD 物理死区与 EPD 三层架构选型</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 分离拓扑选型速查表：硬件条件与盈利边界</a></li>
+      <li><a href="#zh-s3">参考资料</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. The 99.5% Hit-Rate Illusion, TTL Regressions &amp; Suffix Reuse</a></li>
+      <li><a href="#en-s2">2. PD Traps, the AFD Dead Zone, and EPD Offload</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Serving Disaggregation Selection Matrix</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>在监控长链编码或研究型 Agent 集群时，仪表盘上常挂着极具安慰感的一行字：<strong><code>Prefix Cache Hit Rate = 99.5%</code></strong>。可真到了月底核对供应商账单或 GPU 机房 Prefill 队列延迟，工程师却发现<strong>算力消耗和总账单非但没随高命中率缩水，反而沿回合数平方爆炸</strong>！更令人困惑的是，一些团队为了压低单卡空转尝试在同一卡上复用预填充与解码（Prefill–Decode Multiplexing, <code>PD-Multiplexing</code>）或者盲目跟风把注意力与前馈网络拆机部署（Attention–FFN Disaggregation, <code>AFD</code>），实测吞吐反而比传统 <code>Chunked Prefill</code> 更差——更不用说将视觉编码进一步剥离的 <code>EPD</code>（Encode–Prefill–Decode 三分离）。</p>
+
+<p>这两类反直觉现象背后是同一套几何与屋顶线代数：<strong>多轮历史只增不减下的累计命中率错觉</strong>，以及 <strong>Agent 输入/输出比飙升至 <code>160:1</code> 乃至 <code>&gt;1,000:1</code> 后跨组件通信与 HBM 争抢的物理边界</strong>。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. <code>99.5%</code> 命中率幻觉、TTL 回退与后缀重用压缩<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>设某 Agent 任务具有共享初始提示词长度 $L_0$、每轮稳定净增 $\Delta$ tokens（工具调用输出加模型回复）、持续 $N$ 轮。因为第 $k$ 轮只复用前 $k-1$ 轮写好的前缀，第 $k$ 轮命中的长度是 $L_0 + (k-1)\Delta$、而总请求输入长度是 $L_0 + k\Delta$。对整场 $N$ 轮对话算累计前缀命中率：</p>
+
+<p>$$\text{HitRate} = \frac{\sum_{k=1}^{N}\big(L_0 + (k-1)\Delta\big)}{\sum_{k=1}^{N}\big(L_0 + k\Delta\big)} = 1 - \frac{N\Delta}{N L_0 + \frac{N(N+1)}{2}\Delta}$$</p>
+
+<p>分母按 $\frac{1}{2}N^2\Delta$ 二次膨胀，分子只含固定常数增量 $N\Delta$——<strong>只要每轮增量 $\Delta$ 较小且轮数 $N$ 拉长，报表命中率必然自动爬向 <code>99.5%–99.7%</code></strong>！可实际上真正决定新计算与资费的两笔硬指标一条都没省掉：</p>
+
+<ol>
+  <li><strong>未命中必须重算的总增量 $\sum \Delta = N\Delta$ 与长轮无关</strong>：即便分母大到把命中率衬托到 <code>99.5%</code>，每轮新增的 $\Delta$ 个 token 与写穿缓存仍全额吃算力；</li>
+  <li><strong>输入总扫描量呈 $O(N^2\Delta)$ 增长</strong>：1 分钟内跑 <code>100</code> 轮单步读写，哪怕每次 <code>99%</code> 命中仍要付全套缓存读取与带宽单价。工程中更致命的是隐蔽 <strong>TTL 失效回退</strong>：例如 <code>2026</code> 年 3 月初经 <code>119,866</code> 次实测 API 调用曝光的 <strong>Claude Code 缓存窗口从 <code>1</code> 小时静默回退为 <code>5</code> 分钟</strong>（且 TTL 严格自 Prefill 结束 / Decode 起步计起），导致思考/用户停顿稍长就触发整串前序重算，单周 <strong>Cache Creation 账单瞬间暴涨 <code>20%–32%</code></strong>！</li>
+</ol>
+
+<p>在工程修补与主动压缩上，四类实战手段已被验证有效：</p>
+
+<ul>
+  <li><strong>并发冷启动先发 <code>1</code> 条预热</strong>：批内首次扇出若同时撞进无缓存前缀会把每条同时算一遍 Prefill，先打 <code>1</code> 条极短单步 Warmup 即可把整批命中率瞬间拉上 <strong><code>95%+</code></strong>；</li>
+  <li><strong>L3 共享缓存容积悬崖</strong>：当 <code>1M</code> 上下文凭借 <code>MLA</code> 等 <code>~10×</code> 压缩将单条 KV 压在 <strong><code>~50 GB</code></strong> 左右，从集群 L3 Cache 召回只需 <code>1–2 秒</code>；若退回未经压缩的 <strong><code>100+ GB</code></strong> 常规 GQA KV，L3 带宽会立即饱和堵死；</li>
+  <li><strong>后缀缓存重用（<code>Suffix Cache Reuse</code>, <code>arXiv:2609.37725</code>）</strong>：当上下文中段被编辑删改时，传统前缀树整段作废，Rulin Shao 等人在 <em><strong>Context Language Models</strong></em> 中在 <strong>Qwen3.6-27B</strong> 上复用被编辑段落之后的未改后缀段 KV 与位置重偏移，在 <strong>保持 <code>60.2% vs 60.2%</code> 精确准确率平手</strong> 的前提下把每题服务端计算从 <strong><code>10.98</code> 降至 <code>7.14 PFLOPs</code>（净省 <code>35%</code>）</strong>；而 <strong><code>APE</code></strong>（ICLR 2025）利用自适应前缀编码使 <code>128K</code> Prefill 缩短 <code>28×</code>、端到端提速 <code>4.5×</code> 并保留 <code>98% (RAG) / 93% (ICL)</code> 精度；</li>
+  <li><strong>主动上下文压实（Compaction）</strong>：<code>Cursor</code> 用 RL 训自摘要把长轨压进约 <strong><code>1,000</code> tokens</strong>（token 降五倍同时错误率反降 <strong><code>50%</code></strong>）；<code>Context Cascade Compression</code> 实现 <strong><code>20×</code></strong> 压缩且保留 <code>98%</code> 解码准确；<code>IC-Former</code> 快 <strong><code>68–112×</code></strong>；命令行工具 <strong><code>rtk</code></strong> 省 <strong><code>60%–90%</code></strong> CLI tokens；<code>HyperMem</code> 在 <code>LoCoMo</code> 上跑出 <code>92.73%</code>。</li>
+</ul>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/agent-prefix-cache-illusion-and-disaggregation-roofline/clm-suffix-cache-reuse.png" alt="原论文图（Shao et al., 2026, Fig. 9）：Qwen3.6-27B 在发生上下文编辑场景下使用 Suffix Cache Reuse 维持 60.2% 持平准确率的同时将每题服务端算力从 10.98 压降至 7.14 PFLOPs（-35%）（arXiv:2609.37725）。" width="1940" height="463" style="aspect-ratio: 1940 / 463;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：Qwen3.6-27B 在发生上下文编辑场景下使用 Suffix Cache Reuse 维持 60.2% 持平准确率的同时将每题服务端算力从 10.98 压降至 7.14 PFLOPs（-35%）（<a href="https://arxiv.org/abs/2609.37725" target="_blank" rel="noopener">arXiv:2609.37725</a>）。（原论文 Shao et al., 2026, Fig. 9）</figcaption>
+</figure>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 186" role="img" aria-label="Agent O(N²Δ) 累计命中率幻觉与推理服务分离屋顶线选型">
+      <defs>
+      <marker id="g4f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="g4f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="g4f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="g4f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="g4f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="162" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Agent O(N²Δ) 累计命中率幻觉与推理服务分离屋顶线选型</text>
+      <rect class="tz-warn" x="24" y="50" width="234" height="106" rx="10"/>
+      <text class="tz-warn-text" x="141" y="80" text-anchor="middle" font-size="10.0" font-weight="600">99.5% 命中率财务幻觉</text>
+      <text class="tz-sub" x="141" y="106" text-anchor="middle" font-size="8.8">未缓存量恒为 N·Δ (O(N²Δ) 输入)</text>
+      <text class="tz-sub" x="141" y="126" text-anchor="middle" font-size="8.8">5m TTL 回退增耗 +20–32% 缓存创建</text>
+      <rect class="tz-inner" x="282" y="50" width="236" height="106" rx="10"/>
+      <text class="tz-label" x="400" y="80" text-anchor="middle" font-size="10.0" font-weight="600">Chunked vs PD + KV 池</text>
+      <text class="tz-sub" x="400" y="106" text-anchor="middle" font-size="8.8">PD-Multiplexing 争抢 HBM 失败</text>
+      <text class="tz-sub" x="400" y="126" text-anchor="middle" font-size="8.8">无状态 D 节点触发 O(N²Δ) 重传</text>
+      <rect class="tz-op" x="542" y="50" width="234" height="106" rx="10"/>
+      <text class="tz-op-text" x="659" y="80" text-anchor="middle" font-size="10.0" font-weight="600">AFD vs EPD 边界条件</text>
+      <text class="tz-sub" x="659" y="106" text-anchor="middle" font-size="8.8">AFD 需超节点互联+粗专家+非 LA</text>
+      <text class="tz-sub" x="659" y="126" text-anchor="middle" font-size="8.8">EPD 视觉卸载提 1.2–1.3x 吞吐</text>
+      <line x1="262" y1="103" x2="278" y2="103" stroke="var(--tz-edge)" stroke-width="1.4" stroke-dasharray="3 3"/>
+      <line x1="522" y1="103" x2="538" y2="103" stroke="var(--tz-edge)" stroke-width="1.4" stroke-dasharray="3 3"/>
+    </svg>
+  </div>
+  <figcaption><strong>图 2</strong>：多轮 Agent 对话 O(N²Δ) 累计前缀命中率幻觉与 PD / AFD / EPD 推理分离屋顶线选型。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s2">2. <code>PD</code> 分离陷阱、<code>AFD</code> 物理死区与 <code>EPD</code> 三层架构选型<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>进入 Agent 生产调度，最剧烈的变化来自 <strong>输入/输出比（In-Out Ratio）</strong>：传统聊天在 <code>1:1</code> 到 <code>25:1</code>，<code>MiniMax M2.5</code> Agent 实测均值飙到 <strong><code>163:1</code></strong>，纯执行类长程 Agent 更动辄冲上 <strong><code>300:1</code> 乃至 <code>&gt;1,000:1</code></strong>——Prefill 算力占比暴涨，促使系统界重新划分调度拓扑：</p>
+
+<p><strong>1. 为什么 <code>PD-Multiplexing</code> 反而输给 <code>Chunked Prefill</code>？</strong> 一线社区围绕“在同一批 GPU 内分切 SM 同步并行跑 Prefill 与 Decode”的 PR 最终关闭否定：哪怕在计算端切开 SM，<strong>Decode 的权重流式读取与 Prefill 激活写入依然共同争抢同一片外 HBM 带宽总线</strong>，不仅互相拖累 ITL 抖动，吞吐比规整的 <code>Chunked Prefill</code> 更低。</p>
+
+<p><strong>2. 多轮 Agent 下 <code>PD</code> 分离的 <code>O(N²Δ)</code> 跨节点重传陷阱</strong>：如果 <code>Prefill</code> 算完后只是把新增 KV 甩给“无状态 <code>Decode</code> 节点 pool”，在多轮调用下每一轮都可能路由到不同 D 节点——导致 <strong>本已算好缓存的历史 KV 跨 $N$ 轮反复被通过 RDMA 复制发送 $O(N^2 \Delta \cdot s_{\text{kv}})$ 字节</strong>！多轮 Agent 开启 P/D 分离必须依赖 <strong>Unified KV Pool（全局共享 KV 池，如 <code>Mooncake</code> / <code>LMCache</code>）</strong>，否则跨节点传输带宽税会反噬所有并发收益。</p>
+
+<p><strong>3. <code>AFD</code>（Attention-FFN 分离）硬件死区与 <code>Step-3</code> 条件</strong>：Guowei Liu 等人（<code>arXiv:2602.09721</code>）明确拆解了把高显存密度的 <code>Attention</code>（DP/TP）与算力密集的 <code>FFN/MoE</code>（大 EP）物理解耦后（如下图 <code>2BO</code> 气泡 vs <code>3BO</code> 重叠流水）的硬性物理带宽下限：每层每双向激活须跨网传递 $V_{\text{AFD}} = 2 L_{\text{layer}} B d_{\text{model}} b_a$ 字节，单层通信耗时不得超过计算窗口 $t_{\text{layer}}$，即链路带宽门槛：</p>
+
+<p>$$B_{\text{link}} \ge \frac{2 B \, d_{\text{model}} \, b_a}{t_{\text{layer}}}$$</p>
+
+<p>同时在 Grouping GEMM 实测中（如 <code>H800</code> <code>m=295.4</code> 屋脊拐点与 <code>H20</code> <code>m=37.0</code>），专家 token 不均会压平实际 HFU。这就决定了 <strong><code>AFD</code> 存在严格的物理死区</strong>：① <strong>必须在 <code>NVL72 / Superpod</code> 级超节点机内高带宽域</strong>才撑得起跨组件往返；② <strong>只在粗粒度/中等稀疏传统 MoE 上划算</strong>——一旦换用 <code>Step-3</code>（<code>arXiv:2507.19427</code>，<code>321B VLM / 38B active</code>，<code>50 ms TPOT</code> 下无 MTP 单卡跑到 <strong><code>4,039 tok/s</code></strong> 胜过 DeepSeek-V3 <code>2,324</code>）类专用低通信配比或切进 <strong>Linear Attention 线性混合层</strong>（状态恒定大幅削薄 Attention 瓶颈），AFD 的可图利区间几乎萎缩殆尽（往往仅在极其宽松的 <code>~100 ms TPOT</code> 下才勉强占微弱便宜）。</p>
+
+<p><strong>4. <code>EPD</code>（Encode–Prefill–Decode 三分离）</strong>：把多模态 <code>Vision Encoder</code> 剥离出来配合 CPU+GPU 异构卸载，在图像/视频密集输入下实测稳拿 <strong><code>1.2×–1.3×</code></strong> 有效吞吐提升，正如 <code>DeepInfer</code> 已在百万亿级日常吞吐（reported <code>155T tokens/day</code>）证明低单价流水线的工程价值。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/agent-prefix-cache-illusion-and-disaggregation-roofline/afd-architecture-and-overlap.png" alt="原论文图（Liu et al., 2026, Fig. 1）：Attention-FFN Disaggregation (AFD) 将 Attention DP/TP 节点与 FFN EP 节点解耦（左），右图展示双微批重叠（2BO）存在空闲气泡而三微批流水（3BO）可掩盖双向通信（arXiv:2602.09721）。" width="1952" height="696" style="aspect-ratio: 1952 / 696;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 3</strong>：Attention-FFN Disaggregation (AFD) 将 Attention DP/TP 节点与 FFN EP 节点解耦（左），右图展示双微批重叠（2BO）存在空闲气泡而三微批流水（3BO）可掩盖双向通信（<a href="https://arxiv.org/abs/2602.09721" target="_blank" rel="noopener">arXiv:2602.09721</a>）。（原论文 Liu et al., 2026, Fig. 1）</figcaption>
+</figure>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/agent-prefix-cache-illusion-and-disaggregation-roofline/afd-grouped-gemm-roofline.png" alt="原论文图（Liu et al., 2026, Fig. 3）：Grouped GEMM 在 H800（拐点 m=295.4）与 H20（m=37.0）随每专家平均 token 数 M 的实测硬件利用曲线，右栏现实负载不均大幅拉低 HFU（arXiv:2602.09721）。" width="1945" height="1377" style="aspect-ratio: 1945 / 1377;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 4</strong>：Grouped GEMM 在 H800（拐点 m=295.4）与 H20（m=37.0）随每专家平均 token 数 M 的实测硬件利用曲线，右栏现实负载不均大幅拉低 HFU（<a href="https://arxiv.org/abs/2602.09721" target="_blank" rel="noopener">arXiv:2602.09721</a>）。（原论文 Liu et al., 2026, Fig. 3）</figcaption>
+</figure>
+
+<p>以下可运行脚本定量验证：<strong><code>120</code> 轮 Agent 对话下高达 <code>98.45%</code> 的表观命中率如何掩盖超过 <code>774 万</code> 累计扫描输入 tokens</strong>，以及 <strong><code>AFD</code> 对网络互联带宽的硬性门槛 $B_{\text{link}}$</strong>：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-com"># 1. Multi-turn Prefix Cache HitRate illusion (L0=4000, delta=1000)</span>
+L0, delta, turns = <span class="tok-num">4000</span>, <span class="tok-num">1000</span>, <span class="tok-num">120</span>
+cached = <span class="tok-bi">sum</span>(L0 + (k - <span class="tok-num">1</span>) * delta <span class="tok-kw">for</span> k <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, turns + <span class="tok-num">1</span>))
+total_in = <span class="tok-bi">sum</span>(L0 + k * delta <span class="tok-kw">for</span> k <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, turns + <span class="tok-num">1</span>))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;N={turns}: displayed HitRate = {cached/total_in:.2%}&quot;</span>)
+uncached = turns * delta
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Uncached={uncached:,} | total scanned={total_in:,}&quot;</span>)
+
+<span class="tok-com"># 2. AFD bidirectional link bandwidth floor (d=7168, b_a=2B BF16)</span>
+d_model, b_a, t_layer_s = <span class="tok-num">7168</span>, <span class="tok-num">2</span>, <span class="tok-num">0.0005</span>  <span class="tok-com"># 0.5 ms/layer window</span>
+<span class="tok-kw">for</span> B <span class="tok-kw">in</span> (<span class="tok-num">32</span>, <span class="tok-num">128</span>, <span class="tok-num">512</span>):
+    bw_gbs = (<span class="tok-num">2</span> * B * d_model * b_a) / t_layer_s / <span class="tok-num">1e9</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;AFD B={B:3d}, t=0.5ms -&gt; req &gt;= {bw_gbs:.1f} GB/s&quot;</span>)</code></pre>
+</div>
+
+<h3 id="zh-s2-1">2.1 分离拓扑选型速查表：硬件条件与盈利边界<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>在 Agent 集群落地架构选型时，不必对某种分离范式“一键开启”，对照物理约束即可直接落子：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>推理分离拓扑</th><th>核心硬件门槛与前置组件</th><th>Agent 场景典型收益与失效死区</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>Unified KV Pool + PD</code></strong> (<code>Mooncake</code> / <code>LMCache</code>)</td><td>节点间高速 RDMA + 全局一致前缀路由索引</td><td>避开无状态 Decode 的 $O(N^2\Delta)$ 历史 KV 重传；多轮并发隔离 TTFT 与 TPOT 的默认主力解</td></tr>
+      <tr><td><strong><code>AFD</code> (Attention–FFN 分离)</strong></td><td><strong><code>NVL72 / Superpod</code></strong> 超节点带宽 ($B_{\text{link}} \ge 2 B d b_a / t_{\text{layer}}$) + 粗粒度 MoE</td><td>若换用 <code>Step-3</code> 低通信配比或 <strong>Linear Attention</strong>（如 GDN / KDA 混合层），Attention 算力占比骤降后盈利区迅速坍塌</td></tr>
+      <tr><td><strong><code>EPD</code> (视觉编码分离)</strong></td><td>异构 CPU + GPU 视觉编码预处理池</td><td>多模态高频图像/视频流稳定拿 <strong><code>1.2×–1.3×</code></strong> 吞吐增益；纯文本长编码代码 Agent 则收益有限</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>除了选对分离拓扑，工程上还必须为前缀缓存挂载<strong>硬性 TTL 过期回归告警</strong>（如实时监控 <code>1</code> 小时窗口是否静默退回 <code>5</code> 分钟）与严格的同会话亲和路由——校验 Agent 工具 Schema 稳定性并剔除系统提示词开头的瞬变时间戳；一旦忽视前缀漂移引发无感整链重算，其带来的账单膨胀远超单纯压榨单层 Attention 内核所能弥补。对于 Agent 推理架构师来说，先用 <code>HitRate</code> 之外的<strong>未命中新增 token 总数与 TTL 失效审计</strong>定位真正账单窟窿，用 <strong>Suffix Reuse + 上下文主动压实</strong> 砍掉 $O(N^2\Delta)$ 膨胀源，再按硬件互联带宽决定止步 <strong>Unified KV Pool + PD</strong> 还是只在 <strong>Superpod</strong> 内考虑 <strong>AFD / EPD</strong>，才是既保延迟又保利润线的务实路径。</p>
+
+<hr>
+
+<h2 id="zh-s3">参考资料<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<ol>
+  <li>Rulin Shao, Shannon Zejiang Shen, Luke Zettlemoyer, Pang Wei Koh et al., <em>Context Language Models</em>, <a href="https://arxiv.org/abs/2609.37725" target="_blank" rel="noopener">arXiv:2609.37725</a> (2026).</li>
+  <li>Guowei Liu, Hongming Li, Yaning Guo, Yanpeng Wang et al., <em>Revealing the Challenges of Attention-FFN Disaggregation for Modern MoE Models and Hardware Systems</em>, <a href="https://arxiv.org/abs/2602.09721" target="_blank" rel="noopener">arXiv:2602.09721</a> (2026).</li>
+  <li>StepFun Team, <em>Step-3 is Large yet Affordable: Model-system Co-design for Cost-effective Decoding</em>, <a href="https://arxiv.org/abs/2507.19427" target="_blank" rel="noopener">arXiv:2507.19427</a> (2025) &amp; <em>APE</em> (ICLR 2025).</li>
+  <li>FLA Community Serving Synthesis (<code>6-1/02-01</code>, <code>6-1/03-01</code>, <code>7-2/02-02</code>) on Claude Code 5m TTL Telemetry, PD-Multiplexing, and Context Compaction (2026).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Open any serving dashboard for long-horizon coding or deep-research agents and one metric looks reassuring: <strong><code>Prefix Cache Hit Rate = 99.5%</code></strong>. Yet open the monthly API invoice or cluster prefill queue latency and compute spend is still scaling aggressively with turn count. Worse, several infra teams attempting to squeeze utilization further—via co-located Prefill–Decode Multiplexing (<code>PD-Multiplexing</code>), physically split Attention–FFN Disaggregation (<code>AFD</code>), or three-stage Encode–Prefill–Decode (<code>EPD</code>) pools—frequently watch real throughput fall <em>below</em> simple <code>Chunked Prefill</code>.</p>
+
+<p>Both disappointments reduce to the exact same arithmetic: <strong>cumulative percentage optics over growing histories</strong> and <strong>hard bandwidth rooflines when agent input-to-output ratios jump past <code>160:1</code></strong>.</p>
+
+<hr>
+
+<h2 id="en-s1">1. The <code>99.5%</code> Hit-Rate Illusion, TTL Regressions &amp; Suffix Reuse<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Take an agent loop with shared system prompt length $L_0$ adding $\Delta$ new tokens (tool outputs + assistant replies) across $N$ turns. Turn $k$ hits $L_0 + (k-1)\Delta$ cached prefix tokens out of $L_0 + k\Delta$ total input tokens, yielding a cumulative hit rate of:</p>
+
+<p>$$\text{HitRate} = \frac{\sum_{k=1}^{N}\big(L_0 + (k-1)\Delta\big)}{\sum_{k=1}^{N}\big(L_0 + k\Delta\big)} = 1 - \frac{N\Delta}{N L_0 + \frac{N(N+1)}{2}\Delta}$$</p>
+
+<p>Because the denominator grows quadratically as $\frac{1}{2}N^2\Delta$ while the uncached numerator remains $N\Delta$, long tool-heavy loops climb automatically toward <strong><code>99.5%–99.7%</code></strong> without eliminating a single uncached token or slowing quadratic input billing!</p>
+
+<p>Real production audits expose four high-leverage levers around that illusion:</p>
+
+<ul>
+  <li><strong>Silent TTL cliff</strong>: Across <code>119,866</code> measured Claude Code API calls in March 2026, default prefix TTL quietly shrank from <code>1</code> hour to <code>5</code> minutes (ticking from prefill end / decode start)—triggering full prefix cache misses after brief pauses and inflating <strong>cache-creation spend by <code>+20%–32%</code></strong>;</li>
+  <li><strong>One-request fan-out warmup &amp; L3 sizing</strong>: Firing parallel branches at a cold prefix forces duplicate prefills; issuing <code>1</code> short warmup call beforehand lifts batch hit rates past <strong><code>95%+</code></strong>. Meanwhile at <code>1M</code> context, <code>~10x</code> <code>MLA</code>-compressed KV (<code>~50 GB</code>) reloads across cluster L3 caches in <code>1–2 s</code>, whereas uncompressed <code>100+ GB</code> KV saturates L3 bandwidth immediately;</li>
+  <li><strong>Suffix Cache Reuse (<code>arXiv:2609.37725</code>)</strong>: Standard prefix trees discard everything downstream of mid-context edits. In <em>Context Language Models</em>, Rulin Shao et al. reuse intact suffix blocks on <code>Qwen3.6-27B</code> with position re-offsetting—maintaining exact <strong><code>60.2%</code> vs. <code>60.2%</code></strong> accuracy while trimming per-question server compute <strong><code>35%</code></strong> (<strong><code>10.98 -&gt; 7.14 PFLOPs</code></strong>), complementing <strong><code>APE</code></strong> (ICLR 2025, <code>28x</code> faster prefill / <code>4.5x</code> E2E at <code>128K</code> while preserving <strong><code>98%</code> RAG / <code>93%</code> ICL</strong> accuracy);</li>
+  <li><strong>Active Compaction</strong>: <code>Cursor</code> RL self-summarization condenses context down to <code>~1,000</code> tokens (<code>-50%</code> error rate, <code>1/5</code> tokens); <code>Context Cascade Compression</code> hits <code>20x</code> compression at <code>98%</code> decode accuracy; <code>IC-Former</code> runs <code>68–112x</code> faster; <code>rtk</code> trims <code>60%–90%</code> CLI output; and <code>HyperMem</code> hits <code>92.73%</code> on <code>LoCoMo</code>.</li>
+</ul>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/agent-prefix-cache-illusion-and-disaggregation-roofline/clm-suffix-cache-reuse.png" alt="Original figure (Shao et al., 2026, Fig. 9): On Qwen3.6-27B under mid-context edits, Suffix Cache Reuse preserves 60.2% task accuracy while shrinking total server-side compute 35% from 10.98 to 7.14 PFLOPs per question (arXiv:2609.37725)." width="1940" height="463" style="aspect-ratio: 1940 / 463;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: On Qwen3.6-27B under mid-context edits, Suffix Cache Reuse preserves 60.2% task accuracy while shrinking total server-side compute 35% from 10.98 to 7.14 PFLOPs per question (<a href="https://arxiv.org/abs/2609.37725" target="_blank" rel="noopener">arXiv:2609.37725</a>). (Source: Shao et al., 2026, Fig. 9)</figcaption>
+</figure>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 186" role="img" aria-label="Agent O(N²Δ) Prefix-Hit Illusion &amp; PD / AFD / EPD Disaggregation Rooflines">
+      <defs>
+      <marker id="g4f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="g4f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="g4f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="g4f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="g4f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="162" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Agent O(N²Δ) Prefix-Hit Illusion &amp; PD / AFD / EPD Disaggregation Rooflines</text>
+      <rect class="tz-warn" x="24" y="50" width="234" height="106" rx="10"/>
+      <text class="tz-warn-text" x="141" y="80" text-anchor="middle" font-size="10.0" font-weight="600">The 99.5% Hit-Rate Illusion</text>
+      <text class="tz-sub" x="141" y="106" text-anchor="middle" font-size="8.8">Uncached = N·Δ; inputs = O(N²Δ)</text>
+      <text class="tz-sub" x="141" y="126" text-anchor="middle" font-size="8.8">5m vs 1h TTL adds 20–32% cache cost</text>
+      <rect class="tz-inner" x="282" y="50" width="236" height="106" rx="10"/>
+      <text class="tz-label" x="400" y="80" text-anchor="middle" font-size="10.0" font-weight="600">Chunked Prefill &amp; Unified KV</text>
+      <text class="tz-sub" x="400" y="106" text-anchor="middle" font-size="8.8">PD-Multiplexing loses on HBM BW</text>
+      <text class="tz-sub" x="400" y="126" text-anchor="middle" font-size="8.8">Stateless Decode re-sends O(N²Δ) KV</text>
+      <rect class="tz-op" x="542" y="50" width="234" height="106" rx="10"/>
+      <text class="tz-op-text" x="659" y="80" text-anchor="middle" font-size="10.0" font-weight="600">AFD Dead-Zone vs. EPD</text>
+      <text class="tz-sub" x="659" y="106" text-anchor="middle" font-size="8.8">AFD needs Superpod + non-LA MoE</text>
+      <text class="tz-sub" x="659" y="126" text-anchor="middle" font-size="8.8">EPD vision offload gains 1.2–1.3x</text>
+      <line x1="262" y1="103" x2="278" y2="103" stroke="var(--tz-edge)" stroke-width="1.4" stroke-dasharray="3 3"/>
+      <line x1="522" y1="103" x2="538" y2="103" stroke="var(--tz-edge)" stroke-width="1.4" stroke-dasharray="3 3"/>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 2</strong>: O(N²Δ) cumulative prefix hit-rate illusion in multi-turn agents and PD / AFD / EPD serving disaggregation boundaries.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s2">2. <code>PD</code> Traps, the <code>AFD</code> Dead Zone, and <code>EPD</code> Offload<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Agent traffic skews input-to-output ratios dramatically—from legacy <code>1:1–25:1</code> chat up to <strong><code>163:1</code></strong> average in <code>MiniMax M2.5</code> and <strong><code>300:1</code> to <code>&gt;1,000:1</code></strong> in autonomous coding loops—putting serving topology under intense pressure:</p>
+
+<p><strong>1. Why <code>PD-Multiplexing</code> lost to <code>Chunked Prefill</code></strong>: Partitioning SMs concurrently between Prefill and Decode on the same GPU still contends for shared off-chip HBM bandwidth, degrading inter-token latency without matching clean <code>Chunked Prefill</code> efficiency.</p>
+
+<p><strong>2. Multi-turn stateless-Decode <code>O(N²Δ)</code> transfer trap</strong>: Naive Prefill–Decode disaggregation sending KV into stateless Decode workers forces cross-node RDMA re-transfers totaling $O(N^2\Delta \cdot s_{\text{kv}})$ bytes across multi-turn agent dialogues unless backed by a <strong>Unified KV Pool</strong> (<code>Mooncake</code> / <code>LMCache</code>).</p>
+
+<p><strong>3. The <code>AFD</code> bandwidth floor &amp; dead zone (<code>arXiv:2602.09721</code>)</strong>: Physically splitting Attention (DP/TP) from FFN/MoE (EP)—even with bubble-free three-microbatch overlap (<code>3BO</code>)—transfers $V_{\text{AFD}} = 2 L_{\text{layer}} B d_{\text{model}} b_a$ bytes over every layer window $t_{\text{layer}}$, forcing:</p>
+
+<p>$$B_{\text{link}} \ge \frac{2 B \, d_{\text{model}} \, b_a}{t_{\text{layer}}}$$</p>
+
+<p>Paired with grouped-GEMM utilization curves (<code>H800 m=295.4</code>, <code>H20 m=37.0</code>) where token imbalance flattens HFU, <code>AFD</code> <strong>only works inside Superpod-class intra-domain interconnects with non-linear-attention MoEs</strong>. Introducing <code>Step-3</code> (<code>arXiv:2507.19427</code>, <code>321B / 38B active</code>, up to <code>4,039 tok/s/GPU</code> vs. <code>2,324</code> for DeepSeek-V3 under <code>50 ms TPOT</code>) or <strong>Linear Attention</strong> collapses Attention compute share so sharply that <code>AFD</code> barely breaks even near relaxed <code>~100 ms TPOT</code>.</p>
+
+<p><strong>4. <code>EPD</code> Vision Disaggregation</strong>: Splitting multimodal encoding onto heterogeneous CPU+GPU pools yields <strong><code>1.2x–1.3x</code></strong> net serving throughput, powering ultra-high-volume pipelines (e.g., <code>DeepInfer</code> reported <code>155T</code> tokens/day).</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/agent-prefix-cache-illusion-and-disaggregation-roofline/afd-architecture-and-overlap.png" alt="Original figure (Liu et al., 2026, Fig. 1): AFD decouples Attention DP/TP ranks from FFN EP ranks (left), requiring three-microbatch pipelining (3BO, bottom right) rather than two-microbatch scheduling (2BO) to eliminate GPU bubbles across bidirectional Dispatch/Combine transfers (arXiv:2602.09721)." width="1952" height="696" style="aspect-ratio: 1952 / 696;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 3</strong>: AFD decouples Attention DP/TP ranks from FFN EP ranks (left), requiring three-microbatch pipelining (3BO, bottom right) rather than two-microbatch scheduling (2BO) to eliminate GPU bubbles across bidirectional Dispatch/Combine transfers (<a href="https://arxiv.org/abs/2602.09721" target="_blank" rel="noopener">arXiv:2602.09721</a>). (Source: Liu et al., 2026, Fig. 1)</figcaption>
+</figure>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/agent-prefix-cache-illusion-and-disaggregation-roofline/afd-grouped-gemm-roofline.png" alt="Original figure (Liu et al., 2026, Fig. 3): Grouped GEMM utilization vs. per-expert tokens M on H800 (m=295.4) and H20 (m=37.0), contrasting balanced routing (left) with realistic load imbalance flattening hardware utilization (right) (arXiv:2602.09721)." width="1945" height="1377" style="aspect-ratio: 1945 / 1377;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 4</strong>: Grouped GEMM utilization vs. per-expert tokens M on H800 (m=295.4) and H20 (m=37.0), contrasting balanced routing (left) with realistic load imbalance flattening hardware utilization (right) (<a href="https://arxiv.org/abs/2602.09721" target="_blank" rel="noopener">arXiv:2602.09721</a>). (Source: Liu et al., 2026, Fig. 3)</figcaption>
+</figure>
+
+<p>The Python check demonstrates how <code>120</code> agent turns mask <strong><code>7.74M</code></strong> total scanned tokens (<code>120K</code> uncached) behind a <strong><code>98.45%</code></strong> hit rate and evaluates <code>AFD</code>'s link bandwidth threshold $B_{\text{link}}$ across batch sizes:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python">L0, delta, turns = <span class="tok-num">4000</span>, <span class="tok-num">1000</span>, <span class="tok-num">120</span>
+cached = <span class="tok-bi">sum</span>(L0 + (k - <span class="tok-num">1</span>) * delta <span class="tok-kw">for</span> k <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, turns + <span class="tok-num">1</span>))
+total_in = <span class="tok-bi">sum</span>(L0 + k * delta <span class="tok-kw">for</span> k <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">1</span>, turns + <span class="tok-num">1</span>))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;N={turns}: HitRate={cached/total_in:.2%}, &quot;</span>
+      f<span class="tok-str">&quot;uncached={turns*delta:,}, scanned={total_in:,}&quot;</span>)
+
+d_model, b_a, t_layer_s = <span class="tok-num">7168</span>, <span class="tok-num">2</span>, <span class="tok-num">0.0005</span>
+<span class="tok-kw">for</span> B <span class="tok-kw">in</span> (<span class="tok-num">32</span>, <span class="tok-num">128</span>, <span class="tok-num">512</span>):
+    bw_gbs = (<span class="tok-num">2</span> * B * d_model * b_a) / t_layer_s / <span class="tok-num">1e9</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;AFD B={B:3d}, t=0.5ms -&gt; req &gt;= {bw_gbs:.1f} GB/s&quot;</span>)</code></pre>
+</div>
+
+<h3 id="en-s2-1">2.1 Serving Disaggregation Selection Matrix<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>Matching disaggregation primitives to real hardware interconnects and model architectures prevents deploying complex cross-node pipelines into negative-gain regimes:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Disaggregation Topology</th><th>Required Fabric &amp; Runtime Stack</th><th>Operational Gain vs. Failure Boundary</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>Unified KV Pool + PD</code></strong> (<code>Mooncake</code> / <code>LMCache</code>)</td><td>Fast inter-node RDMA + prefix-affinity KV routing</td><td>Eliminates stateless Decode $O(N^2\Delta)$ KV re-transfers; default production solution for long-context agent concurrency</td></tr>
+      <tr><td><strong><code>AFD</code> (Attention–FFN Split)</strong></td><td><code>NVL72 / Superpod</code> fabric ($B_{\text{link}} \ge 2 B d b_a / t_{\text{layer}}$) + coarse MoE</td><td>Viable headroom collapses on <code>Step-3</code> low-communication ratios or <strong>Linear Attention</strong> hybrids except near <code>~100 ms</code> TPOT</td></tr>
+      <tr><td><strong><code>EPD</code> (Vision Offload)</strong></td><td>Heterogeneous CPU + GPU vision encoder pool</td><td>Steady <strong><code>1.2x–1.3x</code></strong> net throughput gain under multimodal input streams; neutral on text-only coding agents</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Beyond disaggregation topology, always pair prefix-cache routing with <strong>hard TTL expiry alerts</strong> (<code>5</code>-minute vs. <code>1</code>-hour window regression monitoring) and strict multi-turn prefix session affinity: an unnoticed shortening of cluster KV retention, a poorly calibrated eviction policy during burst traffic, or round-robin stateless routing across workers triggers full-history recomputation and $O(N^2\Delta)$ RDMA saturation—costing far more dollar spend and tail latency than raw attention kernel tuning can recover. Likewise, validating agent tool schemas, pinning worker sticky-session hashes to session prefixes, and trimming volatile timestamps from system prompts prevents accidental prefix cache misses before KV eviction even begins—ensuring every cache hit reflects true saved prefill compute rather than an inflated denominator.</p>
+
+<p>For production agent stacks, stop celebrating <code>99%</code> cumulative hit rates: instrument and track uncached token volume, cache-creation burst ratios, peak cluster bandwidth utilization, and silent TTL expirations directly, compress quadratic multi-turn context growth early with Suffix Reuse and active compaction, and match every serving disaggregation choice (<code>Unified KV Pool PD</code> vs. <code>Superpod-only AFD</code> or heterogeneous <code>EPD</code> encoders) strictly to verified physical interconnect bandwidth and target tail-latency SLAs.</p>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Rulin Shao, Shannon Zejiang Shen, Luke Zettlemoyer, Pang Wei Koh et al., <em>Context Language Models</em>, <a href="https://arxiv.org/abs/2609.37725" target="_blank" rel="noopener">arXiv:2609.37725</a> (2026).</li>
+  <li>Guowei Liu, Hongming Li, Yaning Guo, Yanpeng Wang et al., <em>Revealing the Challenges of Attention-FFN Disaggregation for Modern MoE Models and Hardware Systems</em>, <a href="https://arxiv.org/abs/2602.09721" target="_blank" rel="noopener">arXiv:2602.09721</a> (2026).</li>
+  <li>StepFun Team, <em>Step-3 is Large yet Affordable: Model-system Co-design for Cost-effective Decoding</em>, <a href="https://arxiv.org/abs/2507.19427" target="_blank" rel="noopener">arXiv:2507.19427</a> (2025) &amp; <em>APE</em> (ICLR 2025).</li>
+  <li>FLA Community Serving Synthesis (<code>6-1/02-01</code>, <code>6-1/03-01</code>, <code>7-2/02-02</code>) (2026).</li>
+</ol>
+  </article>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026agentprefixcacheil,
+  title  = {{Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/agent-prefix-cache-illusion-and-disaggregation-roofline/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '99% 前缀缓存命中率为什么账单还是爆了：Agent 缓存幻觉与 PD/AFD/EPD 分离边界', en: 'Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines' };
+    var pills = { zh: '推理系统', en: 'Inference Systems' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Inference%20Systems&lang=zh', en: '../../?cat=llm-arch&topic=Inference%20Systems' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>
