@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261206b" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261206b" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206g" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206g" defer></script>
   <title>How Transformers Track Order Without RoPE: NoPE, Short Conv, and Gated Linear Attention · Feiyang Liu</title>
   <meta name="description" content="How causal masks induce implicit position in NoPE, depthwise conv1d locality, and Kimi Delta Attention&#x27;s chunkwise WY kernels.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206b">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206g">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "How Transformers Track Order Without RoPE: NoPE, Short Conv, and Gated Linear Attention", "alternativeHeadline": "拿掉 RoPE 之后模型如何感知语序：NoPE、因果短卷积与线性注意力", "description": "How causal masking induces implicit positional coordinates in NoPE, what local depthwise convolutions contribute, and how Kimi Delta Attention formulates gated rank-1 memory updates.", "datePublished": "2026-11-27T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/beyond-rope-nope-conv-kda/"}, "image": ["https://zaychikliu.github.io/assets/img/og/beyond-rope-nope-conv-kda.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["NoPE", "GDN", "KDA", "DeltaNet", "Linear Attention", "Short Conv"]}</script>
 </head>
 <body>
@@ -57,12 +57,12 @@
       </div>
     </div>
     <h1 id="post-title">How Transformers Track Order Without RoPE: NoPE, Short Conv, and Gated Linear Attention</h1>
-    <p class="post-meta" data-date-en="27 November 2026" data-date-zh="2026 年 11 月 27 日" data-updated-en="Updated Dec 6, 2026" data-updated-zh="更新于 2026 年 12 月 6 日" data-read-en="17 min read" data-read-zh="约 18 分钟"><time datetime="2026-11-27">27 November 2026</time> · Updated Dec 6, 2026 · 17 min read</p>
+    <p class="post-meta" data-date-en="27 November 2026" data-date-zh="2026 年 11 月 27 日" data-updated-en="Updated Dec 6, 2026" data-updated-zh="更新于 2026 年 12 月 6 日" data-read-en="20 min read" data-read-zh="约 21 分钟"><time datetime="2026-11-27">27 November 2026</time> · Updated Dec 6, 2026 · 20 min read</p>
     <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=NoPE" data-tag="NoPE">#NoPE</a> <a class="post-tag-pill" href="../../?tag=GDN" data-tag="GDN">#GDN</a> <a class="post-tag-pill" href="../../?tag=KDA" data-tag="KDA">#KDA</a> <a class="post-tag-pill" href="../../?tag=DeltaNet" data-tag="DeltaNet">#DeltaNet</a> <a class="post-tag-pill" href="../../?tag=Linear%20Attention" data-tag="Linear Attention">#Linear Attention</a> <a class="post-tag-pill" href="../../?tag=Short%20Conv" data-tag="Short Conv">#Short Conv</a></div>
     <aside class="tldr-card" lang="en" data-lang-content="en">
     <div class="tldr-head">Key Takeaways (TL;DR)</div>
     <ul>
-      <li>Causal Softmax alone induces absolute position coordinates in NoPE, though practical long-context recall pairs it with local layers or short convolutions.</li>
+      <li>Uniform causal attention with a distinguished BOS value produces explicit $1/(i+1)$ position coordinates in NoPE, though practical long-context recall pairs it with local layers or short convolutions.</li>
       <li>Depthwise causal <code>conv1d</code> <span class="math-paren">($k=4$)</span> restores sharp local n-gram structure at negligible FLOPs.</li>
       <li>KDA unifies channel-wise decay gates with DeltaNet rank-1 erasure via chunkwise WY DPLR kernels.</li>
     </ul>
@@ -70,7 +70,7 @@
     <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
     <div class="tldr-head">核心结论（TL;DR）</div>
     <ul>
-      <li>NoPE 仅靠下三角因果掩码与 Softmax 归一化就能构造显式位置计数，但有效窗口仍需混合局部注意力或短卷积补足。</li>
+      <li>NoPE 下仅靠均匀因果注意力配合独特的 BOS 值向量即可构造显式位置计数 $1/(i+1)$，但有效窗口仍需混合局部注意力或短卷积补足。</li>
       <li>因果深度可分离短卷积<span class="math-paren">（$k=4$）</span>以可忽略的 FLOPs 补充近邻 n-gram 局部归纳偏置。</li>
       <li>KDA 将在线最小二乘 Delta Rule 与通道级遗忘门结合，用 WY 分块实现 $O(T d^2)$ 硬件友好并行。</li>
     </ul>
@@ -83,6 +83,9 @@
       <li><a href="#zh-s2">2. 因果深度短卷积：低成本补足近邻语法</a></li>
       <li><a href="#zh-s3">3. 从累加干涉到 Delta 规则与 KDA 通道级更新</a></li>
       <li><a href="#zh-s4">4. 线性状态何时反超 KV Cache，以及工程落地边界</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 显存交叉点：线性状态何时小于 KV Cache？</a></li>
+      <li class="toc-sub"><a href="#zh-s4-2">4.2 Chunkwise WY 分块并行与数值稳定边界</a></li>
+      <li class="toc-sub"><a href="#zh-s4-3">4.3 高并发推理与 RL 部署的四个陷阱</a></li>
       <li><a href="#zh-s5">5. 延伸阅读</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
@@ -93,6 +96,9 @@
       <li><a href="#en-s2">2. Causal Depthwise Short Convolutions</a></li>
       <li><a href="#en-s3">3. From Memory Interference to Delta Rule and KDA</a></li>
       <li><a href="#en-s4">4. When Linear State Beats KV Cache—and Production Tradeoffs</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 Memory Crossover: When Linear State Is Smaller Than KV Cache</a></li>
+      <li class="toc-sub"><a href="#en-s4-2">4.2 Chunkwise WY Parallelism and Numerical Stability</a></li>
+      <li class="toc-sub"><a href="#en-s4-3">4.3 Four Serving and RL Pitfalls</a></li>
       <li><a href="#en-s5">5. Further Reading</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
@@ -105,6 +111,9 @@
       <li><a href="#zh-s2">2. 因果深度短卷积：低成本补足近邻语法</a></li>
       <li><a href="#zh-s3">3. 从累加干涉到 Delta 规则与 KDA 通道级更新</a></li>
       <li><a href="#zh-s4">4. 线性状态何时反超 KV Cache，以及工程落地边界</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 显存交叉点：线性状态何时小于 KV Cache？</a></li>
+      <li class="toc-sub"><a href="#zh-s4-2">4.2 Chunkwise WY 分块并行与数值稳定边界</a></li>
+      <li class="toc-sub"><a href="#zh-s4-3">4.3 高并发推理与 RL 部署的四个陷阱</a></li>
       <li><a href="#zh-s5">5. 延伸阅读</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
@@ -116,6 +125,9 @@
       <li><a href="#en-s2">2. Causal Depthwise Short Convolutions</a></li>
       <li><a href="#en-s3">3. From Memory Interference to Delta Rule and KDA</a></li>
       <li><a href="#en-s4">4. When Linear State Beats KV Cache—and Production Tradeoffs</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 Memory Crossover: When Linear State Is Smaller Than KV Cache</a></li>
+      <li class="toc-sub"><a href="#en-s4-2">4.2 Chunkwise WY Parallelism and Numerical Stability</a></li>
+      <li class="toc-sub"><a href="#en-s4-3">4.3 Four Serving and RL Pitfalls</a></li>
       <li><a href="#en-s5">5. Further Reading</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
@@ -134,11 +146,11 @@
 
 <p>进入自回归 <strong>Decoder</strong> 之后，下三角因果掩码打破了这一对称性：位置 $0$ 只能看到前缀 $\{0\}$，位置 $i$ 能看到前缀 $[0, i]$，每个后续位置看见的上下文集合都严格真包含前一个位置。不过，关于 NoPE 具体如何恢复出绝对位置坐标，<strong>Kazemnejad et al.（2023，定理 1）</strong> 揭示了一个与常见误解截然相反的构造——NoPE 计步<strong>并非</strong>靠某个注意力头对句首 <code>&lt;BOS&gt;</code> 打出很大的正分。</p>
 
-<p>不妨核对一下算术：假如某注意力头对 <code>&lt;BOS&gt;</code> 赋 logit $= 1$、其余位置全部赋 $0$，那么第 $i$ 个位置落在 <code>&lt;BOS&gt;</code> 上的注意力权重会变成 $\frac{e}{e + i}$，分母里夹杂着额外的常数项 $e$。定理 1 给出的真实构造恰恰令注意力头退化成<strong>全零打分</strong>（即 $q_i^\top k_j = 0$ 对所有前缀 $j \le i$ 成立）：经 Softmax 归一化后，第 $i$ 行的注意力权重均分为 $\alpha_{i,j} = \frac{1}{i+1}$；同时 Value 投影矩阵只为句首 <code>&lt;BOS&gt;</code> 写出特征 $v_0 = 1$、其余词元 $v_{j&gt;0} = 0$。于是每个位置对历史做加权平均时，输出自然变成：</p>
+<p>不妨核对一下算术：假如某注意力头对 <code>&lt;BOS&gt;</code> 赋 logit $= 1$、其余位置全部赋 $0$，那么第 $i$ 个位置落在 <code>&lt;BOS&gt;</code> 上的注意力权重会变成 $\frac{e}{e + i}$，分母里夹杂着额外的常数项 $e$。Kazemnejad 等人给出的是一条<strong>存在性构造（Existence Construction）</strong>——只要存在一组参数使注意力头退化成<strong>全零打分</strong>（即 $q_i^\top k_j = 0$ 对所有前缀 $j \le i$ 成立），经 Softmax 归一化后第 $i$ 行的注意力权重就会均分为 $\alpha_{i,j} = \frac{1}{i+1}$；再令 Value 投影只为区分出来的首词 <code>&lt;BOS&gt;</code> 写出特征 $v_0 = 1$、其余词元 $v_{j&gt;0} = 0$（注意这依赖 <code>&lt;BOS&gt;</code> 具有区别于正文的值向量——若所有词元 $v_j$ 完全相同，任何归一化因果平均都只返回同一常数而无法分辨前缀长度），加权平均的输出便正好是绝对位置倒数：</p>
 
 <p>$$o_i = \sum_{j=0}^i \alpha_{i,j} v_j = \frac{1}{i+1} \implies [o_0, o_1, o_2, o_3] = \Big[1,\; \frac{1}{2},\; \frac{1}{3},\; \frac{1}{4}\Big]$$</p>
 
-<p>后续的 LayerNorm 与 FFN 只需对单调序列 $[1, 1/2, 1/3, 1/4]$ 做非线性读取，就能在不用正余弦旋转的前提下还原绝对下标 $i$。围绕“如何在保住收敛速度的同时去掉或弱化 RoPE”，实践收敛出了三条具体路径：第一是按 <strong>3:1 局部 RoPE 滑窗 + 全局 NoPE</strong> 混排并结合文档内掩码（如 Cohere <code>RNoPE-SWA</code> 与 HuggingFace <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Smol Training Playbook</a> 中的 <strong>SmolLM3-3B</strong>）；第二是在全局 NoPE 层推理期引入对数温度缩放 $\mathrm{scale}(t) = 1 + s \log(1 + \lfloor t/\beta\rfloor)$（见于 <strong>Llama 4 iRoPE</strong> 与 <strong>Marin 535B</strong>，$s=0.1,\; \beta=8192$，对应苏剑林<a href="https://spaces.ac.cn/archives/8823" target="_blank" rel="noopener">《从熵不变性看 Attention 的 Scale 操作》</a>的熵缩放思路），防止长上下文下全局 Softmax 注意力方差被稀释；第三是 <strong>DroPE（Sakana AI, 2025）</strong>，预训练阶段把 RoPE 当作加速初期收敛的临时支架，训练完成后撤除 RoPE 并用不到 $1\%$ 的预算做轻量再校准以恢复零样本外推。</p>
+<p>后续的 LayerNorm 与 FFN 只需对单调序列 $[1, 1/2, 1/3, 1/4]$ 做非线性读取，就能证明因果解码器<strong>有能力</strong>在不借助正余弦旋转的前提下还原绝对下标 $i$（实训模型未必只靠单个纯零打分头实现，却由此确立了可表达性）。围绕“如何在保住收敛速度的同时去掉或弱化 RoPE”，实践收敛出了三条具体路径：第一是按 <strong>3:1 RoPE + NoPE</strong> 周期混排并结合文档内掩码（如 Cohere <code>RNoPE-SWA</code> 将局部 RoPE 滑窗与全局 NoPE 混排，而公开发布的 <strong>SmolLM3-3B</strong> 则在全部 36 层采用全注意力、每 4 层拿掉一次 RoPE，参见 HuggingFace <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Smol Training Playbook</a>）；第二是在全局 NoPE 层推理期引入对数温度缩放——例如 <strong>Llama 4 iRoPE</strong> 采用 $\mathrm{scale}(t) = 1 + 0.1 \log(1 + \lfloor t/8192\rfloor)$，而 <strong>Marin 535B</strong>（Larry Dial, 2026）在 65K–262K 扩展阶段对全局层采用平方乘子 $(1 + 0.1\ln(n/65536))^2$（两者均对应苏剑林<a href="https://spaces.ac.cn/archives/8823" target="_blank" rel="noopener">《从熵不变性看 Attention 的 Scale 操作》</a>的熵缩放思路），防止长上下文下全局 Softmax 注意力方差被稀释；第三是 <strong>DroPE（Sakana AI, 2025）</strong>，预训练阶段把 RoPE 当作加速初期收敛的临时支架，训练完成后撤除 RoPE 并用不到 $1\%$ 的预算做轻量再校准以恢复零样本外推。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -180,9 +192,9 @@
     <thead><tr><th>注意力形态</th><th>位置与掩码约束</th><th>是否需要衰减</th><th>代表做法与行为</th></tr></thead>
     <tbody>
       <tr><td><strong>纯 NoPE 因果全注意力</strong></td><td>下三角因果掩码</td><td>否（可选）</td><td>靠 $1/(i+1)$ 均分计步区分语序，但局部短语收敛较慢</td></tr>
-      <tr><td><strong>局部 RoPE SWA + 全局 NoPE</strong></td><td>局部滑窗 + 全局因果</td><td><strong>全局层零衰减</strong></td><td>SmolLM3 <code>3:1</code> / Llama 4 <code>iRoPE</code>，局部靠 RoPE、全局无衰减检索</td></tr>
-      <tr><td><strong>衰减线性注意力 + 全局 NoPE</strong></td><td>状态衰减 + 全局因果</td><td><strong>线性层需衰减</strong></td><td>Kimi Linear <code>3:1</code> KDA + NoPE MLA，线性层靠 $\alpha_t$ 防串扰</td></tr>
-      <tr><td><strong>无掩码双向 NoPE</strong></td><td>双向全可见</td><td><strong>禁止用于序列建模</strong></td><td>无论是否衰减均退化为置换等变集合映射</td></tr>
+      <tr><td><strong>局部/分段 RoPE + 全局 NoPE</strong></td><td>局部滑窗或全注意力 + 全局因果</td><td><strong>全局层零衰减</strong></td><td>Cohere <code>RNoPE-SWA</code> / SmolLM3-3B（全注意力 <code>3:1</code>）/ Llama 4 <code>iRoPE</code></td></tr>
+      <tr><td><strong>衰减线性注意力 + 全局 NoPE</strong></td><td>状态衰减 + 全局因果</td><td><strong>线性层需衰减</strong></td><td>Kimi Linear <code>3:1</code> KDA + NoPE <strong>MLA</strong>（Multi-Head Latent Attention，多头潜空间注意力），线性层靠 $\alpha_t$ 防串扰</td></tr>
+      <tr><td><strong>无掩码双向 NoPE</strong></td><td>双向全可见</td><td><strong>禁止用于序列建模</strong></td><td><strong>在不含距离相关衰减时</strong>严格退化为置换等变集合映射</td></tr>
     </tbody>
   </table>
 </div>
@@ -191,7 +203,7 @@
 
 <h2 id="zh-s2">2. 因果深度短卷积：低成本补足近邻语法<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
 
-<p>在 Mamba、Qwen3-Next（GDN）、Kimi Linear（KDA）、Marin 535B 与 DeepSeek Engram 的序列混合器周围，普遍搭配了核宽 $k = 4$ 的<strong>因果深度一维短卷积（Causal Depthwise Conv1D）</strong>。它在计算图中的摆放位置非常讲究：Mamba 与 <strong>Qwen3-Next GDN</strong> 将短卷积置于<strong>线性投影之后</strong>的 $Q, K, V$ 分支内部（<code>Linear → Conv → SiLU</code>）；而 <strong>Marin 535B</strong> 则只对键投影 $W_K$、注意力输出与 MoE 输出施加 <code>SConv(k=4)</code>，跳过 $W_V$ 以免模糊值向量细节。Zeyuan Allen-Zhu（2025）在 <strong>Canon Layers</strong>（将因果短卷积当作相邻词元间的水平残差连接）的受控实验表明，加上短卷积后纯 NoPE 模型的短距语法能追近 RoPE，也能明显缩窄简化版 GLA 与 GDN 之间的差距——不过在大规模单跳精确键值回查上，有限状态线性层依然存在容量上限。</p>
+<p>在 Mamba、Qwen3-Next（GDN）、Kimi Linear（KDA）、Marin 535B 与 DeepSeek Engram 的序列混合器周围，普遍搭配了核宽 $k = 4$ 的<strong>因果深度一维短卷积（Causal Depthwise Conv1D）</strong>。它在计算图中的摆放位置非常讲究：<strong>Mamba v1</strong> 没有 $Q, K, V$ 分支，而是把短卷积施加在输入扩维投影 <code>in_proj</code> 之后（<code>in_proj → Conv1D → SiLU</code>），<strong>先完成局部滤波再通过参数投影 <code>x_proj</code> 映射出状态空间参数</strong>；<strong>Qwen3-Next GDN</strong> 与 <strong>Kimi Linear KDA</strong> 则把 <code>Conv1D → SiLU</code> 置于线性投影之后、递归更新之前的 $Q, K, V$ 分支内部（其中 $Q, K$ 随后接 $L_2$ 归一化）；而 <strong>Marin 535B</strong> 则只对键投影 $W_K$、注意力输出与 MoE 输出施加短因果卷积 <code>SConv(k=4)</code>，跳过 $W_V$ 以免模糊值向量细节。Zeyuan Allen-Zhu（2025）在 <strong>Canon Layers</strong>（将因果短卷积当作相邻词元间的水平残差连接）的受控实验表明，加上短卷积后纯 NoPE 模型的短距语法能追近 RoPE，也能明显缩窄简化版 <strong>GLA（Gated Linear Attention，门控线性注意力）</strong> 与 GDN 之间的差距——不过在大规模单跳精确键值回查上，有限状态线性层依然存在容量上限。</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -201,7 +213,7 @@
   <figcaption><strong>图 2</strong>：Canon Layers 在 Transformer 子层 A/B/C/D 处引入因果一维卷积水平残差连接（<a href="https://arxiv.org/abs/2512.17351" target="_blank" rel="noopener">arXiv:2512.17351</a>）。（原论文 Allen-Zhu, 2025, Fig. 6）</figcaption>
 </figure>
 
-<p>细看 Allen-Zhu 的结构图，右侧 <code>A / B / C / D</code> 标出了水平因果移位（<code>shift=1, shift=2</code>）可插入的四个子层节点——即注意力与 MLP 各自的入口之前（<code>A, C</code>）和线性投影内部（<code>B, D</code>），像音乐里的卡农（Canon）声部一样把前序词元延迟叠加进来；左侧红字强调的残差形式 $h' = h + \mathrm{causal\_conv1d}_w(h)$ 能显著加速训练，且最反直觉的实证发现写在左上角：<strong>哪怕把卷积核权重 $w_0, w_1, w_2, w_3 \in \mathbb{R}^m$ 固定为不可训练的随机值（<code>random fixed</code>），依然能取得相当可观的增益</strong>。</p>
+<p>细看 Allen-Zhu 的结构图，右侧 <code>A / B / C / D</code> 标出了水平因果移位（<code>shift=1, shift=2</code>）可插入的四个子层节点——即注意力与 MLP 各自的入口之前（<code>A, C</code>）和线性投影内部（<code>B, D</code>），像音乐里的卡农（Canon）声部一样把前序词元延迟叠加进来；左侧红字强调的残差形式 $h' = h + \mathrm{causal\_conv1d}_w(h)$ 能显著加速训练，且最反直觉的实证发现写在左上角：<strong>哪怕把卷积核权重 $w_0, w_1, w_2, w_3 \in \mathbb{R}^d$ 固定为不可训练的随机值（<code>random fixed</code>），依然能取得相当可观的增益</strong>。</p>
 
 <p>术语上需要严格区分<strong>深度卷积（Depthwise Conv1D）</strong>与<strong>深度可分离卷积（DSConv）</strong>：Mamba/GDN/KDA 内部采用的是纯<strong>深度卷积</strong>，每个通道各自维护一条长度 $k$ 的滤波器而暂不跨通道交互，仅需 <strong>$k \cdot d$</strong> 参数；若再拼上一层 $1\times 1$ 逐点线性映射<span class="math-paren">（$d^2$）</span>才构成完整的 <strong>DSConv</strong><span class="math-paren">（$k\cdot d + d^2$）</span>。以 $d=512, k=3$ 对照参数规模即可看出差异：</p>
 
@@ -219,13 +231,11 @@
 
 <p>为什么现代稠密与 MoE 大模型仍保留 SwiGLU FFN 而不改用 DSConv？一方面，$1\times 1$ 逐点混合与现有 $W_Q/W_K/W_V/W_O$ 和 SwiGLU 功能重叠，而深度卷积本身算术强度极低、在 GPU 上严格<strong>受限于 HBM 带宽</strong>，且推理时必须在每层额外维护长度为 $k-1$ 的滑动状态缓存。另一方面，针对 $Q, K, V$ 分支的消融实验一致表明：<strong>拿掉 $K$ 分支上的短卷积掉点最严重</strong>（这也解释了为何 Marin 535B 优先保住 $W_K$ 上的 <code>SConv</code> 而跳过 $W_V$）。尽管参数量微乎其微，带宽受限的独立短卷积核仍会引入不可忽略的发射与访存税，促使部分后续工作尝试将局部移位吸收进状态递推内部。</p>
 
-<p>从谱系上看，短卷积与深度可分离卷积（DSConv）早在大语言模型流行前就已在视觉与语音骨干里完成了工程定型：MobileNet（2017）和 EfficientNet（2019）用 <code>3×3</code> / <code>5×5</code> 深度卷积配 <code>1×1</code> 逐点投影大幅压低计算密度，ConvNeXt（2022）把它放大到 <code>7×7</code>，Conformer（2020）则直接把自注意力与因果 DSConv 串进语音编码器块中。为了直观感受极简 <code>k=3</code> 因果短卷积为何能做短语重写，考虑词元序列 <code>[&quot;不&quot;, &quot;好&quot;, &quot;吃&quot;]</code>、前序卷积核权重 <code>[0.2, 0.6, 0.2]</code> 略偏重“吃”与“好”时的单通道两步计算：当步 $t=1$ 滑过 <code>[&quot;不&quot;, &quot;好&quot;, &quot;吃&quot;]</code> 得到强负面特征 <code>8.0</code>，步 $t=2$ 右移一格滑过 <code>[&quot;好&quot;, &quot;吃&quot;, ...]</code>配以更偏重“好”的权重 <code>[0.1, 0.8, 0.1]</code> 时输出即跌至 <code>4.0</code>——仅仅 3 个标量权重就把相邻字词的局部修饰关系写进了当前表征，而无需动用任何 $O(T^2)$ 注意力头。</p>
-
-<p>为严守自回归生成不能窥视右侧未来词的因果约束，深度短卷积在序列左端先补齐 $k-1$ 个零向量再做滑窗：</p>
+<p>从谱系上看，短卷积与深度可分离卷积（DSConv）早在大语言模型流行前就已在视觉与语音骨干里完成了工程定型：MobileNet（2017）和 EfficientNet（2019）用 <code>3×3</code> / <code>5×5</code> 深度卷积配 <code>1×1</code> 逐点投影大幅压低计算密度，ConvNeXt（2022）把它放大到 <code>7×7</code>，Conformer（2020）则直接把自注意力与因果 DSConv 串进语音编码器块中。为严守自回归生成不能窥视右侧未来词的因果约束，深度短卷积在序列左端先补齐 $k-1$ 个零向量再做滑窗：</p>
 
 <p>$$y_t = \sum_{j=0}^{k-1} w_j \odot x_{t-j}$$</p>
 
-<p>取单通道核宽 $k = 4$、滤波器权重 $w = [0.5, 0.3, 0.15, 0.05]$、输入序列 $x = [2, 4, 6, 8]$ 进行手算：左侧补三个零构成 $[0, 0, 0, 2, 4, 6, 8]$ 后，$t=1$ 位置仅看见自身<span class="math-paren">（$0.5 \times 2 = 1.0$）</span>；推进到 $t=4$ 时，卷积直接把过去四个词元的加权局部上下文 $0.5 \times 8 + 0.3 \times 6 + 0.15 \times 4 + 0.05 \times 2 = \mathbf{6.5}$ 熔进当前向量，而未来的 $x_5$ 完全落在因果截止线之外。这一极小前置滤波帮后续注意力分担了固定短语与局部词法搭配，避免了全局机制从零摸索近邻相关性。</p>
+<p>用一个极简 <code>k=3</code> 因果短卷积手算同时看清<strong>左补零</strong>与<strong>词序敏感性</strong>：取词元序列 <code>[&quot;不&quot;, &quot;好&quot;, &quot;吃&quot;]</code>（长度 3），2 通道输入为 $x_1 = [10, 2]$、$x_2 = [8, 4]$、$x_3 = [6, 6]$，非对称卷积核取 $w^{(1)} = [0.1, 0.3, 0.6]$ 与 $w^{(2)} = [0.5, 0.3, 0.2]$（按 <code>[t-2, t-1, t]</code> 排列）。左端补 $k-1=2$ 个零后，第 1 步 <code>&quot;不&quot;</code> 仅看见自身（通道 1 为 $0.6\times 10 = \mathbf{6.0}$，通道 2 为 $0.2\times 2 = \mathbf{0.4}$）；滑窗推进到第 3 步 <code>&quot;吃&quot;</code> 时，通道 1 算得 $0.1\times 10 + 0.3\times 8 + 0.6\times 6 = \mathbf{7.0}$，通道 2 算得 $0.5\times 2 + 0.3\times 4 + 0.2\times 6 = \mathbf{3.4}$。若把首尾对调为 $[6, 6], [8, 4], [10, 2]$，第 3 步输出立即跳变为 $\mathbf{9.0}$ 与 $\mathbf{4.6}$——仅靠 3 个非对称标量权重，就在完全屏蔽未来词 $x_4$ 的同时分清了局部语序。</p>
 
 <hr>
 
@@ -237,7 +247,7 @@
 
 <p>$$S k_j = \sum_{i=1}^t v_i (k_i^\top k_j) = v_j + \underbrace{\sum_{i \neq j} (k_i^\top k_j)\, v_i}_{\text{非正交串扰误差}}$$</p>
 
-<p>只有在全部历史键向量两两正交的前提下，串扰项才会归零；然而在 $d_k$ 维欧氏空间中，最多只能容纳 $d_k$ 个两两正交向量。一旦上下文长度 $t &gt; d_k$（通常 $d_k = 128$），新老键向量必然发生夹角重叠，过时记忆持续污染后续读写。</p>
+<p>要想对<strong>任意</strong>写入的值向量都保证零串扰，历史键向量必须两两正交（特定值向量下非正交项虽可能偶然抵消，例如两条重合键写入相反值，但无法作为通用容量保证）；然而在 $d_k$ 维欧氏空间中，最多只能容纳 $d_k$ 个两两正交向量。一旦上下文长度 $t &gt; d_k$（通常 $d_k = 128$），新老键向量必然发生夹角重叠，过时记忆持续污染后续读写。</p>
 
 <p><strong>DeltaNet（Yang et al., 2024）</strong>（作者技术博客见 <a href="https://sustcsonglin.github.io/blog/2024/deltanet-1/" target="_blank" rel="noopener"><code>deltanet-1</code></a> 与 <a href="https://sustcsonglin.github.io/blog/2024/deltanet-2/" target="_blank" rel="noopener"><code>deltanet-2</code></a>）把线性记忆更新重新刻画成<strong>针对当前键-值回归误差 $\mathcal{L}_t(S) = \frac{1}{2}\|S k_t - v_t\|_2^2$ 的一步在线最小二乘梯度下降</strong>：</p>
 
@@ -246,11 +256,11 @@
 S_t &= S_{t-1}\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top
 \end{aligned}$$</p>
 
-<p>括号里的秩一修正因子 $(I - \beta_t k_t k_t^\top)$ 相当于先把当前记忆在方向 $k_t$ 上保存的旧关联投影并擦除，再把新值 $v_t$ 以步长 $\beta_t$ 写入。<strong>Gated DeltaNet（GDN）</strong> 在最外侧加入标量遗忘因子 $\alpha_t \in (0, 1)$ 做全局缩放，而 <strong>KDA（Kimi Delta Attention, Kimi Team, 2025）</strong> 进一步把单一标量衰减细化为<strong>沿 $d_k$ 维逐通道独立的衰减向量 $\alpha_t \in (0, 1)^{d_k}$</strong>；两者均对 $q_t, k_t$ 施加 $L_2$ 单位化，并在矩阵读出后经过 <code>RMSNorm</code> 与输出门控 $g_t$ 再做投影：</p>
+<p>括号里的 $(I - \beta_t k_t k_t^\top)$ 是对单位阵的<strong>秩一修正（Rank-1 Modification）</strong>：当 $k_t$ 取单位向量时，它在一般 $\beta_t$ 下沿 $k_t$ 方向缩放 $1 - \beta_t$，<strong>仅当 $\beta_t = 1$ 时才退化为向正交补空间 $k_t^\perp$ 的正交投影</strong>，先把当前记忆在方向 $k_t$ 上保存的旧关联擦除，再把新值 $v_t$ 以步长 $\beta_t$ 写入。<strong>Gated DeltaNet（GDN）</strong> 在最外侧加入标量遗忘因子 $\alpha_t \in (0, 1)$ 做全局缩放，而 <strong>KDA（Kimi Delta Attention, Kimi Team, 2025）</strong> 进一步把单一标量衰减细化为<strong>沿 $d_k$ 维逐通道独立的衰减向量 $\alpha_t \in (0, 1)^{d_k}$</strong>；两者均先让投影后的 $q_t, k_t$ 经过因果短卷积与 $\mathrm{SiLU}$ 再做 $L_2$ 单位化（$v_t$ 亦经短卷积与 $\mathrm{SiLU}$），最后把矩阵读出 $S_t q_t$ 送入 <code>RMSNorm</code> 与输出门控 $g_t$ 并经 $W_O$ 左乘输出（按列向量惯例写为 $W_O(\cdot)$）：</p>
 
 <p>$$\begin{aligned}
-S_t &= S_{t-1}\,\mathrm{Diag}(\alpha_t)\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top, \\
-q_t &= \frac{W_Q x_t}{\|W_Q x_t\|_2},\quad k_t = \frac{W_K x_t}{\|W_K x_t\|_2},\quad y_t = \big(g_t \odot \mathrm{RMSNorm}(S_t q_t)\big) W_O
+\tilde{q}_t &= \mathrm{SiLU}(\mathrm{ShortConv}(W_Q x_t)), \quad q_t = \frac{\tilde{q}_t}{\|\tilde{q}_t\|_2}, \quad \tilde{k}_t = \mathrm{SiLU}(\mathrm{ShortConv}(W_K x_t)), \quad k_t = \frac{\tilde{k}_t}{\|\tilde{k}_t\|_2}, \\
+S_t &= S_{t-1}\,\mathrm{Diag}(\alpha_t)\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top, \qquad y_t = W_O\big(g_t \odot \mathrm{RMSNorm}(S_t q_t)\big)
 \end{aligned}$$</p>
 
 <figure class="tb-figure tb-paper-fig">
@@ -271,29 +281,37 @@ q_t &= \frac{W_Q x_t}{\|W_Q x_t\|_2},\quad k_t = \frac{W_K x_t}{\|W_K x_t\|_2},\
   <figcaption><strong>图 4</strong>：Kimi Linear 的 N:1（3:1）KDA 与 MLA 混合 MoE 层排布及 KDA 内部结构（<a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a>）。（原论文 Kimi Team, 2025, Fig. 3）</figcaption>
 </figure>
 
-<p>把上面两张模块解剖图并排对照，能看清从 GDN 到 KDA 的几处关键工程微调：</p>
+<p>把上面两张模块解剖图并排对照，能看清从 GDN 到 KDA 的三处关键工程微调：</p>
 
-<ul>
-  <li><strong>宏观排布与 FFN 面板</strong>：GDN 原图左侧展示了与 SWA 混排的 <code>GDN-H1</code>（GDN + SWA）及 <code>GDN-H2</code>（Mamba2 + GDN + SWA）两种混合调度；而 Kimi Linear 左侧采用 <code>N:1</code>（<code>3:1</code>）<code>KDA + MLA</code> 交替，且右上角把普通 MLP 替换成了带有共享专家（<code>Shared Expert</code>）与路由专家（<code>Routed Expert</code>）的 MoE 层。</li>
-  <li><strong>核心门控与输出通道差异</strong>：在 GDN 右侧块中，$q, k$ 走 <code>Linear -&gt; Conv -&gt; SiLU -&gt; L2</code>、$v$ 走 <code>Linear -&gt; Conv -&gt; SiLU</code>，$\alpha, \beta$ 直接经线性层产生标量门控，<code>Gated Delta Rule</code> 经 <code>Norm</code> 后由一条 <strong>SiLU 门控支路</strong>（蓝色圆圈）相乘输出；而在 KDA 右下角块中，逐通道衰减 $\alpha$ 改由一个<strong>低秩沙漏瓶颈（先降维再升维）加 Sigmoid <span class="math-paren">($\sigma$)</span></strong> 生成，$\beta$ 与输出门控 $g_t$ 同样改用 <strong>Sigmoid <span class="math-paren">($\sigma$)</span> 门控</strong>（输出门控也带低秩瓶颈），且三条门控支路都不经过短卷积。</li>
-</ul>
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>对比维度</th><th>Gated DeltaNet（GDN）</th><th>Kimi Delta Attention（KDA）</th></tr></thead>
+    <tbody>
+      <tr><td><strong>混合排布与 MLP</strong></td><td>左图与滑窗 SWA（<code>GDN-H1</code>）或 Mamba2+SWA（<code>GDN-H2</code>）混排</td><td>左侧按 <code>3:1</code> 交替 <code>KDA + NoPE MLA</code>，右上角改用 <code>Shared + Routed</code> MoE</td></tr>
+      <tr><td><strong>前端与门控结构</strong></td><td>$q,k$ 走 <code>Linear→Conv→SiLU→L2</code>，$v$ 省去 <code>L2</code>；$\alpha,\beta$ 为线性标量</td><td>同款 <code>Conv→SiLU</code> 前端；$\beta_t$ 与低秩 $g_t$ 改用 <strong>Sigmoid <span class="math-paren">($\sigma$)</span></strong>（门控支路不走短卷积）</td></tr>
+      <tr><td><strong>遗忘衰减 $\alpha_t$</strong></td><td>标量衰减 $\alpha_t \in (0,1)$</td><td>细化为逐通道向量 $\alpha_t = \exp(-\exp(A_{\log}) \odot \mathrm{softplus}(W_\uparrow W_\downarrow x_t + b))$（$A_{\log}$ 为可学习对数衰减基准；Kimi Linear §4 实式而非图 3 简画的红 $\sigma$）</td></tr>
+    </tbody>
+  </table>
+</div>
 
 <div class="tb-callout is-intuition">
   <span class="tb-callout-label">直觉</span>
-  <p><strong>直觉：KDA 的键方向 $k_t$ 如何决定与更新？</strong> 实际网络里的 $k_t = W_K x_t / \|W_K x_t\|_2$ 并非对齐到固定的标准坐标轴，而是由预训练学出的<strong>斜交寻址方向（Learned Oblique Addressing）</strong>——不同词元会在 $\mathbb{R}^{d_k}$ 单位球面上落到各自偏好的方向上，只擦除与当前 $k_t$ 共线的分量。这里务必区分两个时间轴：<strong>推理前向期间</strong>投影矩阵 $W_K, W_V, W_Q$ 完全冻结，模型只通过 Delta 规则逐词修改快权重状态矩阵 $S_t$；<strong>训练优化期间</strong>反向传播才去更新 $W_K, W_V, W_Q$ 以及产生 $\alpha_t, \beta_t$ 的线性层。</p>
+  <p><strong>直觉：KDA 的键方向 $k_t$ 如何决定与更新？</strong> 实际网络里的 $k_t = \mathrm{SiLU}(\mathrm{ShortConv}(W_K x_t)) / \|\cdot\|_2$ 并非对齐到固定的标准坐标轴，而是由预训练学出的<strong>斜交寻址方向（Learned Oblique Addressing）</strong>——不同词元会在 $\mathbb{R}^{d_k}$ 单位球面上落到各自偏好的方向上，只擦除与当前 $k_t$ 共线的分量。这里务必区分两个时间轴：<strong>推理前向期间</strong>投影矩阵 $W_K, W_V, W_Q$ 完全冻结，模型只通过 Delta 规则逐词修改快权重状态矩阵 $S_t$；<strong>训练优化期间</strong>反向传播才去更新 $W_K, W_V, W_Q$、短卷积核以及产生 $\alpha_t, \beta_t$ 的投影层。</p>
 </div>
 
-<p>此外，对键向量强制施加 $L_2$ 单位化<span class="math-paren">（$\|k_t\|_2 = 1$）</span>还有一个关键的代数含义：算子 $(I - \beta_t k_t k_t^\top)$ 对正交于 $k_t$ 的向量特征值为 $+1$，而沿着 $k_t$ 方向的特征值为 $1 - \beta_t$。当写入步长落在 $\beta_t \in (0, 1]$ 时，特征值 $1 - \beta_t \in [0, 1)$ 表现为纯收缩遗忘；而当允许 $\beta_t \in (1, 2]$ 时，特征值变为<strong>负值</strong>，特别是 $\beta_t = 2$ 时 $(I - 2 k_t k_t^\top)$ 成为标准的 <strong>Householder 反射矩阵</strong>（特征值 $-1$）。正如 DeltaProduct（Siems et al., 2025）所分析的，负特征值赋予了状态矩阵做符号翻转与置换的能力，是纯线性递归突破 $\mathrm{TC}^0$ 衰减局限、完成复杂状态跟踪（State Tracking）的关键。不过工程上也存在明显边界：若把擦除与写入解耦成非对称形式 $(I - w_t k_t^\top)$ 且两者未对齐，或在 <code>bf16</code> 下累乘，$\|I - w_t k_t^\top\|_2$ 可能大于 $1$ 并在长序列上指数放大引发 <code>NaN</code>；同时在已经包含周期性全局全注意力层的混合模型里，常规语言建模指标下放开 $\beta_t \in (1, 2]$ 有时与 $\beta_t \in (0, 1]$ 差异有限，收益主要体现在专门的状态跟踪评测上。</p>
+<p>此外，对键向量强制施加 $L_2$ 单位化<span class="math-paren">（$\|k_t\|_2 = 1$）</span>还有一个关键的代数含义：算子 $(I - \beta_t k_t k_t^\top)$ 对正交于 $k_t$ 的向量特征值为 $+1$，而沿着 $k_t$ 方向的特征值为 $1 - \beta_t$。当写入步长落在 $\beta_t \in (0, 1]$ 时，特征值 $1 - \beta_t \in [0, 1)$ 表现为纯收缩遗忘；而当允许 $\beta_t \in (1, 2]$ 时，特征值变为<strong>负值</strong>，特别是 $\beta_t = 2$ 时 $(I - 2 k_t k_t^\top)$ 成为标准的 <strong>Householder 反射矩阵</strong>（特征值 $-1$）。正如 DeltaProduct（Siems et al., 2025）所分析的，负特征值赋予了状态矩阵做符号翻转与置换的能力，是纯线性递归突破常数深度阈值电路类 $\mathrm{TC}^0$（详见《<a href="/blog/2026/why-transformers-can-loop/?lang=zh">Transformer 为什么能循环：残差流子空间与计算深度边界</a>》）衰减局限、完成复杂状态跟踪（State Tracking）的关键。不过工程上也存在明显边界：若把对称修正拆成非对称形式 $(I - w_t k_t^\top)$ 且未控范数，举一个最简反例——只要出现 $w_t = -k_t$<span class="math-paren">（$\|k_t\|_2 = 1$）</span>，就有 $(I - w_t k_t^\top) k_t = (I + k_t k_t^\top) k_t = 2k_t$，连乘 $n$ 步便会沿 $k_t$ 放大 $2^n$ 倍并迅速引发 <code>NaN</code>（而对称形式 $I - \beta_t k_t k_t^\top$ 在 $\beta_t \in [0, 2]$ 时谱范数恒 $\le 1$）；同时在已经包含周期性全局全注意力层的混合模型里，常规语言建模指标下放开 $\beta_t \in (1, 2]$ 有时与 $\beta_t \in (0, 1]$ 差异有限，收益主要体现在专门的状态跟踪评测上。</p>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">数值验证</span>
-  <p><strong>2×2 状态手算示例</strong>：设第 1 列键 $k_{\text{loc}} = [1, 0]^\top$ 记录位置属性 <code>10</code>（“北京”），第 2 列键 $k_{\text{job}} = [0, 1]^\top$ 记录职业属性 <code>8</code>（“医生”），初始矩阵 $S_0 = \mathrm{diag}(10, 8)$。现新词元到来，将位置改写为“上海”并带有参数 $\alpha_t = [0.5, 0.9]^\top$、$k_t = [1, 0]^\top$、$v_t = [2, 6]^\top$、$\beta_t = 1$：</p>
+  <p><strong>2×2 状态手算示例</strong>：设第 1 列键 $k_{\text{loc}} = [1, 0]^\top$ 记录位置属性 <code>10</code>（“北京”），第 2 列键 $k_{\text{job}} = [0, 1]^\top$ 记录职业属性 <code>8</code>（“医生”），初始矩阵 $S_0 = \mathrm{diag}(10, 8)$。现新词元到来，将位置改写为“上海”并带有参数 $\alpha_t = [0.5, 0.9]^\top$、$k_t = [1, 0]^\top$、$\beta_t = 1$，并携带一个 2 维新值载荷 $v_t = [2, 6]^\top$（独立于第 2 列“医生”的旧值）：</p>
   <ol>
     <li><strong>通道级遗忘</strong>：$S' = S_0\,\mathrm{Diag}(\alpha_t) = \mathrm{diag}(5.0,\; 7.2)$；</li>
-    <li><strong>沿着 $k_t$ 做秩一擦除</strong>：$S'(I - k_t k_t^\top) = \mathrm{diag}(0,\; 7.2)$，清零旧属性 <code>北京</code> 而不扰动正交的 <code>医生</code>（保留 <code>7.2</code>）；</li>
-    <li><strong>外积覆盖写入</strong>：$S_1 = \mathrm{diag}(0, 7.2) + v_t k_t^\top = \begin{pmatrix}2 & 0\\6 & 7.2\end{pmatrix}$。此时用 $q=[1,0]^\top$ 查位置返回 $[2, 6]^\top$，用 $q=[0,1]^\top$ 查职业返回 $[0, 7.2]^\top$，两路互不干扰。</li>
+    <li><strong>沿着 $k_t$ 做秩一擦除</strong>：$S'(I - k_t k_t^\top) = \mathrm{diag}(0,\; 7.2)$，清零第 1 列旧属性 <code>北京</code> 而不扰动正交的第 2 列 <code>医生</code>（保留 <code>7.2</code>）；</li>
+    <li><strong>外积覆盖写入</strong>：$S_1 = \mathrm{diag}(0, 7.2) + v_t k_t^\top = \begin{pmatrix}2 & 0\\6 & 7.2\end{pmatrix}$。此时用 $q=[1,0]^\top$ 查第 1 列返回新写入的载荷 $[2, 6]^\top$，用 $q=[0,1]^\top$ 查第 2 列返回 $[0, 7.2]^\top$，两路互不干扰。</li>
   </ol>
 </div>
+
+<p>把上述三步代数流转（通道衰减 $\to$ 秩一擦除 $\to$ 外积写入）画到 $2\times 2$ 状态矩阵上，可以一目了然看到正交列如何避免互串：</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -357,6 +375,8 @@ q_t &= \frac{W_Q x_t}{\|W_Q x_t\|_2},\quad k_t = \frac{W_K x_t}{\|W_K x_t\|_2},\
 
 <h2 id="zh-s4">4. 线性状态何时反超 KV Cache，以及工程落地边界<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
 
+<h3 id="zh-s4-1">4.1 显存交叉点：线性状态何时小于 KV Cache？<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
+
 <p>定常大小的状态矩阵在硬件访存上虽具备解耦上下文长度的 $O(1)$ Decode 优势，却并不在任意短序列上都比缓存 $K, V$ 更省显存。<strong>在同精度口径下</strong>对照单层单头容量即可算出准确交叉点：取 $d_k = d_v = 128$ 时，单个矩阵状态 $S_t$ 固定占据 $128 \times 128 = 16{,}384$ 个数值；而缓存 1 个 token 的键值对在 MHA 下占据 $2 \times 128 = 256$ 个数值，因此只有当序列长度 <strong>$N &gt; 64$ tokens</strong> 时，矩阵状态才会小于常规 MHA 缓存；而如果对手是当前主流的 <strong>8:1 GQA</strong>（每 8 个 Q 头共用 1 组 KV），由于每 8 个计算头只有 1 份共享 KV，同精度下的状态体积交汇点直接延后到 <strong>$N &gt; 512$ tokens</strong>。若进一步把生产部署中常见的<strong>数据类型差</strong>算进来（线性状态 $S_t$ 须用 <code>fp32</code> 4 字节保存，而 KV Cache 通常为 <code>bf16</code> 2 字节），实际显存打平拐点还会再翻一倍，分别推迟到 <strong>$N &gt; 128$（MHA）</strong> 与 <strong>$N &gt; 1{,}024$（8:1 GQA）</strong>。</p>
 
 <p>将常见序列混合器并列对照，各自的结构代价与算子特征如下：</p>
@@ -368,16 +388,18 @@ q_t &= \frac{W_Q x_t}{\|W_Q x_t\|_2},\quad k_t = \frac{W_K x_t}{\|W_K x_t\|_2},\
       <tr><td><strong>Softmax Full Attn</strong></td><td>RoPE / NoPE</td><td>$O(N)$ 随上下文线性增长</td><td>无损回查，FlashAttention 极快，长文受 KV 带宽限制</td></tr>
       <tr><td><strong>纯累加线性注意力</strong></td><td>无 / 位置嵌入</td><td>$O(d_k d_v)$ 恒定大小</td><td>一旦 $N &gt; d_k$ 迅速出现正交键串扰，精确检索退化</td></tr>
       <tr><td><strong>GLA / Mamba-2</strong></td><td>标量/对角衰减</td><td>$O(d_k d_v)$ 恒定大小</td><td>按步衰减遗忘但缺少定向擦除因子，难以覆写同键旧值</td></tr>
-      <tr><td><strong>GDN / KDA</strong></td><td>通道衰减 + 秩一</td><td>$O(d_k d_v)$ · 同精度 $&gt;512$ 省于 GQA</td><td>定向键-值覆写；需 WY 分块并行与 <code>fp32</code> 状态累加</td></tr>
+      <tr><td><strong>GDN / KDA</strong></td><td>通道衰减 + 秩一</td><td>$O(d_k d_v)$ · 同精度 $&gt;512$ 省于 GQA</td><td>定向键-值覆写；需 <strong>WY（Bischof–Van Loan 块 Householder 表示）</strong>分块并行与 <code>fp32</code> 状态累加</td></tr>
     </tbody>
   </table>
 </div>
 
+<h3 id="zh-s4-2">4.2 Chunkwise WY 分块并行与数值稳定边界<a class="heading-anchor" href="#zh-s4-2" aria-label="复制小节链接">#</a></h3>
+
 <p>即便在超长文本下跨过了显存拐点，实际把 KDA 或 GDN 接入大模型底座仍需权衡以下三项核心架构与数值约束：</p>
 
 <ol>
-  <li><strong>固定状态容量与混合排布</strong>：把 <code>(H, d_k, d_v, dtype)</code> 具体代进去即可看清尺度——例如 1.4B 规模的<strong>单层 GDN</strong> 若取 $H = 8$ 头、$d_k = d_v = 128$ 并按 <code>bf16</code>（2 字节）保存，单层矩阵状态占 $8 \times 128 \times 128 \times 2 = 256\text{ KiB}$（加上 $k-1=3$ 的 <code>Conv1D</code> 滚动缓存合共 <strong>$\approx 300\text{ KB}$</strong>，按 <code>fp32</code> 则为 $512\text{ KiB}$），对比 $128\text{K}$ 上下文动辄数百 MB 的 KV 极小；但受限于固定槽位容量，处理多跳或精确键值回溯时仍需周期插层全注意力（如 Kimi Linear 的 <strong>3:1 KDA + NoPE MLA</strong>）。</li>
-  <li><strong>非对角转移与 Chunkwise WY 分块并行</strong>：传统标量递推可直接用 $O(L \log L)$ 并行前缀扫描，但 DeltaNet 的转移矩阵 $(I - \beta_t k_t k_t^\top)$ 是<strong>非对角且跨步不交换</strong>的 $d \times d$ 矩阵，朴素 Parallel Scan 会退化至 $O(L d^3)$。硬件高效实现（参见 <a href="https://github.com/fla-org/flash-linear-attention" target="_blank" rel="noopener">Flash Linear Attention</a>）将按行堆叠的块内张量 $Q, K \in \mathbb{R}^{C \times d_k}$ 与 $V \in \mathbb{R}^{C \times d_v}$ 写成 <strong>Chunkwise WY 表示</strong>，把块内串行依赖收拢为求解单位下三角系统 $T$，同时把累计通道衰减 $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$ 对称拆分进 $(Q \odot \Gamma)(K / \Gamma)^\top$：</li>
+  <li><strong>固定状态容量与混合排布</strong>：把 <code>(H, d_k, d_v, dtype)</code> 具体代进去即可看清尺度——例如 1.4B 规模的<strong>单层 GDN</strong> 若取 $H = 8$ 头、$d_k = d_v = 128$，单层矩阵状态在 <code>bf16</code>（2 B）下占 $8 \times 128 \times 128 \times 2 = 256\text{ KiB}$，加上 $q, k, v$ 三路各 $k-1=3$ 步的 <code>Conv1D</code> 滚动缓存（$3 \times 3 \times 8 \times 128 \times 2 = 18\text{ KiB}$），<strong>全 <code>bf16</code> 共 <code>274 KiB</code></strong>（若矩阵与卷积缓存全按 <code>fp32</code> 存则为 <strong><code>548 KiB</code></strong>；若矩阵用 <code>fp32</code> 而卷积缓存用 <code>bf16</code> 则为 <strong><code>530 KiB</code></strong>），对比 $128\text{K}$ 上下文动辄数百 MB 的 KV 极小；但受限于固定槽位容量，处理多跳或精确键值回溯时仍需周期插层全注意力（如 Kimi Linear 的 <strong>3:1 KDA + NoPE MLA</strong>）。</li>
+  <li><strong>非对角转移与 Chunkwise WY 分块并行</strong>：传统标量递推可直接用 $O(L \log L)$ 并行前缀扫描，但 DeltaNet 的转移矩阵 $(I - \beta_t k_t k_t^\top)$ 是<strong>非对角且跨步不交换</strong>的 $d \times d$ 矩阵，朴素并行扫描直接复合稠密矩阵会退化至 $O(L d^3)$（而逐词串行秩一更新每步成本为 $O(d_k d_v)$）。硬件高效实现（参见 <a href="https://github.com/fla-org/flash-linear-attention" target="_blank" rel="noopener">Flash Linear Attention</a>）借鉴 Bischof 与 Van Loan（1987）的 <strong>WY 分块表示（Chunkwise WY Representation）</strong>，将第 3 节的列向量改按行堆叠为块内矩阵 $Q, K \in \mathbb{R}^{C \times d_k}$ 与 $V \in \mathbb{R}^{C \times d_v}$，同时定义累积衰减矩阵 $\Gamma \in \mathbb{R}^{C \times d_k}$（其中第 $t$ 行 $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$，块末衰减向量为 $\Gamma_C \in \mathbb{R}^{d_k}$）。注意到核心代换恒等式 $\big[(Q \odot \Gamma)(K / \Gamma)^\top\big]_{ij} = q_i^\top \mathrm{Diag}(\Gamma_i / \Gamma_j) k_j$ 把跨词元通道衰减直接折算进单次矩阵乘，求解 $C\times C$ 单位下三角系统 $T$ 即可：</li>
 </ol>
 
 <p>$$\begin{aligned}
@@ -387,16 +409,7 @@ O_{\text{intra}} &= (Q \odot \Gamma) S_0^\top + \Big(\big((Q \odot \Gamma)(K / \
 S_C &= \Big(S_0\big(I - W^\top(K/\Gamma)\big) + U^\top(K/\Gamma)\Big)\mathrm{Diag}(\Gamma_C)
 \end{aligned}$$</p>
 
-<p>这既把块内计算全部规约为 Tensor Core 友好的矩阵乘，也直接解释了下文 <code>K / Γ</code> 缩放的由来。</p>
-
-<ol start="3">
-  <li><strong>多级精度累积漂移</strong>：块内三角求逆与上下文并行归约不仅在 <code>bf16</code> 下会漂移，生产环境中甚至连 <code>TF32</code> 累加也会随长度累积误差（如 <a href="https://github.com/fla-org/flash-linear-attention/pull/1180" target="_blank" rel="noopener">FLA PR #1180</a> 修复的 KDA 上下文并行 TF32 精度漂移缺陷），核心状态仍须维持 <code>fp32</code> 精度。</li>
-</ol>
-
-<div class="tb-callout is-calc">
-  <span class="tb-callout-label">数值验证</span>
-  <p><strong>边界：块内 <code>K / Γ</code> 数值溢出与 <code>safe gate</code> 下界</strong> 在上面的 $(Q \odot \Gamma)(K / \Gamma)^\top$ 分解里，由于需要计算 <code>K / Γ</code>（其中 $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$），一旦某段内衰减率过强（$\log\alpha$ 过于偏负），$\Gamma$ 迅速下溢趋近于 0，$1/\Gamma$ 就会瞬间爆表。因此工程内核常对门控施加 <strong><code>safe gate</code> 下界<span class="math-paren">（$\log \alpha_t \ge -5$）</span></strong> 并配合 <strong><code>chunk = 16</code></strong> 的短分块长度：在最坏情况下，单块内的最大倒数放大倍数为 $1 / e^{-5 \times 16} = e^{80} \approx \mathbf{5.5 \times 10^{34}}$，恰好落在 <strong><code>fp32</code> 与 <code>bf16</code> 浮点表示上限（$\approx 3.4 \times 10^{38}$，因两者共享 8 位指数）之内</strong>——但<strong>在最大有限值仅为 $65{,}504 \approx e^{11.09}$ 的 <code>fp16</code> 下则会严重溢出</strong>；而若直接把分块拉大到 32 而不做子块重锚定或移位，最坏缩放飙升至 $e^{160}$，哪怕在 <code>fp32</code>/<code>bf16</code> 下也会立刻溢出为 <code>NaN</code>。</p>
-</div>
+<p>取一个 <strong>2 词元手算切片<span class="math-paren">（$C=2$）</span></strong>就能一眼看清三角求逆 $T = (I+L)^{-1}$ 从何而来：设 $S_0 = 0$、$\alpha_1=\alpha_2=\mathbf{1}$、$\beta_1=\beta_2=1$，写入非正交单位键 $k_1 = [1, 0]^\top, v_1 = [2, 0]^\top$ 与 $k_2 = [0.6, 0.8]^\top, v_2 = [0, 2]^\top$（重叠 $k_2^\top k_1 = 0.6$）。第 1 步写出 $S_1 = v_1 k_1^\top = \big(\begin{smallmatrix} 2 & 0 \\ 0 & 0 \end{smallmatrix}\big)$；第 2 步写入前必须先读出 $S_1 k_2 = 0.6 v_1 = [1.2, 0]^\top$ 并扣掉，因此第 2 步真正叠进状态的净修正向量是 $u_2 = v_2 - 0.6 v_1 = [-1.2, 2]^\top$。对照 WY 公式：$L_{21} = k_2^\top k_1 = 0.6$，下三角求逆 $T = (I+L)^{-1} = \big(\begin{smallmatrix} 1 & 0 \\ -0.6 & 1 \end{smallmatrix}\big)$，乘以 $V$ 正好给出 $U = TV = \big(\begin{smallmatrix} 2 & 0 \\ -1.2 & 2 \end{smallmatrix}\big)$，且 $U^\top K = \big(\begin{smallmatrix} 1.28 & -0.96 \\ 1.20 & 1.60 \end{smallmatrix}\big) = S_2$。这既把块内串行依赖收拢进一次小矩阵三角求解与 Tensor Core 矩阵乘，也直接解释了下文 <code>K / Γ</code> 缩放的由来。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -441,14 +454,23 @@ S_C &= \Big(S_0\big(I - W^\top(K/\Gamma)\big) + U^\top(K/\Gamma)\Big)\mathrm{Dia
 
       <rect class="tz-node" x="612" y="58" width="162" height="62" rx="9"/>
       <text class="tz-label" x="693" y="81" text-anchor="middle" font-size="10.2" font-weight="600">④ 跨块状态传递 S_C</text>
-      <text class="tz-mono" x="693" y="102" text-anchor="middle" font-size="9.2">S(I−WᵀK/Γ)+UᵀK/Γ</text>
+      <text class="tz-mono" x="693" y="102" text-anchor="middle" font-size="9.2">(S(I−WᵀK/Γ)+UᵀK/Γ)Diag(Γ_C)</text>
 
       <rect class="tz-inner" x="26" y="132" width="748" height="28" rx="7"/>
-      <text class="tz-sub" x="400" y="150" text-anchor="middle" font-size="9.3">把 O(Ld³) 非交换递推转化为块内 C×C 求逆 + 硬件友好的块内/块间 GEMM（safe gate log α ≥ −5 防 1/Γ 溢出）</text>
+      <text class="tz-sub" x="400" y="150" text-anchor="middle" font-size="9.3">把朴素稠密矩阵扫描 O(Ld³) 转化为块内 C×C 求逆与硬件友好 GEMM（可选 safe gate 防溢出）</text>
     </svg>
   </div>
-  <figcaption><strong>图 6</strong>：KDA Chunkwise WY 分块并行数据流：C×C 下三角求逆、Tensor Core 块内乘与块间状态传递。</figcaption>
+  <figcaption><strong>图 6</strong>：KDA Chunkwise WY 分块并行数据流：C×C 下三角求逆、Tensor Core 块内乘与带 Diag(Γ_C) 块间状态传递。</figcaption>
 </figure>
+
+<ol start="3">
+  <li><strong>多级精度累积漂移</strong>：需要把状态存储、乘法输入精度与累加器精度分开来看。块内三角求逆与上下文并行归约在 <code>bf16</code> 下会漂移，而在超长上下文并行合并时，采用 <strong>TF32 乘法输入精度配 FP32 累加</strong> 仍会随长度累积误差——因此上游 <a href="https://github.com/fla-org/flash-linear-attention/pull/1180" target="_blank" rel="noopener">FLA PR #1180</a> 在跨块仿射状态合并路径中引入了选择性的 <code>tf32x3</code> 点积输入精度（累加器仍为 FP32，且并未把全内核所有乘法一律改为 FP32），同时在生产部署中保持核心递推状态以 <code>fp32</code> 存储。</li>
+</ol>
+
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">数值验证</span>
+  <p><strong>边界：块内 <code>K / Γ</code> 数值溢出与可选 <code>safe gate</code> 配置</strong> 在上面的 $(Q \odot \Gamma)(K / \Gamma)^\top$ 分解里，由于需要计算 <code>K / Γ</code>（其中 $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$），一旦某段内衰减率过强（$\log\alpha$ 过于偏负），$\Gamma$ 迅速下溢趋近于 0，$1/\Gamma$ 就会瞬间爆表。注意 <a href="https://github.com/fla-org/flash-linear-attention/blob/main/fla/ops/kda/chunk.py" target="_blank" rel="noopener">FLA KDA 内核</a> 默认暴露 <code>safe_gate=False</code> 与 <code>lower_bound=None</code>；只有当每步对数门控受下界 $\log \alpha_t \ge -5$ 约束——无论是由调用方直接传入有界门控，还是在融合门控路径下显式传入 <code>use_gate_in_kernel=True, safe_gate=True, lower_bound=-5</code>——并走 <strong><code>subchunk = 16</code></strong> 的有界门控 Tensor Core 快路径（区别于外层块大小 <code>64</code>）时，最坏倒数放大才受控在 $1 / e^{-5 \times 16} = e^{80} \approx \mathbf{5.5 \times 10^{34}}$——恰好落在 <strong><code>fp32</code> 与 <code>bf16</code> 浮点表示上限（$\approx 3.4 \times 10^{38}$，因两者共享 8 位指数）之内</strong>，却已在最大有限值仅为 $65{,}504 \approx e^{11.09}$ 的 <code>fp16</code> 下严重溢出；若未分离子块而直接把有效跨度拉到 32，最坏缩放飙升至 $e^{160} &gt; 3.4\times 10^{38}$，哪怕在 <code>fp32</code>/<code>bf16</code> 下也会溢出为 <strong><code>+inf</code>（正无穷）</strong>，并在随后的 <code>0 * inf</code> 或 <code>inf - inf</code> 中传播出 <strong><code>NaN</code></strong>。</p>
+</div>
 
 <p>下面这段自包含的 PyTorch 脚本同时验证两件事：第一，逐词 KDA 通道级递推与上述 <strong>Chunkwise WY + $(Q \odot \Gamma)(K / \Gamma)^\top$</strong> 分块形式在随机状态与 $C=16$ 分块下数值严格等价；第二，打印 <code>exp(80)</code> 核对它相对 <code>fp16</code> 与 <code>fp32</code> 上限的量级：</p>
 
@@ -482,21 +504,23 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
 <span class="tok-bi">print</span>(<span class="tok-str">&quot;O/S diff OK; exp(80):&quot;</span>, f<span class="tok-str">&quot;{math.exp(80):.2e}&quot;</span>)</code></pre>
 </div>
 
-<p>最后，把线性注意力推向高并发线上推理与强化学习（RL）时，还有四类最容易踩中的服务陷阱。按 $H = 32, d_k = d_v = 128$ 的 <code>fp32</code> 状态计算，单层 KDA 占 $2\text{ MiB}$，<strong>69 层 KDA 合共 $138\text{ MiB}$</strong>；对照 24 层全注意力（<code>12–27 KiB/token</code>），单份全栈快照等价于 <strong>~5.2K–11.8K tokens</strong> 的全注意力 KV：</p>
+<h3 id="zh-s4-3">4.3 高并发推理与 RL 部署的四个陷阱<a class="heading-anchor" href="#zh-s4-3" aria-label="复制小节链接">#</a></h3>
+
+<p>最后，把线性注意力推向高并发线上推理与强化学习（RL）时，还有四类最容易踩中的服务陷阱。以一组典型的 93 层混合模型规格为例：按 $H = 32, d_k = d_v = 128$ 的 <code>fp32</code> 状态计算，单层 KDA 占 $2\text{ MiB}$，<strong>69 层 KDA 合共 $138\text{ MiB}$</strong>；若搭配 24 层全注意力（按具体 GQA/MLA 配置约占 <code>12–27 KiB/token</code>），单份全栈快照就等价于 <strong>~5.2K–11.8K tokens</strong> 的全注意力 KV：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
     <thead><tr><th>生产维度</th><th>全注意力基线表现</th><th>线性注意力 / 混合架构线上陷阱与应对</th></tr></thead>
     <tbody>
       <tr><td><strong>推理低比特量化</strong></td><td>普遍可原生启用 <code>fp8</code> KV Cache</td><td>矩阵状态在 <code>bf16</code> 下极易数值漂移或坍缩，通常必须保留 <strong><code>fp32</code> 状态</strong>（或极谨慎的 <code>bf16 + NoPE</code> 调优）</td></tr>
-      <tr><td><strong>Prefix Cache 粒度</strong></td><td>PagedAttention 按小页切片复用</td><td>状态复用需对齐定时落盘的完整检查点；如 69 层 KDA（$138\text{ MiB}$+）配 24 层全注意力时，<strong>单份检查点约等价 ~5.2K–11.8K+ token 的全注意力 KV</strong></td></tr>
-      <tr><td><strong>投机解码回滚</strong></td><td>截断尾部 KV 指针即可零成本回退</td><td>拒绝草稿词元时旧状态已被覆写；<strong>ReplaySSM</strong>（<code>arXiv:2610.13778</code>）改存“检查点 + 近期输入缓冲”，使回滚退化为移动缓冲指针</td></tr>
+      <tr><td><strong>Prefix Cache 粒度</strong></td><td>PagedAttention 按小页切片复用</td><td>需对齐整栈状态快照的固定断点，无法像 PagedAttention 那样按 16-token 细页逐段复用</td></tr>
+      <tr><td><strong>投机解码回滚</strong></td><td>截断尾部 KV 指针即可零成本回退</td><td>拒绝草稿词元时旧状态已被覆写；<strong>ReplaySSM</strong>（<code>arXiv:2610.13778</code>）改存“检查点 + 近期输入缓冲”以支持对 <strong>SSM（State Space Model，状态空间模型）</strong> 与线性层回滚</td></tr>
       <tr><td><strong>On-Policy RL 与收敛</strong></td><td>训练/推理均为标准 Attention 内核</td><td>Prefill 分块核与 Decode 递推核的有限精度差异会放大训练-采样偏差；此外纯 NoPE/线性模型偶发无限复读循环，前沿架构也呈现向 <strong>Linear + Sparse Attention</strong> 融合的趋势</td></tr>
     </tbody>
   </table>
 </div>
 
-<p>综合这四项边界，纯线性递归很难单独替代 Softmax 注意力；真正能兼顾长文吞吐与精确检索的主流甜点，依然是以 <strong><code>3:1</code> 或 <code>5:1</code> 交错排布的 KDA/GDN + 周期性 NoPE MLA</strong>，前提是推理引擎能把定长状态快照与 <code>fp32</code> 累加闭环接稳。</p>
+<p>纯线性递归很难单独替代 Softmax 注意力；在 Kimi Linear（§5.2 Table 1，对比了 <code>0:1, 1:1, 3:1, 7:1, 15:1</code>）的消融中，兼顾长文吞吐与精确检索的主流配置是按 <strong><code>3:1</code> 交错排布的 KDA + 周期性 NoPE MLA</strong>，前提是推理引擎能把定长状态快照与 <code>fp32</code> 累加闭环接稳。</p>
 
 <hr>
 
@@ -522,10 +546,10 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
   <li>Songlin Yang, Jan Kautz, Ali Hatamizadeh (2024). <em>Gated Delta Networks: Improving Mamba2 with Delta Rule</em> (GDN). <a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a></li>
   <li>Bowen Yang et al. (2025). <em>Rope to Nope and Back Again: A New Hybrid Attention Strategy</em> (<code>RNoPE-SWA</code>). <a href="https://arxiv.org/abs/2501.18795" target="_blank" rel="noopener">arXiv:2501.18795</a></li>
   <li>Julien Siems et al. (2025). <em>DeltaProduct: Improving State-Tracking in Linear RNNs via Householder Products</em>. <a href="https://arxiv.org/abs/2502.10297" target="_blank" rel="noopener">arXiv:2502.10297</a></li>
-  <li>HuggingFaceTB (2025). <em>SmolLM3 &amp; Smol Training Playbook</em> (<code>3:1</code> RNoPE-SWA). <a href="https://huggingface.co/blog/smollm3" target="_blank" rel="noopener">SmolLM3 Blog</a> / <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Playbook</a></li>
+  <li>HuggingFaceTB (2025). <em>SmolLM3 &amp; Smol Training Playbook</em> (<code>3:1</code> RoPE/NoPE, full attention). <a href="https://huggingface.co/blog/smollm3" target="_blank" rel="noopener">SmolLM3 Blog</a> / <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Playbook</a></li>
   <li>Meta AI (2025). <em>The Llama 4 Herd</em> (<code>iRoPE</code>). <a href="https://ai.meta.com/blog/llama-4-multimodal-intelligence/" target="_blank" rel="noopener">Meta Blog</a> · 熵缩放参见苏剑林 <a href="https://spaces.ac.cn/archives/8823" target="_blank" rel="noopener">8823</a></li>
   <li>Qwen Team (2025). <em>Qwen3-Next: Towards Ultimate Training &amp; Inference Efficiency</em> (<code>GDN + Gated Attention</code>). <a href="https://qwen.ai/blog?id=4074cca80393150c248e508aa62983f9cb7d27cd" target="_blank" rel="noopener">Qwen Blog</a></li>
-  <li>Marin Team / OpenAthena (2025). <em>Marin 535B Architecture</em>. <a href="https://openathena.ai/blog/marin-535b-architecture/" target="_blank" rel="noopener">OpenAthena Blog</a></li>
+  <li>Larry Dial (2026). <em>Marin 535B Architecture</em>. <a href="https://openathena.ai/blog/marin-535b-architecture/" target="_blank" rel="noopener">OpenAthena Blog</a></li>
   <li>Kimi Team (2025). <em>Kimi Linear: An Expressive, Efficient Attention Architecture</em> (KDA). <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a></li>
   <li>Sakana AI (2025). <em>DroPE: Extending the Context of Pretrained LLMs by Dropping Their Positional Embeddings</em>. <a href="https://arxiv.org/abs/2512.12167" target="_blank" rel="noopener">arXiv:2512.12167</a></li>
   <li>Zeyuan Allen-Zhu (2025). <em>Physics of Language Models: Part 4.1, Architecture Design and the Magic of Canon Layers</em>. <a href="https://arxiv.org/abs/2512.17351" target="_blank" rel="noopener">arXiv:2512.17351</a></li>
@@ -551,11 +575,11 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
 
 <p>Inside an autoregressive <strong>decoder</strong>, the lower-triangular causal mask forces position $i$ to observe prefix $[0, i]$—a strict superset of everything visible at position $i - 1$. How a decoder turns that nested prefix structure into explicit numerical coordinates is often misdescribed as assigning a high score to <code>&lt;BOS&gt;</code>.</p>
 
-<p>Suppose an attention head assigned logit $1$ to <code>&lt;BOS&gt;</code> and $0$ elsewhere; after Softmax, the <code>&lt;BOS&gt;</code> weight at position $i$ would be $\frac{e}{e + i}$, carrying a non-uniform offset. Instead, <strong>Kazemnejad et al. (2023, Theorem 1)</strong> showed that NoPE encodes positions using <strong>all-zero attention logits</strong> ($q_i^\top k_j = 0$ across all $j \le i$). Every position produces strictly uniform weights $\alpha_{i,j} = \frac{1}{i+1}$, paired with a Value projection emitting $v_0 = 1$ at <code>&lt;BOS&gt;</code> and $v_{j&gt;0} = 0$ everywhere else. Taking the weighted average directly returns reciprocal position coordinates:</p>
+<p>Suppose an attention head assigned logit $1$ to <code>&lt;BOS&gt;</code> and $0$ elsewhere; after Softmax, the <code>&lt;BOS&gt;</code> weight at position $i$ would be $\frac{e}{e + i}$, carrying a non-uniform offset. Instead, <strong>Kazemnejad et al. (2023, Theorem 1)</strong> provide an <strong>existence construction</strong>: there exists a parameterization using <strong>all-zero attention logits</strong> ($q_i^\top k_j = 0$ across all $j \le i$) so every position produces uniform weights $\alpha_{i,j} = \frac{1}{i+1}$, paired with a Value projection emitting a distinguished $v_0 = 1$ at <code>&lt;BOS&gt;</code> and $v_{j&gt;0} = 0$ everywhere else (this distinguished <code>&lt;BOS&gt;</code> value is essential—if all tokens emitted identical values, any causal normalized average would return that constant regardless of length). Taking the weighted average directly returns reciprocal position coordinates:</p>
 
 <p>$$o_i = \sum_{j=0}^i \alpha_{i,j} v_j = \frac{1}{i+1} \implies [o_0, o_1, o_2, o_3] = \Big[1,\; \frac{1}{2},\; \frac{1}{3},\; \frac{1}{4}\Big]$$</p>
 
-<p>Subsequent normalization and FFN layers easily read those monotone values to recover token indices without rotary embeddings. Frontier designs have turned this property into three concrete recipes: (1) interleaving <strong>3:1 local RoPE sliding windows with global NoPE</strong> plus intra-document masking, validated by Cohere (<code>RNoPE-SWA</code>) and Hugging Face's <strong>SmolLM3-3B</strong> (see the <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Smol Training Playbook</a>); (2) applying inference-time logarithmic query scaling $\mathrm{scale}(t) = 1 + s \log(1 + \lfloor t/\beta\rfloor)$ <span class="math-paren">($s=0.1, \beta=8192$)</span> in global NoPE layers—used in <strong>Llama 4 iRoPE</strong> and <strong>Marin 535B</strong> (paralleling Su's <a href="https://spaces.ac.cn/archives/8823" target="_blank" rel="noopener">entropy-invariance scaling</a>) to keep Softmax entropy sharp across 100K+ prefixes; and (3) <strong>DroPE</strong> (Sakana AI, 2025), which treats RoPE strictly as pretraining scaffolding, drops it afterwards, and recalibrates for under $1\%$ of pretraining compute to recover zero-shot length extrapolation.</p>
+<p>Subsequent normalization and FFN layers can read those monotone values to recover token indices without rotary embeddings—establishing expressivity in principle (even if trained networks spread position tracking across multiple heads). Frontier designs have turned NoPE into three concrete recipes: (1) interleaving <strong>3:1 RoPE with global NoPE</strong> plus intra-document masking, validated by Cohere (<code>RNoPE-SWA</code>, pairing local RoPE sliding windows with global NoPE) and Hugging Face's <strong>SmolLM3-3B</strong> (which uses <strong>full attention across all 36 layers</strong> while omitting RoPE every fourth layer; see the <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Smol Training Playbook</a>); (2) applying inference-time logarithmic query scaling in global NoPE layers—<strong>Llama 4 iRoPE</strong> uses $\mathrm{scale}(t) = 1 + 0.1\log(1 + \lfloor t/8192\rfloor)$, whereas <strong>Marin 535B</strong> (Larry Dial, 2026) uses the squared multiplier $(1 + 0.1\ln(n/65536))^2$ on global layers in its 65K–262K extension (both paralleling Su's <a href="https://spaces.ac.cn/archives/8823" target="_blank" rel="noopener">entropy-invariance scaling</a>) to keep Softmax entropy sharp across long prefixes; and (3) <strong>DroPE</strong> (Sakana AI, 2025), which treats RoPE strictly as pretraining scaffolding, drops it afterwards, and recalibrates for under $1\%$ of pretraining compute to recover zero-shot length extrapolation.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -597,9 +621,9 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
     <thead><tr><th>Attention Variant</th><th>Masking &amp; Position</th><th>Decay Needed?</th><th>Practical Role &amp; Behavior</th></tr></thead>
     <tbody>
       <tr><td><strong>Pure Causal NoPE</strong></td><td>Lower-triangular causal mask</td><td>No (optional)</td><td>Recovers order via $1/(i+1)$ averaging; slower local convergence</td></tr>
-      <tr><td><strong>Local RoPE SWA + Global NoPE</strong></td><td>Sliding window + global causal</td><td><strong>Zero decay</strong></td><td>SmolLM3 <code>3:1</code> / Llama 4 <code>iRoPE</code>: local RoPE handles syntax, global NoPE stays unpenalized</td></tr>
-      <tr><td><strong>Decay Linear + Global NoPE</strong></td><td>State decay + global causal</td><td><strong>Decay in linear</strong></td><td>Kimi Linear <code>3:1</code> KDA + NoPE MLA: $\alpha_t$ prevents state cross-talk</td></tr>
-      <tr><td><strong>Bidirectional NoPE</strong></td><td>Unmasked bidirectional</td><td><strong>Forbidden</strong></td><td>Collapses into a permutation-equivariant set map regardless of decay</td></tr>
+      <tr><td><strong>3:1 RoPE + Global NoPE</strong></td><td>Sliding window or full attn + causal</td><td><strong>Zero decay</strong></td><td>Cohere <code>RNoPE-SWA</code>, SmolLM3-3B (36L full attn), Llama 4 <code>iRoPE</code></td></tr>
+      <tr><td><strong>Decay Linear + Global NoPE</strong></td><td>State decay + global causal</td><td><strong>Decay in linear</strong></td><td>Kimi Linear <code>3:1</code> KDA + NoPE <strong>MLA</strong> (Multi-Head Latent Attention): $\alpha_t$ prevents state cross-talk</td></tr>
+      <tr><td><strong>Bidirectional NoPE</strong></td><td>Unmasked bidirectional</td><td><strong>Forbidden</strong></td><td>Collapses to a permutation-equivariant set map <strong>unless a distance-dependent decay is added</strong></td></tr>
     </tbody>
   </table>
 </div>
@@ -608,7 +632,7 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
 
 <h2 id="en-s2">2. Causal Depthwise Short Convolutions<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
 
-<p>Across Mamba, Qwen3-Next (GDN), Kimi Linear (KDA), Marin 535B, and DeepSeek Engram, lightweight <strong>Causal Depthwise Conv1D</strong> blocks (typically kernel width $k = 4$) handle short-range lexical coupling. Placement inside the block varies deliberately: Mamba and <strong>Qwen3-Next GDN</strong> insert <code>Conv1D → SiLU</code> directly <strong>after the linear projections</strong> on $Q, K, V$, whereas <strong>Marin 535B</strong> applies <code>SConv(k=4)</code> selectively to Keys <span class="math-paren">($W_K$)</span>, Attention output, and MoE output while omitting $W_V$ to avoid blurring value details. Controlled studies on horizontal Conv1D residual connections (<strong>Canon Layers</strong>, Zeyuan Allen-Zhu, 2025) further show that short local convolutions allow pure NoPE models to match RoPE syntax and narrow much of the gap between simpler GLA and GDN—while reiterating that fixed-state linear layers still hit a ceiling on exact single-hop retrieval at scale.</p>
+<p>Across Mamba, Qwen3-Next (GDN), Kimi Linear (KDA), Marin 535B, and DeepSeek Engram, lightweight <strong>Causal Depthwise Conv1D</strong> blocks (typically kernel width $k = 4$) handle short-range lexical coupling. Placement inside the block varies deliberately: <strong>Mamba v1</strong> has no $Q, K, V$ branches and applies <code>Conv1D → SiLU</code> to the expanded stream after the input projection (<code>in_proj</code>) and <strong>before</strong> the state-space parameter projection (<code>x_proj</code>); <strong>Qwen3-Next GDN</strong> and <strong>Kimi Linear KDA</strong> apply <code>Conv1D → SiLU</code> inside the projected $Q, K, V$ branches ahead of recurrence (with $L_2$ normalization on $Q, K$); whereas <strong>Marin 535B</strong> applies short causal convolution <code>SConv(k=4)</code> selectively to Keys <span class="math-paren">($W_K$)</span>, Attention output, and MoE output while omitting $W_V$ to avoid blurring value details. Controlled studies on horizontal Conv1D residual connections (<strong>Canon Layers</strong>, Zeyuan Allen-Zhu, 2025) further show that short local convolutions allow pure NoPE models to match RoPE syntax and narrow much of the gap between simpler <strong>GLA (Gated Linear Attention)</strong> and GDN—while reiterating that fixed-state linear layers still hit a ceiling on exact single-hop retrieval at scale.</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -618,7 +642,7 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
   <figcaption><strong>Figure 2</strong>: Canon Layers inserting causal 1D convolution horizontal residual connections across Transformer sublayers A/B/C/D (<a href="https://arxiv.org/abs/2512.17351" target="_blank" rel="noopener">arXiv:2512.17351</a>). (Source: Allen-Zhu, 2025, Fig. 6)</figcaption>
 </figure>
 
-<p>Inspecting the diagram highlights three concrete details: on the right, points <strong><code>A / B / C / D</code></strong> mark the four sublayer insertion sites around Attention (<code>A</code> before QKV, <code>B</code> inside) and MLP (<code>C</code> before MLP, <code>D</code> inside) where horizontal causal links (<code>shift=1, shift=2</code>) blend neighboring tokens like a musical canon; on the left, the residual link $h' = h + \mathrm{causal\_conv1d}_w(h)$ is flagged in red for accelerating training, alongside the striking empirical finding at top-left that <strong>even <code>random fixed</code> weights $w_0, w_1, w_2, w_3 \in \mathbb{R}^m$ are already highly effective</strong>.</p>
+<p>Inspecting the diagram highlights three concrete details: on the right, points <strong><code>A / B / C / D</code></strong> mark the four sublayer insertion sites around Attention (<code>A</code> before QKV, <code>B</code> inside) and MLP (<code>C</code> before MLP, <code>D</code> inside) where horizontal causal links (<code>shift=1, shift=2</code>) blend neighboring tokens like a musical canon; on the left, the residual link $h' = h + \mathrm{causal\_conv1d}_w(h)$ is flagged in red for accelerating training, alongside the striking empirical finding at top-left that <strong>even <code>random fixed</code> weights $w_0, w_1, w_2, w_3 \in \mathbb{R}^d$ are already highly effective</strong>.</p>
 
 <p>Terminology deserves precision here: <strong>Depthwise Conv1D</strong> applies one independent $k$-tap filter per channel costing only <strong>$k \cdot d$</strong> parameters, whereas a full <strong>Depthwise Separable Conv1D (DSConv)</strong> follows that depthwise step with a $1\times 1$ pointwise linear mix costing $k \cdot d + d^2$. Comparing parameter budgets at $d=512, k=3$ makes the gap clear:</p>
 
@@ -636,13 +660,11 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
 
 <p>Why do standard dense and MoE LLMs keep SwiGLU FFNs rather than replacing them with DSConv? The $1\times 1$ pointwise mixing step duplicates channel work already done by $W_Q/W_K/W_V/W_O$ and SwiGLU, while depthwise conv itself has very low arithmetic intensity, stays <strong>HBM-bandwidth bound</strong>, and requires carrying a <strong>rolling <code>k-1</code> conv cache</strong> per layer at inference time. Across $Q, K, V$ ablations, <strong>dropping the short conv on $K$ hurts most</strong> (explaining Marin 535B's choice to keep <code>SConv</code> on $W_K$ while skipping $W_V$). Even though its parameter footprint is tiny, launching bandwidth-bound short-conv kernels adds noticeable runtime overhead—prompting several newer state-space designs to explore removing standalone conv layers altogether.</p>
 
-<p>Architecturally, depthwise separable convolutions (DSConv) were battle-tested outside LLMs well before KDA or Mamba: MobileNet (2017) and EfficientNet (2019) paired <code>3×3</code> or <code>5×5</code> depthwise kernels with <code>1×1</code> pointwise projections, ConvNeXt (2022) scaled that template to <code>7×7</code>, and Conformer (2020) interleaved causal DSConv blocks directly with self-attention for speech. To see why a <code>k=3</code> causal short conv can rewrite local phrase polarity on the fly, track the 3-token window <code>[&quot;not&quot;, &quot;good&quot;, &quot;food&quot;]</code>: at step $t=1$, weights <code>[0.2, 0.6, 0.2]</code> aggregate the window into a strong negative polarity scalar <code>8.0</code>, whereas shifting one step right with weights <code>[0.1, 0.8, 0.1]</code> collapses the scalar to <code>4.0</code>—encoding local negation composition with three scalars and zero $O(T^2)$ attention heads.</p>
-
-<p>Padding $k - 1$ zeros on the left preserves strict causality:</p>
+<p>Architecturally, depthwise separable convolutions (DSConv) were battle-tested outside LLMs well before KDA or Mamba: MobileNet (2017) and EfficientNet (2019) paired <code>3×3</code> or <code>5×5</code> depthwise kernels with <code>1×1</code> pointwise projections, ConvNeXt (2022) scaled that template to <code>7×7</code>, and Conformer (2020) interleaved causal DSConv blocks directly with self-attention for speech. Padding $k - 1$ zeros on the left preserves strict causality:</p>
 
 <p>$$y_t = \sum_{j=0}^{k-1} w_j \odot x_{t-j}$$</p>
 
-<p>Checking a single-channel trace with $k=4$, weights $w = [0.5, 0.3, 0.15, 0.05]$, and sequence $x = [2, 4, 6, 8]$: padding three left zeros yields $[0, 0, 0, 2, 4, 6, 8]$. Position $t=1$ reads only itself <span class="math-paren">($0.5 \times 2 = 1.0$)</span>, while $t=4$ folds the trailing four-token window into $0.5 \times 8 + 0.3 \times 6 + 0.15 \times 4 + 0.05 \times 2 = \mathbf{6.5}$, with $x_5$ strictly blocked by causality. This lightweight front-end absorbs fixed multi-word expressions and local syntax before global linear memory or NoPE attention engages.</p>
+<p>One compact <code>k=3</code> example illustrates both left zero-padding and order sensitivity: map <code>[&quot;not&quot;, &quot;good&quot;, &quot;food&quot;]</code> into 2-channel vectors $x_1 = [10, 2]$, $x_2 = [8, 4]$, $x_3 = [6, 6]$, with <strong>asymmetric</strong> kernels $w^{(1)} = [0.1, 0.3, 0.6]$ and $w^{(2)} = [0.5, 0.3, 0.2]$ ordered <code>[t-2, t-1, t]</code>. After padding $k-1=2$ zeros on the left, step $t=1$ (<code>&quot;not&quot;</code>) sees only itself ($0.6\times 10 = \mathbf{6.0}$ and $0.2\times 2 = \mathbf{0.4}$); at step $t=3$ (<code>&quot;food&quot;</code>), channel 1 produces $0.1\times 10 + 0.3\times 8 + 0.6\times 6 = \mathbf{7.0}$ and channel 2 yields $0.5\times 2 + 0.3\times 4 + 0.2\times 6 = \mathbf{3.4}$. Swapping the first and third tokens <span class="math-paren">($[6, 6], [8, 4], [10, 2]$)</span> shifts the $t=3$ outputs to $\mathbf{9.0}$ and $\mathbf{4.6}$, encoding local word order with three scalars per channel while blocking future $x_4$.</p>
 
 <hr>
 
@@ -654,7 +676,7 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
 
 <p>$$S k_j = \sum_{i=1}^t v_i (k_i^\top k_j) = v_j + \underbrace{\sum_{i \neq j} (k_i^\top k_j)\, v_i}_{\text{cross-talk error}}$$</p>
 
-<p>Zero cross-talk requires pairwise orthogonal keys, yet at most $d_k$ mutually orthogonal vectors exist in $\mathbb{R}^{d_k}$. Once sequence length exceeds head dimension <span class="math-paren">($t &gt; 128$)</span>, new keys inevitably collide with stored entries and accumulate interference.</p>
+<p>Zero cross-talk <strong>for arbitrary stored values</strong> requires pairwise orthogonal keys (specific nonorthogonal entries can cancel only by coincidence, e.g., colliding keys whose values sum to zero), yet at most $d_k$ mutually orthogonal vectors exist in $\mathbb{R}^{d_k}$. Once sequence length exceeds head dimension <span class="math-paren">($t &gt; 128$)</span>, new keys inevitably collide with stored entries and accumulate interference.</p>
 
 <p><strong>DeltaNet (Yang et al., 2024)</strong> (also see Songlin Yang's <a href="https://sustcsonglin.github.io/blog/2024/deltanet-1/" target="_blank" rel="noopener"><code>deltanet-1</code></a> and <a href="https://sustcsonglin.github.io/blog/2024/deltanet-2/" target="_blank" rel="noopener"><code>deltanet-2</code></a>) frames each recurrence update as one step of <strong>online least-squares gradient descent</strong> on the instantaneous key-value error $\mathcal{L}_t(S) = \frac{1}{2}\|S k_t - v_t\|_2^2$:</p>
 
@@ -663,11 +685,11 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
 S_t &= S_{t-1}\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top
 \end{aligned}$$</p>
 
-<p>Here $(I - \beta_t k_t k_t^\top)$ acts as a rank-1 projection that erases stale associations aligned with $k_t$ before writing the updated target value. <strong>Gated DeltaNet (GDN)</strong> places a scalar decay factor $\alpha_t$ in front, while <strong>KDA (Kimi Delta Attention, Kimi Team, 2025)</strong> refines that scalar gate into a <strong>channel-wise decay vector $\alpha_t \in (0, 1)^{d_k}$</strong>; both normalize $q_t$ and $k_t$ to unit $L_2$ norm and pass the state readout through <code>RMSNorm</code> and a multiplicative output gate $g_t$:</p>
+<p>Here $(I - \beta_t k_t k_t^\top)$ is a <strong>rank-1 modification of the identity</strong>: for unit-norm $k_t$, it scales the $k_t$ component by $1 - \beta_t$ and projects onto $k_t^\perp$ <strong>only at $\beta_t = 1$</strong>, erasing stale associations aligned with $k_t$ before writing the updated target value. <strong>Gated DeltaNet (GDN)</strong> places a scalar decay factor $\alpha_t$ in front, while <strong>KDA (Kimi Delta Attention, Kimi Team, 2025)</strong> refines that scalar gate into a <strong>channel-wise decay vector $\alpha_t \in (0, 1)^{d_k}$</strong>; both pass $q_t, k_t$ through <code>Linear -&gt; ShortConv -&gt; SiLU -&gt; L2</code> (and $v_t$ through <code>Linear -&gt; ShortConv -&gt; SiLU</code>), then pass the column-vector readout $S_t q_t$ through <code>RMSNorm</code>, a multiplicative output gate $g_t$, and left-multiplication by $W_O$:</p>
 
 <p>$$\begin{aligned}
-S_t &= S_{t-1}\,\mathrm{Diag}(\alpha_t)\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top, \\
-q_t &= \frac{W_Q x_t}{\|W_Q x_t\|_2},\quad k_t = \frac{W_K x_t}{\|W_K x_t\|_2},\quad y_t = \big(g_t \odot \mathrm{RMSNorm}(S_t q_t)\big) W_O
+\tilde{q}_t &= \mathrm{SiLU}(\mathrm{ShortConv}(W_Q x_t)), \quad q_t = \frac{\tilde{q}_t}{\|\tilde{q}_t\|_2}, \quad \tilde{k}_t = \mathrm{SiLU}(\mathrm{ShortConv}(W_K x_t)), \quad k_t = \frac{\tilde{k}_t}{\|\tilde{k}_t\|_2}, \\
+S_t &= S_{t-1}\,\mathrm{Diag}(\alpha_t)\big(I - \beta_t k_t k_t^\top\big) + \beta_t v_t k_t^\top, \qquad y_t = W_O\big(g_t \odot \mathrm{RMSNorm}(S_t q_t)\big)
 \end{aligned}$$</p>
 
 <figure class="tb-figure tb-paper-fig">
@@ -690,27 +712,35 @@ q_t &= \frac{W_Q x_t}{\|W_Q x_t\|_2},\quad k_t = \frac{W_K x_t}{\|W_K x_t\|_2},\
 
 <p>Comparing the two block diagrams side by side exposes the exact architectural differences between GDN and KDA:</p>
 
-<ul>
-  <li><strong>Layer schedules &amp; FFN</strong>: GDN's left panels pair GDN with Sliding Window Attention (<code>GDN-H1</code>) or Mamba2 + SWA (<code>GDN-H2</code>), whereas Kimi Linear alternates <strong><code>3:1</code> KDA + MLA</strong> on the left and replaces dense MLPs with the top-right <strong>MoE</strong> panel (<code>Shared Expert</code> + <code>Routed Expert</code> via <code>Router</code>).</li>
-  <li><strong>Gating bottlenecks &amp; output gate</strong>: In GDN's right-hand block, $q, k$ flow through <code>Linear -&gt; Conv -&gt; SiLU -&gt; L2</code>, $v$ flows through <code>Linear -&gt; Conv -&gt; SiLU</code>, scalar $\alpha, \beta$ come from linear layers, and the post-<code>Norm</code> output multiplies a <strong>SiLU</strong> gate (blue circle). In KDA's bottom-right block, channel-wise $\alpha$ passes through a <strong>low-rank hourglass bottleneck</strong> and <strong>Sigmoid <span class="math-paren">($\sigma$)</span></strong> gate, $\beta$ uses Sigmoid, and the output gate switches to a <strong>low-rank bottleneck + Sigmoid <span class="math-paren">($\sigma$)</span></strong> gate—with no short conv on any gating stream.</li>
-</ul>
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Component</th><th>Gated DeltaNet (GDN)</th><th>Kimi Delta Attention (KDA)</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Schedule &amp; MLP</strong></td><td>Left panels pair GDN with SWA (<code>GDN-H1</code>) or Mamba2+SWA (<code>GDN-H2</code>)</td><td>Interleaves <code>3:1</code> <code>KDA + NoPE MLA</code>, replacing dense MLPs with <code>Shared + Routed</code> MoE</td></tr>
+      <tr><td><strong>Front-end &amp; Gates</strong></td><td>$q,k$ use <code>Linear→Conv→SiLU→L2</code> ($v$ skips <code>L2</code>); scalar $\alpha,\beta$ via linear layers</td><td>Same <code>Conv→SiLU</code> front-end; $\beta_t$ and low-rank $g_t$ use <strong>Sigmoid <span class="math-paren">($\sigma$)</span></strong> (gating streams skip conv)</td></tr>
+      <tr><td><strong>Decay Gate $\alpha_t$</strong></td><td>Scalar decay $\alpha_t \in (0,1)$</td><td>Channel-wise $\alpha_t = \exp(-\exp(A_{\log}) \odot \mathrm{softplus}(W_\uparrow W_\downarrow x_t + b))$ (learnable log-decay base $A_{\log}$; Kimi Linear §4, despite Fig. 3's schematic red $\sigma$ circles)</td></tr>
+    </tbody>
+  </table>
+</div>
 
 <div class="tb-callout is-intuition">
   <span class="tb-callout-label">Intuition</span>
-  <p><strong>Intuition: How KDA Chooses and Updates $k_t$</strong> In practice, $k_t = W_K x_t / \|W_K x_t\|_2$ is not pinned to fixed coordinate axes; it performs <strong>learned oblique addressing</strong> across the unit sphere in $\mathbb{R}^{d_k}$, erasing only the component collinear with $k_t$. Keep the two time axes distinct: <strong>during inference</strong>, weights $W_K, W_V, W_Q$ are frozen and only the fast state $S_t$ updates token-by-token via the delta rule; <strong>during training</strong>, backpropagation updates $W_K, W_V, W_Q$ and the $\alpha_t, \beta_t$ projections across optimization steps.</p>
+  <p><strong>Intuition: How KDA Chooses and Updates $k_t$</strong> In practice, $k_t = \mathrm{SiLU}(\mathrm{ShortConv}(W_K x_t)) / \|\cdot\|_2$ is not pinned to fixed coordinate axes; it performs <strong>learned oblique addressing</strong> across the unit sphere in $\mathbb{R}^{d_k}$, erasing only the component collinear with $k_t$. Keep the two time axes distinct: <strong>during inference</strong>, weights $W_K, W_V, W_Q$ are frozen and only the fast state $S_t$ updates token-by-token via the delta rule; <strong>during training</strong>, backpropagation updates $W_K, W_V, W_Q$, the short conv kernels, and the $\alpha_t, \beta_t$ projections across optimization steps.</p>
 </div>
 
-<p>Unit-normalizing $k_t$ <span class="math-paren">($\|k_t\|_2 = 1$)</span> also governs the spectrum of $H_t = I - \beta_t k_t k_t^\top$: vectors orthogonal to $k_t$ have eigenvalue $+1$, while $k_t$ itself has eigenvalue $1 - \beta_t$. For $\beta_t \in (0, 1]$, $1 - \beta_t \in [0, 1)$ gives pure contraction; for <strong>$\beta_t \in (1, 2]$</strong>, the eigenvalue turns <strong>negative</strong>, reaching $-1$ at $\beta_t = 2$ where $I - 2 k_t k_t^\top$ is an exact <strong>Householder reflection</strong>. As analyzed in DeltaProduct (Siems et al., 2025), negative eigenvalues allow state transitions to execute sign flips and permutations needed for <strong>state tracking</strong> beyond $\mathrm{TC}^0$ decay. The engineering caveat is twofold: if erase and write vectors are decoupled into $(I - w_t k_t^\top)$ without norm alignment—or accumulated carelessly in <code>bf16</code>—operator norms can exceed $1$ and blow up exponentially to <code>NaN</code>; meanwhile, in hybrid models with frequent full-attention layers, allowing $\beta_t \in (1, 2]$ sometimes yields little empirical change on standard LM perplexity outside dedicated state-tracking benchmarks.</p>
+<p>Unit-normalizing $k_t$ <span class="math-paren">($\|k_t\|_2 = 1$)</span> also governs the spectrum of $H_t = I - \beta_t k_t k_t^\top$: vectors orthogonal to $k_t$ have eigenvalue $+1$, while $k_t$ itself has eigenvalue $1 - \beta_t$. For $\beta_t \in (0, 1]$, $1 - \beta_t \in [0, 1)$ gives pure contraction; for <strong>$\beta_t \in (1, 2]$</strong>, the eigenvalue turns <strong>negative</strong>, reaching $-1$ at $\beta_t = 2$ where $I - 2 k_t k_t^\top$ is an exact <strong>Householder reflection</strong>. As analyzed in DeltaProduct (Siems et al., 2025), negative eigenvalues allow state transitions to execute sign flips and permutations needed for <strong>state tracking</strong> beyond the constant-depth threshold circuit class $\mathrm{TC}^0$ (see <a href="/blog/2026/why-transformers-can-loop/"><em>Why Transformers Can Loop</em></a>). The engineering caveat is twofold: if the rank-1 factor is decoupled into an asymmetric $(I - w_t k_t^\top)$ without norm control, a single counterexample $w_t = -k_t$ <span class="math-paren">($\|k_t\|_2 = 1$)</span> gives $(I + k_t k_t^\top) k_t = 2k_t$—amplifying by $2^n$ over $n$ steps and blowing up to <code>NaN</code> (whereas symmetric $I - \beta_t k_t k_t^\top$ with $\beta_t \in [0, 2]$ stays bounded at spectral norm $\le 1$); meanwhile, in hybrid models with frequent full-attention layers, allowing $\beta_t \in (1, 2]$ sometimes yields little empirical change on standard LM perplexity outside dedicated state-tracking benchmarks.</p>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">Calculation</span>
-  <p><strong>Worked 2×2 Trace</strong>: Store <code>10</code> ("Beijing") along column 1 <span class="math-paren">($k_{\text{loc}}=[1,0]^\top$)</span> and <code>8</code> ("Doctor") along column 2 <span class="math-paren">($k_{\text{job}}=[0,1]^\top$)</span>, giving $S_0 = \mathrm{diag}(10, 8)$. An update rewriting location to "Shanghai" arrives with $\alpha_t = [0.5, 0.9]^\top$, $k_t = [1,0]^\top$, $v_t = [2, 6]^\top$, and $\beta_t = 1$:</p>
+  <p><strong>Worked 2×2 Trace</strong>: Store <code>10</code> ("Beijing") along column 1 <span class="math-paren">($k_{\text{loc}}=[1,0]^\top$)</span> and <code>8</code> ("Doctor") along column 2 <span class="math-paren">($k_{\text{job}}=[0,1]^\top$)</span>, giving $S_0 = \mathrm{diag}(10, 8)$. An update rewriting location to "Shanghai" arrives with $\alpha_t = [0.5, 0.9]^\top$, $k_t = [1,0]^\top$, $\beta_t = 1$, and a 2D value payload $v_t = [2, 6]^\top$ (independent of "Doctor"'s column-2 scalar):</p>
   <ol>
     <li><strong>Channel decay</strong>: $S' = S_0\,\mathrm{Diag}(\alpha_t) = \mathrm{diag}(5.0,\; 7.2)$.</li>
-    <li><strong>Rank-1 erase along $k_t$</strong>: $S'(I - k_t k_t^\top) = \mathrm{diag}(0,\; 7.2)$, clearing "Beijing" completely while preserving "Doctor 7.2".</li>
-    <li><strong>Outer-product write</strong>: $S_1 = \mathrm{diag}(0, 7.2) + v_t k_t^\top = \begin{pmatrix}2 & 0\\6 & 7.2\end{pmatrix}$. Querying $q = [1, 0]^\top$ reads $[2, 6]^\top$ without cross-talk, and querying $q = [0, 1]^\top$ returns $[0, 7.2]^\top$.</li>
+    <li><strong>Rank-1 erase along $k_t$</strong>: $S'(I - k_t k_t^\top) = \mathrm{diag}(0,\; 7.2)$, clearing column 1 ("Beijing") while preserving column 2 ("Doctor 7.2").</li>
+    <li><strong>Outer-product write</strong>: $S_1 = \mathrm{diag}(0, 7.2) + v_t k_t^\top = \begin{pmatrix}2 & 0\\6 & 7.2\end{pmatrix}$. Querying $q = [1, 0]^\top$ reads column 1's payload $[2, 6]^\top$ without touching "Doctor", and querying $q = [0, 1]^\top$ returns $[0, 7.2]^\top$.</li>
   </ol>
 </div>
+
+<p>The schematic below traces those exact three matrix operations—channel decay, rank-1 erase, and outer-product write—across the $2\times 2$ state:</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -752,7 +782,7 @@ q_t &= \frac{W_Q x_t}{\|W_Q x_t\|_2},\quad k_t = \frac{W_K x_t}{\|W_K x_t\|_2},\
       <rect class="tz-warn" x="388" y="62" width="176" height="68" rx="9"/>
       <text class="tz-warn-text" x="476" y="84" text-anchor="middle" font-size="11">② Erase (I − β kₜkₜᵀ)</text>
       <text class="tz-mono" x="476" y="103" text-anchor="middle" font-size="10">[[0, 0], [0, 7.2]]</text>
-      <text class="tz-sub" x="476" y="120" text-anchor="middle" font-size="9.5">Zeroes col 1 cleanly</text>
+      <text class="tz-sub" x="476" y="120" text-anchor="middle" font-size="9.5">Modifies rank-1 along k</text>
 
       <path class="tz-edge-op" d="M 564 96 L 602 96" marker-end="url(#a3f1-en-arr-op)"/>
 
@@ -774,6 +804,8 @@ q_t &= \frac{W_Q x_t}{\|W_Q x_t\|_2},\quad k_t = \frac{W_K x_t}{\|W_K x_t\|_2},\
 
 <h2 id="en-s4">4. When Linear State Beats KV Cache—and Production Tradeoffs<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
 
+<h3 id="en-s4-1">4.1 Memory Crossover: When Linear State Is Smaller Than KV Cache<a class="heading-anchor" href="#en-s4-1" aria-label="Copy section link">#</a></h3>
+
 <p>Fixed $d_k \times d_v$ recurrent state offers $O(1)$ per-step memory during decoding, yet it is not smaller than KV Cache at short contexts. <strong>At matched dtype</strong> with $d_k = d_v = 128$, one state matrix holds $128^2 = 16{,}384$ scalars, whereas caching $(K, V)$ costs $2 \times 128 = 256$ scalars per token. Linear state saves memory past <strong>$N &gt; 64$ tokens</strong> against full <strong>MHA</strong>, yet against <strong>8:1 GQA</strong> (where 8 query heads share one KV entry) the matched-dtype crossover shifts to <strong>$N &gt; 512$ tokens</strong>. Factoring in actual serving precision—where linear state $S_t$ stays in <code>fp32</code> (4 B) while KV cache runs in <code>bf16</code> (2 B)—the real byte-for-byte breakeven doubles to <strong>$N &gt; 128$ (MHA)</strong> and <strong>$N &gt; 1{,}024$ (8:1 GQA)</strong>.</p>
 
 <div class="tb-table-wrap">
@@ -783,16 +815,18 @@ q_t &= \frac{W_Q x_t}{\|W_Q x_t\|_2},\quad k_t = \frac{W_K x_t}{\|W_K x_t\|_2},\
       <tr><td><strong>Softmax Full Attn</strong></td><td>RoPE or NoPE</td><td>$O(N)$ growing cache</td><td>Exact lookup; fast FlashAttention, HBM-bound Decode</td></tr>
       <tr><td><strong>Additive Linear Attn</strong></td><td>Decay / pos map</td><td>$O(d_k d_v)$ constant</td><td>Rapid cross-talk collapse once $N &gt; d_k$</td></tr>
       <tr><td><strong>GLA / Mamba-2</strong></td><td>Diagonal decay</td><td>$O(d_k d_v)$ constant</td><td>Smooth forgetting; lacks selective rank-1 overwrite</td></tr>
-      <tr><td><strong>GDN / KDA</strong></td><td>Channel + rank-1</td><td>$O(d_k d_v)$ · &lt; 8:1 GQA past 512</td><td>Selective overwrite; requires chunkwise WY &amp; <code>fp32</code> math</td></tr>
+      <tr><td><strong>GDN / KDA</strong></td><td>Channel + rank-1</td><td>$O(d_k d_v)$ · &lt; 8:1 GQA past 512 (matched dtype)</td><td>Selective overwrite; requires <strong>WY (Bischof–Van Loan block Householder)</strong> &amp; <code>fp32</code> math</td></tr>
     </tbody>
   </table>
 </div>
 
+<h3 id="en-s4-2">4.2 Chunkwise WY Parallelism and Numerical Stability<a class="heading-anchor" href="#en-s4-2" aria-label="Copy section link">#</a></h3>
+
 <p>Even past those crossover lengths, deploying delta-rule linear layers in large decoders encounters three core algorithmic and numerical constraints:</p>
 
 <ol>
-  <li><strong>Fixed-state ceiling &amp; hybrid ratios</strong>: Substituting <code>(H, d_k, d_v, dtype)</code> clarifies the memory scale—in a 1.4B-scale GDN layer with $H = 8$ heads and $d_k = d_v = 128$ in <code>bf16</code> (2 B), the state matrix alone takes $8 \times 128 \times 128 \times 2 = 256\text{ KiB}$ (<strong>$\approx 300\text{ KB}$</strong> including $k-1=3$ rolling <code>Conv1D</code> buffers, or $512\text{ KiB}$ in <code>fp32</code>) versus hundreds of MB for 128K full KV caches. Still, finite capacity requires periodic full NoPE MLA layers—as in Kimi Linear's <strong>3:1 KDA + NoPE MLA</strong> schedule.</li>
-  <li><strong>Non-diagonal transitions &amp; Chunkwise WY</strong>: Because DeltaNet transitions $(I - \beta_t k_t k_t^\top)$ are <strong>non-diagonal $d\times d$ matrices that do not commute across steps</strong>, standard parallel prefix scans degrade to $O(L d^3)$. Hardware kernels (see <a href="https://github.com/fla-org/flash-linear-attention" target="_blank" rel="noopener">Flash Linear Attention</a>) factor each length-$C$ chunk (stacking row vectors $Q, K \in \mathbb{R}^{C \times d_k}$ and $V \in \mathbb{R}^{C \times d_v}$) into its <strong>Chunkwise WY representation</strong>, solving one $C \times C$ unit lower-triangular system $T$ while absorbing cumulative channel decay $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$ so intra-chunk decay factors symmetrically as $(Q \odot \Gamma)(K / \Gamma)^\top$:</li>
+  <li><strong>Fixed-state ceiling &amp; hybrid ratios</strong>: Substituting <code>(H, d_k, d_v, dtype)</code> clarifies the memory scale—in a 1.4B-scale GDN layer with $H = 8$ heads and $d_k = d_v = 128$, the state matrix alone takes $8 \times 128 \times 128 \times 2 = 256\text{ KiB}$ in <code>bf16</code> (2 B), while the three <code>k-1=3</code> <code>Conv1D</code> rolling buffers across $q, k, v$ add $3 \times 3 \times 8 \times 128 \times 2 = 18\text{ KiB}$—totaling <strong>274 KiB all-BF16</strong> (<strong>548 KiB all-FP32</strong>, or <strong>530 KiB for an FP32 matrix with BF16 buffers</strong>) versus hundreds of MiB for 128K full KV caches. Still, finite capacity requires periodic full NoPE MLA layers—as in Kimi Linear's <strong>3:1 KDA + NoPE MLA</strong> schedule.</li>
+  <li><strong>Non-diagonal transitions &amp; Chunkwise WY</strong>: Because DeltaNet transitions $(I - \beta_t k_t k_t^\top)$ are <strong>non-diagonal $d\times d$ matrices that do not commute across steps</strong>, a naive parallel scan composing dense transitions degrades to $O(L d^3)$ (whereas sequential rank-1 updates cost $O(d_k d_v)$ per token). Hardware kernels (see <a href="https://github.com/fla-org/flash-linear-attention" target="_blank" rel="noopener">Flash Linear Attention</a>) adapt Bischof and Van Loan's (1987) <strong>Chunkwise WY representation</strong> for each length-$C$ chunk: switching from Section 3's column vectors to row-stacked matrices $Q, K \in \mathbb{R}^{C \times d_k}$ and $V \in \mathbb{R}^{C \times d_v}$, define cumulative decay $\Gamma \in \mathbb{R}^{C \times d_k}$ (with row $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$ and end-of-chunk vector $\Gamma_C \in \mathbb{R}^{d_k}$). Using the exact algebraic identity $\big[(Q \odot \Gamma)(K / \Gamma)^\top\big]_{ij} = q_i^\top \mathrm{Diag}(\Gamma_i / \Gamma_j) k_j$, intra-chunk decay factors directly inside a GEMM alongside one $C \times C$ unit lower-triangular solve $T$:</li>
 </ol>
 
 <p>$$\begin{aligned}
@@ -802,16 +836,7 @@ O_{\text{intra}} &= (Q \odot \Gamma) S_0^\top + \Big(\big((Q \odot \Gamma)(K / \
 S_C &= \Big(S_0\big(I - W^\top(K/\Gamma)\big) + U^\top(K/\Gamma)\Big)\mathrm{Diag}(\Gamma_C)
 \end{aligned}$$</p>
 
-<p>turning intra-chunk updates into dense Tensor Core matmuls and explaining where the <code>K / Γ</code> division originates.</p>
-
-<ol start="3">
-  <li><strong>Accumulated rounding drift</strong>: Numerical drift goes beyond <code>bf16</code>: production context-parallel KDA deployments discovered that even <strong><code>TF32</code> rounding</strong> compounds across chained state merges (resolved upstream in <a href="https://github.com/fla-org/flash-linear-attention/pull/1180" target="_blank" rel="noopener">FLA PR #1180</a>), necessitating strict <code>fp32</code> state accumulation.</li>
-</ol>
-
-<div class="tb-callout is-warn">
-  <span class="tb-callout-label">Caveat</span>
-  <p><strong>Caveat: Intra-Chunk <code>K / Γ</code> Overflow and the <code>safe gate</code> Floor</strong> Inside the $(Q \odot \Gamma)(K / \Gamma)^\top$ factorization, dividing keys by $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$ (<code>K / Γ</code>) risks explosive overflow if $\log \alpha_j$ turns too negative and pushes $\Gamma \to 0$. Production kernels therefore enforce a <strong><code>safe gate</code> floor <span class="math-paren">($\log \alpha_t \ge -5$)</span></strong> alongside a short <strong><code>chunk = 16</code></strong> size: worst-case amplification is bounded at $1 / e^{-5 \times 16} = e^{80} \approx \mathbf{5.5 \times 10^{34}}$, fitting inside <strong><code>fp32</code> and <code>bf16</code> limits ($\approx 3.4 \times 10^{38}$, since both share an 8-bit exponent)</strong>—yet <strong>severely overflowing <code>fp16</code></strong> (max finite value $65{,}504 \approx e^{11.09}$). Doubling chunk size to 32 without subchunk re-anchoring hits $e^{160}$ and immediately overflows to <code>NaN</code> even in <code>fp32</code>.</p>
-</div>
+<p>A <strong>2-token worked trace <span class="math-paren">($C=2$)</span></strong> makes the triangular solve concrete: take $S_0 = 0$, $\alpha_1=\alpha_2=\mathbf{1}$, $\beta_1=\beta_2=1$, and non-orthogonal unit keys $k_1 = [1, 0]^\top, v_1 = [2, 0]^\top$ followed by $k_2 = [0.6, 0.8]^\top, v_2 = [0, 2]^\top$ (overlap $k_2^\top k_1 = 0.6$). Token 1 writes $S_1 = v_1 k_1^\top = \big(\begin{smallmatrix} 2 & 0 \\ 0 & 0 \end{smallmatrix}\big)$. Before writing $v_2$, token 2 reads $S_1 k_2 = 0.6 v_1 = [1.2, 0]^\top$ and subtracts it, so its effective net write is $u_2 = v_2 - 0.6 v_1 = [-1.2, 2]^\top$. In WY form, $L_{21} = k_2^\top k_1 = 0.6$, giving $T = (I+L)^{-1} = \big(\begin{smallmatrix} 1 & 0 \\ -0.6 & 1 \end{smallmatrix}\big)$ and $U = TV = \big(\begin{smallmatrix} 2 & 0 \\ -1.2 & 2 \end{smallmatrix}\big)$ with $U^\top K = \big(\begin{smallmatrix} 1.28 & -0.96 \\ 1.20 & 1.60 \end{smallmatrix}\big) = S_2$—turning sequential dependence into a small triangular solve plus dense Tensor Core matmuls, and explaining where <code>K / Γ</code> enters.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -856,14 +881,23 @@ S_C &= \Big(S_0\big(I - W^\top(K/\Gamma)\big) + U^\top(K/\Gamma)\Big)\mathrm{Dia
 
       <rect class="tz-node" x="612" y="58" width="162" height="62" rx="9"/>
       <text class="tz-label" x="693" y="81" text-anchor="middle" font-size="10.2" font-weight="600">4. Next Chunk State</text>
-      <text class="tz-mono" x="693" y="102" text-anchor="middle" font-size="9.2">S(I−WᵀK/Γ)+UᵀK/Γ</text>
+      <text class="tz-mono" x="693" y="102" text-anchor="middle" font-size="9.2">(S(I−WᵀK/Γ)+UᵀK/Γ)Diag(Γ_C)</text>
 
       <rect class="tz-inner" x="26" y="132" width="748" height="28" rx="7"/>
-      <text class="tz-sub" x="400" y="150" text-anchor="middle" font-size="9.3">Turns non-commutative O(Ld³) recurrence into Tensor-Core GEMMs (safe gate log α ≥ −5 bounds exp(80) for bf16/fp32)</text>
+      <text class="tz-sub" x="400" y="150" text-anchor="middle" font-size="9.3">Replaces naive dense matrix-product scan O(Ld³) with C×C solves + GEMMs (optional safe_gate)</text>
     </svg>
   </div>
-  <figcaption><strong>Figure 6</strong>: KDA Chunkwise WY dataflow: C×C lower-triangular solve, Tensor-Core intra-chunk GEMM, and inter-chunk state pass.</figcaption>
+  <figcaption><strong>Figure 6</strong>: KDA Chunkwise WY dataflow: C×C lower-triangular solve, intra-chunk GEMM, and Diag(Γ_C)-scaled inter-chunk state pass.</figcaption>
 </figure>
+
+<ol start="3">
+  <li><strong>State, multiplication, and accumulation precision</strong>: Separate state storage, dot-product input precision, and accumulator precision. Context-parallel KDA deployments revealed that standard <strong>TF32 multiply precision with FP32 accumulation</strong> compounds drift across chained affine state merges—leading <a href="https://github.com/fla-org/flash-linear-attention/pull/1180" target="_blank" rel="noopener">FLA PR #1180</a> to introduce selective <code>tf32x3</code> dot-product input precision on the affine merge (keeping FP32 accumulation and without converting every multiply in the kernel to strict FP32), separately from keeping recurrent state storage in <code>fp32</code>.</li>
+</ol>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">Caveat</span>
+  <p><strong>Caveat: Intra-Chunk <code>K / Γ</code> Overflow and Optional <code>safe gate</code> Configuration</strong> Inside the $(Q \odot \Gamma)(K / \Gamma)^\top$ factorization, dividing keys by $\Gamma_t = \exp(\sum_{j \le t} \log \alpha_j)$ (<code>K / Γ</code>) risks explosive overflow if $\log \alpha_j$ turns too negative and pushes $\Gamma \to 0$. In <a href="https://github.com/fla-org/flash-linear-attention/blob/main/fla/ops/kda/chunk.py" target="_blank" rel="noopener">FLA's KDA kernel</a>, <code>safe_gate=False</code> and <code>lower_bound=None</code> are the defaults. With per-step log gates bounded below by $-5$—either supplied by the caller or generated with <code>use_gate_in_kernel=True, safe_gate=True, lower_bound=-5</code>—on the <strong><code>subchunk = 16</code></strong> bounded-gate Tensor Core fast path (distinct from outer chunk size e.g. <code>64</code>), worst-case reciprocal scaling is at most $1 / e^{-5 \times 16} = e^{80} \approx \mathbf{5.5 \times 10^{34}}$, fitting inside <strong><code>fp32</code> and <code>bf16</code> limits ($\approx 3.4 \times 10^{38}$, since both share an 8-bit exponent)</strong>—yet <strong>severely overflowing <code>fp16</code></strong> (max finite value $65{,}504 \approx e^{11.09}$). Spanning 32 steps without subchunk re-anchoring pushes worst-case scaling to $e^{160} &gt; 3.4\times 10^{38}$, overflowing <code>fp32</code>/<code>bf16</code> to <strong><code>+inf</code></strong> (positive infinity), after which invalid arithmetic such as <code>0 * inf</code> or <code>inf - inf</code> produces <strong><code>NaN</code></strong>.</p>
+</div>
 
 <p>The self-contained PyTorch script below verifies both claims: step-by-step channel-gated KDA recurrence matches the <strong>Chunkwise WY + $(Q \odot \Gamma)(K / \Gamma)^\top$</strong> block formula to within <code>1e-5</code> on $C=16$ chunks, and prints <code>exp(80)</code> against precision bounds:</p>
 
@@ -897,21 +931,23 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
 <span class="tok-bi">print</span>(<span class="tok-str">&quot;O/S diff OK; exp(80):&quot;</span>, f<span class="tok-str">&quot;{math.exp(80):.2e}&quot;</span>)</code></pre>
 </div>
 
-<p>Finally, moving linear attention into high-concurrency serving and RL introduces four production tradeoffs. For prefix caching at $H = 32, d_k = d_v = 128$ in <code>fp32</code>, one KDA layer holds $2\text{ MiB}$, so <strong>69 KDA layers consume <code>138 MiB</code></strong> per state snapshot; paired with 24 full-attention layers (<code>12–27 KiB/tok</code>), one checkpoint equals <strong>~5.2K–11.8K tokens</strong> of full-attention KV:</p>
+<h3 id="en-s4-3">4.3 Four Serving and RL Pitfalls<a class="heading-anchor" href="#en-s4-3" aria-label="Copy section link">#</a></h3>
+
+<p>Finally, moving linear attention into high-concurrency serving and RL introduces four production tradeoffs. In an illustrative 93-layer hybrid with $H = 32, d_k = d_v = 128$ in <code>fp32</code>, one KDA layer holds $2\text{ MiB}$, so <strong>69 KDA layers consume <code>138 MiB</code></strong> per state snapshot; paired with 24 full-attention layers (<code>12–27 KiB/tok</code> depending on GQA/MLA layout), one full-stack checkpoint equals <strong>~5.2K–11.8K tokens</strong> of full-attention KV:</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
     <thead><tr><th>Production Axis</th><th>Full Attention Baseline</th><th>Linear / Hybrid Serving Pitfall &amp; Mitigation</th></tr></thead>
     <tbody>
       <tr><td><strong>Low-Bit Quantization</strong></td><td>Tolerates <code>fp8</code> KV Cache well</td><td>Recurrent $S_t$ drifts or collapses in <code>bf16</code>; typically requires <strong><code>fp32</code> state</strong> (or careful <code>bf16 + NoPE</code> tuning)</td></tr>
-      <tr><td><strong>Prefix Cache Granularity</strong></td><td>PagedAttention shares 16-token pages</td><td>State reuse aligns to full-stack checkpoints; across e.g. 69 KDA ($138\text{ MiB}$+) + 24 full layers, <strong>one checkpoint rivals ~5.2K–11.8K+ tokens of full-attn KV</strong></td></tr>
-      <tr><td><strong>Speculative Rollback</strong></td><td>Truncate tail KV pointers freely</td><td>Draft rejection cannot undo overwrites to $S_t$; <strong>ReplaySSM</strong> (<code>arXiv:2610.13778</code>) caches checkpoints + input buffer so rollback only shifts a pointer</td></tr>
+      <tr><td><strong>Prefix Cache Granularity</strong></td><td>PagedAttention shares 16-token pages</td><td>State reuse aligns to full-stack checkpoints rather than arbitrary 16-token page slices</td></tr>
+      <tr><td><strong>Speculative Rollback</strong></td><td>Truncate tail KV pointers freely</td><td>Draft rejection cannot undo overwrites to $S_t$; <strong>ReplaySSM</strong> (<code>arXiv:2610.13778</code>) caches checkpoints + input buffer so rollback on <strong>SSM (State Space Model)</strong> and linear layers only shifts a pointer</td></tr>
       <tr><td><strong>On-Policy RL &amp; Loops</strong></td><td>Single-kernel attention parity</td><td>Chunkwise prefill vs. recurrent decode kernels differ in finite precision, amplifying RL mismatch; pure NoPE/linear models also risk rare endless-repetition loops, nudging frontier hybrids toward <strong>Linear + Sparse Attention</strong></td></tr>
     </tbody>
   </table>
 </div>
 
-<p>Across all of these constraints, purely linear recurrences are unlikely to displace Softmax attention alone: the sweet spot is a <strong><code>3:1</code> or <code>5:1</code> KDA/GDN + periodic NoPE MLA</strong> hybrid where linear layers slash long-context prefill cost while full NoPE layers protect verbatim retrieval, provided prefix caching and <code>fp32</code> state checkpoints are engineered cleanly.</p>
+<p>Purely linear recurrences are unlikely to displace Softmax attention alone: in Kimi Linear's §5.2 Table 1 ablation (testing <code>0:1, 1:1, 3:1, 7:1, 15:1</code>), the winning hybrid is a <strong><code>3:1</code> KDA + NoPE MLA</strong> stack where linear layers slash long-context prefill cost while full NoPE layers protect verbatim retrieval, provided prefix caching and <code>fp32</code> state checkpoints are properly engineered.</p>
 
 <hr>
 
@@ -937,10 +973,10 @@ S_wy = (S0 @ (<span class="tok-bi">torch</span>.eye(dk) - W.T @ Kd) + U.T @ Kd) 
   <li>Songlin Yang, Jan Kautz, Ali Hatamizadeh (2024). <em>Gated Delta Networks: Improving Mamba2 with Delta Rule</em> (GDN). <a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">arXiv:2412.06464</a></li>
   <li>Bowen Yang et al. (2025). <em>Rope to Nope and Back Again: A New Hybrid Attention Strategy</em> (<code>RNoPE-SWA</code>). <a href="https://arxiv.org/abs/2501.18795" target="_blank" rel="noopener">arXiv:2501.18795</a></li>
   <li>Julien Siems et al. (2025). <em>DeltaProduct: Improving State-Tracking in Linear RNNs via Householder Products</em>. <a href="https://arxiv.org/abs/2502.10297" target="_blank" rel="noopener">arXiv:2502.10297</a></li>
-  <li>HuggingFaceTB (2025). <em>SmolLM3 &amp; Smol Training Playbook</em> (<code>3:1</code> RNoPE-SWA). <a href="https://huggingface.co/blog/smollm3" target="_blank" rel="noopener">SmolLM3 Blog</a> / <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Playbook</a></li>
+  <li>HuggingFaceTB (2025). <em>SmolLM3 &amp; Smol Training Playbook</em> (<code>3:1</code> RoPE/NoPE, full attention). <a href="https://huggingface.co/blog/smollm3" target="_blank" rel="noopener">SmolLM3 Blog</a> / <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook" target="_blank" rel="noopener">Playbook</a></li>
   <li>Meta AI (2025). <em>The Llama 4 Herd</em> (<code>iRoPE</code>). <a href="https://ai.meta.com/blog/llama-4-multimodal-intelligence/" target="_blank" rel="noopener">Meta Blog</a> · Entropy scaling: Su <a href="https://spaces.ac.cn/archives/8823" target="_blank" rel="noopener">8823</a></li>
   <li>Qwen Team (2025). <em>Qwen3-Next: Towards Ultimate Training &amp; Inference Efficiency</em> (<code>GDN + Gated Attention</code>). <a href="https://qwen.ai/blog?id=4074cca80393150c248e508aa62983f9cb7d27cd" target="_blank" rel="noopener">Qwen Blog</a></li>
-  <li>Marin Team / OpenAthena (2025). <em>Marin 535B Architecture</em>. <a href="https://openathena.ai/blog/marin-535b-architecture/" target="_blank" rel="noopener">OpenAthena Blog</a></li>
+  <li>Larry Dial (2026). <em>Marin 535B Architecture</em>. <a href="https://openathena.ai/blog/marin-535b-architecture/" target="_blank" rel="noopener">OpenAthena Blog</a></li>
   <li>Kimi Team (2025). <em>Kimi Linear: An Expressive, Efficient Attention Architecture</em> (KDA). <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">arXiv:2510.26692</a></li>
   <li>Sakana AI (2025). <em>DroPE: Extending the Context of Pretrained LLMs by Dropping Their Positional Embeddings</em>. <a href="https://arxiv.org/abs/2512.12167" target="_blank" rel="noopener">arXiv:2512.12167</a></li>
   <li>Zeyuan Allen-Zhu (2025). <em>Physics of Language Models: Part 4.1, Architecture Design and the Magic of Canon Layers</em>. <a href="https://arxiv.org/abs/2512.17351" target="_blank" rel="noopener">arXiv:2512.17351</a></li>

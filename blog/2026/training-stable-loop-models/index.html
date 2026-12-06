@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261206b" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261206b" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206g" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206g" defer></script>
   <title>Why Deep Looped Transformers Stall or Diverge: Norm Growth, Sandwich Norm, and Truncated BPTT · Feiyang Liu</title>
   <meta name="description" content="Pre-Norm √t/t norm growth, Gemma vs Huginn Sandwich Norm, DeepLoop scaling, and TBPTT bias-memory tradeoffs.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206b">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206g">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Deep Looped Transformers Stall or Diverge: Norm Growth, Sandwich Norm, and Truncated BPTT", "alternativeHeadline": "深层权重循环模型为什么容易退化或发散：范数膨胀、Sandwich Norm 与截断反传", "description": "Why unrolled Pre-Norm loops exhibit residual norm growth and Jacobian shrinkage, how Sandwich Norm, QK-Bias/QK-Norm, and residual scaling restore stability, and the bias–memory tradeoff of TBPTT.", "datePublished": "2026-11-28T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/training-stable-loop-models/"}, "image": ["https://zaychikliu.github.io/assets/img/og/training-stable-loop-models.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["LoopLM", "Pre-Norm", "Sandwich Norm", "QK-Norm", "TBPTT", "Huginn"]}</script>
 </head>
 <body>
@@ -57,22 +57,22 @@
       </div>
     </div>
     <h1 id="post-title">Why Deep Looped Transformers Stall or Diverge: Norm Growth, Sandwich Norm, and Truncated BPTT</h1>
-    <p class="post-meta" data-date-en="28 November 2026" data-date-zh="2026 年 11 月 28 日" data-updated-en="Updated Dec 6, 2026" data-updated-zh="更新于 2026 年 12 月 6 日" data-read-en="15 min read" data-read-zh="约 17 分钟"><time datetime="2026-11-28">28 November 2026</time> · Updated Dec 6, 2026 · 15 min read</p>
+    <p class="post-meta" data-date-en="28 November 2026" data-date-zh="2026 年 11 月 28 日" data-updated-en="Updated Dec 6, 2026" data-updated-zh="更新于 2026 年 12 月 6 日" data-read-en="18 min read" data-read-zh="约 20 分钟"><time datetime="2026-11-28">28 November 2026</time> · Updated Dec 6, 2026 · 18 min read</p>
     <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=LoopLM" data-tag="LoopLM">#LoopLM</a> <a class="post-tag-pill" href="../../?tag=Pre-Norm" data-tag="Pre-Norm">#Pre-Norm</a> <a class="post-tag-pill" href="../../?tag=Sandwich%20Norm" data-tag="Sandwich Norm">#Sandwich Norm</a> <a class="post-tag-pill" href="../../?tag=QK-Norm" data-tag="QK-Norm">#QK-Norm</a> <a class="post-tag-pill" href="../../?tag=TBPTT" data-tag="TBPTT">#TBPTT</a> <a class="post-tag-pill" href="../../?tag=Huginn" data-tag="Huginn">#Huginn</a></div>
     <aside class="tldr-card" lang="en" data-lang-content="en">
     <div class="tldr-head">Key Takeaways (TL;DR)</div>
     <ul>
-      <li>Unrolled Pre-Norm residual norms grow as $\Theta(\sqrt{t})$ for uncorrelated updates and $\Theta(t)$ coherently under tied weights, diluting branch impact.</li>
-      <li>Gemma 2/3 places post-Norm inside the residual branch, whereas Huginn/DeepLoop clamp the outer spine (trading bounded RMS for $1/\sqrt{1+\sigma^2}$ Jacobian shrinkage and $\alpha=\sqrt{2N}$ scaling).</li>
-      <li>Huginn pairs randomized unroll depth with $k=8$ TBPTT and persistent input bypass $e$ to cap training activation memory at $\mathcal{O}(k)$.</li>
+      <li>Unrolled Pre-Norm residual norms grow as $\Theta(\sqrt{t})$ for uncorrelated updates and up to $\Theta(t)$ when tied updates align positively, diluting branch impact.</li>
+      <li>Gemma 2/3 places post-Norm inside the branch (with QK-Norm in Gemma 3), whereas Huginn/DeepLoop clamp the outer spine (+ QK-Bias / $\alpha=\sqrt{2N}$ scaling, shrinking orthogonal coordinates by $1/\sqrt{1+\sigma^2}$ in toy orthogonal updates).</li>
+      <li>Huginn pairs randomized unroll depth with $k=8$ TBPTT and persistent input bypass $e$ to cap core training activation memory at $\mathcal{O}(k)$.</li>
     </ul>
   </aside>
     <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
     <div class="tldr-head">核心结论（TL;DR）</div>
     <ul>
-      <li>Pre-Norm 展开下不相关增量按 $\Theta(\sqrt{t})$ 增长、权值共享相干增量按 $\Theta(t)$ 线性膨胀，同时稀释分支更新与深层梯度。</li>
-      <li>须区分 Gemma 2/3（残差支路内后置 Norm，保主干直通）与 Huginn / DeepLoop（主干外钳位 + QK-Bias / $\alpha=\sqrt{2N}$ 残差缩放，伴随 $1/\sqrt{1+\sigma^2}$ 梯度收缩）。</li>
-      <li>Huginn 用随机步数 + $k=8$ 步 TBPTT 配合固定条件旁路 $e$，将训练激活显存压回恒定 $\mathcal{O}(k)$。</li>
+      <li>Pre-Norm 展开下不相关增量按 $\Theta(\sqrt{t})$ 增长，权值共享若持续正对齐则可达 $\Theta(t)$ 线性膨胀，同时稀释分支更新与深层梯度。</li>
+      <li>须区分 Gemma 2/3（残差支路内后置 Norm，Gemma 3 配 QK-Norm）与 Huginn / DeepLoop（主干外钳位 + QK-Bias / $\alpha=\sqrt{2N}$ 缩放，正交增量例中旧坐标按 $1/\sqrt{1+\sigma^2}$ 收缩）。</li>
+      <li>Huginn 用随机步数 + $k=8$ 步 TBPTT 配合固定条件旁路 $e$，将核心展开训练激活显存压回恒定 $\mathcal{O}(k)$。</li>
     </ul>
   </aside>
   </header>
@@ -81,7 +81,13 @@
     <ol>
       <li><a href="#zh-s1">1. Pre-Norm 的双侧退化：视觉错觉、范数膨胀与四重保险失效</a></li>
       <li><a href="#zh-s2">2. 残差缩放、Sandwich Norm 与现代拓扑稳训方案</a></li>
-      <li><a href="#zh-s3">3. 三段式自治核心、TBPTT($k$) 与极限环动力学</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 残差缩放律：DeepNet、DeepLoop、Loop-μP 与 Parcae</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Sandwich Norm 两种接法：Gemma 支路内 vs. Huginn 主干外</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 门控写入与跨层注意力替代：GLM-5.4、AttnRes 与 mHC</a></li>
+      <li><a href="#zh-s3">3. 三段式自治核心、TBPTT(k) 与极限环动力学</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 三段式自治核心与输入注入 e</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 DEQ 不动点、极限环与 TBPTT(k=8) 机制</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 反传开销对照与浅循环选型边界</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
@@ -89,7 +95,13 @@
     <ol>
       <li><a href="#en-s1">1. The Dual Failure of Pre-Norm: Visual Illusion, Norm Drift, and the Four Insurances</a></li>
       <li><a href="#en-s2">2. Residual Scaling Laws, Sandwich Norm, and Gated Routing</a></li>
-      <li><a href="#en-s3">3. Autonomous Input Injection, TBPTT($k$), and Limit Cycles</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Residual Scaling Laws: DeepNet, DeepLoop, Loop-μP, and Parcae</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Two Sandwich Norm Wirings: Branch-Inner Gemma vs. Spine-Outer Huginn</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Gated Writes and Depth-Attention Alternatives</a></li>
+      <li><a href="#en-s3">3. Autonomous Input Injection, TBPTT(k), and Limit Cycles</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Prelude–Core–Coda and Persistent Input Injection</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Equilibrium Gradients, Limit Cycles, and TBPTT(k=8)</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Backprop Cost Comparison and Shallow-Loop Boundaries</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </nav>
@@ -99,7 +111,13 @@
     <ol>
       <li><a href="#zh-s1">1. Pre-Norm 的双侧退化：视觉错觉、范数膨胀与四重保险失效</a></li>
       <li><a href="#zh-s2">2. 残差缩放、Sandwich Norm 与现代拓扑稳训方案</a></li>
-      <li><a href="#zh-s3">3. 三段式自治核心、TBPTT($k$) 与极限环动力学</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 残差缩放律：DeepNet、DeepLoop、Loop-μP 与 Parcae</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Sandwich Norm 两种接法：Gemma 支路内 vs. Huginn 主干外</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 门控写入与跨层注意力替代：GLM-5.4、AttnRes 与 mHC</a></li>
+      <li><a href="#zh-s3">3. 三段式自治核心、TBPTT(k) 与极限环动力学</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 三段式自治核心与输入注入 e</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 DEQ 不动点、极限环与 TBPTT(k=8) 机制</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 反传开销对照与浅循环选型边界</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
@@ -108,7 +126,13 @@
     <ol>
       <li><a href="#en-s1">1. The Dual Failure of Pre-Norm: Visual Illusion, Norm Drift, and the Four Insurances</a></li>
       <li><a href="#en-s2">2. Residual Scaling Laws, Sandwich Norm, and Gated Routing</a></li>
-      <li><a href="#en-s3">3. Autonomous Input Injection, TBPTT($k$), and Limit Cycles</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Residual Scaling Laws: DeepNet, DeepLoop, Loop-μP, and Parcae</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Two Sandwich Norm Wirings: Branch-Inner Gemma vs. Spine-Outer Huginn</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Gated Writes and Depth-Attention Alternatives</a></li>
+      <li><a href="#en-s3">3. Autonomous Input Injection, TBPTT(k), and Limit Cycles</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Prelude–Core–Coda and Persistent Input Injection</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Equilibrium Gradients, Limit Cycles, and TBPTT(k=8)</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Backprop Cost Comparison and Shallow-Loop Boundaries</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
@@ -116,7 +140,7 @@
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
 <p>从反向传播的表面公式来看，标准 <strong>Pre-Norm</strong> 残差结构 $h_t = h_{t-1} + \Delta_t$ 保留了一条贯通全网的恒等映射通路 $I$，按理应该比 Post-LN 更利于深度扩展。但在实际训练里，当非共享网络加深到 80–100 层，或将同一组循环核心连续展开 $32$ 到 $64$ 步时，直接套用标准 Pre-Norm 依然会导致深层变换逐步退化甚至引起训练数值发散。</p>
 
-<p>问题并不在于残差恒等通路本身，而在于 <strong>Pre-Norm 只归一化子层的输入分支，却对残差主干本身的模长不做任何约束</strong>。当同一组权重被反复迭代数十轮时，主干范数会以比非共享深层网络更快的速度膨胀，进而从前向相对微扰和反向出口缩放两个方向同时压低有效更新。围绕这一现象演化出的工程解法——残差缩放系数（DeepLoop / Loop-$\mu$P）、Sandwich Norm 与层间门控路由，以及三段式旁路配截断反向传播（TBPTT）——构成了一组彼此牵制的稳定性折中。</p>
+<p>问题并不在于残差恒等通路本身，而在于 <strong>Pre-Norm 只归一化子层的输入分支，却对残差主干本身的模长不做任何约束</strong>。当同一组权重被反复迭代数十轮时，如果更新方向与主干持续正对齐，主干范数会以比非共享深层网络更快的速度膨胀，进而从前向相对微扰和反向出口缩放两个方向同时压低有效更新。围绕这一现象演化出的工程解法——残差缩放系数（DeepLoop / Loop-$\mu$P）、Sandwich Norm 与层间门控路由，以及三段式旁路配截断随时间反向传播（Truncated Backpropagation Through Time，简称 <strong>TBPTT</strong>）——构成了一组彼此牵制的稳定性折中。</p>
 
 <hr>
 
@@ -130,10 +154,10 @@
 
 <ul>
   <li><strong>非共享深层网络</strong>：在随机初始化条件下，相邻不同层权重矩阵之间的映射近似正交，交叉项期望 $\mathbb{E}\langle h_{t-1}, \Delta_t\rangle \approx 0$。此时模长平方以近随机游走方式按步线性叠加，$\|h_t\|_2^2 \propto t$，即主干范数呈 $\Theta(\sqrt{t})$ 温和增长。更重要的是，哪怕第 60 层的主干范数已经涨到 $10\times$，第 60 层拥有独立权重 $W^{(60)}$，可以在优化过程中把自身输出比例放大约 $10\times$ 来匹配主干尺度，且整网稳定后各层尺度固定不变。</li>
-  <li><strong>权重共享连续循环</strong>：当连续数十轮调用同一算子 $f_\theta$ 时，只要算子谱分布中存在正实部特征方向，当前增量 $\Delta_t$ 就会持续与积累的主干方向形成正内积对齐（$\langle h_{t-1}, \Delta_t\rangle &gt; 0$）。看一个最简二维数值过程：设初始状态 $h_0 = [1, 1]$，每步叠加对齐增量 $[1, 1]$，推进到第 $32$ 步时主干已膨胀至 $[33, 33]$。此时主干模长按 $\Theta(t)$ <strong>线性增长</strong>，而第 $33$ 步新加入的更新相对于主干总模长的比重已跌至 $1/33 \approx \mathbf{3.03\%}$。由于所有步共享同一组参数 $W$，不可能为了迁就第 20–64 轮而把 $W$ 整体放大 $10\times$（否则第 1 轮会瞬间溢出），结果第 20–64 轮往往退化为约 $3\%$ 幅度的近乎空转扰动。</li>
+  <li><strong>权重共享连续循环</strong>：权重共享本身并不保证每次更新都与主干正对齐，也不保证一定会呈 $\Theta(t)$ 线性增长（算子也可以在局部旋转、振荡或收缩）；更细致地说，仅仅每步正对齐（$\langle h_{t-1}, \Delta_t\rangle &gt; 0$）本身并不决定增长阶数——例如即使单位步长的径向投影以 $t^{-1/4}$ 趋零，主干模长仍至少按 $\sum_{j \le t} j^{-1/4} = \Omega(t^{3/4})$ 增长；有界更新 $\Delta_t$ 沿主干方向的<strong>径向投影</strong> $\langle h_{t-1}/\|h_{t-1}\|_2, \Delta_t\rangle$ 一致地保持在一个正常数下界之上时，便足以产生 $\Theta(t)$ <strong>线性膨胀</strong>。看一个满足该条件的最简二维共线例：设初始状态 $h_0 = [1, 1]$，每步叠加完全对齐的增量 $[1, 1]$，推进到第 $32$ 步时主干已膨胀至 $[33, 33]$，第 $33$ 步新加入的更新相对于主干总模长的比重跌至 $1/33 \approx \mathbf{3.03\%}$。由于所有步共享同一组参数 $W$，不可能为了迁就第 20–64 轮而把 $W$ 整体放大 $10\times$（否则第 1 轮会瞬间溢出），一旦进入这类相干对齐区间，后段循环便很容易退化为约 $3\%$ 幅度的近乎空转扰动。</li>
 </ul>
 
-<p>此外，现代训练普遍使用的 <code>BF16</code> 格式拥有与 <code>FP32</code> 相同的 8 位指数，上限高达 $\approx 3.4 \times 10^{38}$。正因为不会立刻触发原始的 <code>NaN</code> 溢出，标准 Pre-Norm 循环在发散之前会先经历漫长的深层表征退化与相对增量萎缩。从前向看，深层更新渐近退化为对庞大残差主干的微小扰动（Sun et al., 2025 将其称为“深度诅咒”）；从反向看，对不含可学缩放的 $\mathrm{RMSNorm}(h)$ 求导可利用商法则直接写出雅可比矩阵：</p>
+<p>此外，现代训练普遍使用的 <code>BF16</code> 格式拥有与 <code>FP32</code> 相同的 8 位指数，上限高达 $\approx 3.4 \times 10^{38}$。正因为不会立刻触发原始的 <code>NaN</code> 溢出，标准 Pre-Norm 循环在发散之前会先经历漫长的深层表征退化与相对增量萎缩。从前向看，深层更新渐近退化为对庞大残差主干的微小扰动（Sun et al., 2025 将其称为“深度诅咒”）；在<strong>单位可学缩放<span class="math-paren">（$\gamma = 1$）</span>与零数值稳定项<span class="math-paren">（$\varepsilon = 0$）</span></strong>的简化极限下，对 $\mathrm{RMSNorm}(h)$ 求导可利用商法则写出输入雅可比矩阵：</p>
 
 <p>$$\begin{aligned}
 \frac{\partial \mathrm{RMSNorm}(h)}{\partial h} &= \frac{\sqrt{d}}{\|h\|_2}\left(I - \frac{h h^\top}{\|h\|_2^2}\right), \\
@@ -153,17 +177,17 @@
 <p>阅读这组关系时有两个常见误解需要澄清：</p>
 
 <ol>
-  <li><strong>既然总雅可比里有恒等阵 $I$，梯度为何仍会在反向中衰减？</strong> 表面上看，残差连边把损失梯度无损传回早期步骤，但不要忽略在所有循环步结束、进入 <code>lm_head</code> 之前还必须经过一层全局出口归一化 $\mathrm{RMSNorm}(h_K)$。由上式可见，这层出口 Norm 会直接把来自损失函数的所有反向梯度乘上因子 $1/\|h_K\|_2$，从而把主干在几十轮里积累的放大倍数一次性反向压平；与此同时，越往后的中间层受 $1/\|h_{t-1}\|_2$ 缩放影响，其内部权重的分支梯度相对于恒等通路也持续萎缩。</li>
-  <li><strong>为什么 80 层非共享的“四重保险”在变步长深循环中同时失灵？</strong> 静态 80 层网络之所以稳得住，靠的是独立层权重 $W^{(l)}$ 可逐层微调幅度、正交随机游走呈 $\Theta(\sqrt{L})$ 增长、静态 $1/\sqrt{2L}$ 残差初始化缩尺以及 AdamW 二阶矩滑动平均对固定全局尺度的吸收。然而一旦切换为动态步数 Loop 训练（例如同一阶段里前一 batch 随机抽 $r = 4$、后一 batch 抽 $r = 64$），同权步间变为 $\Theta(t)$ 相干叠加，固定 $1/\sqrt{2L}$ 初始化无法同时匹配 $r=4$ 与 $r=64$，末态范数 $\|h_r\|_2$ 在 batch 之间剧烈跳变，AdamW 的指数滑动平均完全跟不上跨度悬殊的尺度波动。</li>
+  <li><strong>既然总雅可比里有恒等阵 $I$，梯度为何仍会在反向中衰减？</strong> 表面上看，残差连边把损失梯度无损传回早期步骤，但不要忽略在所有循环步结束、进入 <code>lm_head</code> 之前还必须经过一层全局出口归一化 $\mathrm{RMSNorm}(h_K)$。在单位增益、零 $\varepsilon$ 玩具极限下（真实模型如 Huginn 会加 $\varepsilon$ 与可学增益 $\gamma$），这层出口 Norm 会直接把进入主干的反向梯度按 $1/\|h_K\|_2$ 缩放；同时要注意区分<strong>分支输入雅可比</strong>与<strong>参数雅可比</strong>：对于 $\Delta = W\,\mathrm{RMSNorm}(h)$，乘在权重微扰 $\delta W$ 上的是归一化特征 $\mathrm{RMSNorm}(h)$（模长始终保持 $\sqrt{d}$），因此分支输入雅可比里的 $1/\|h_{t-1}\|_2$ 压低的是从后续层穿过子层倒回 $h_{t-1}$ 的梯度，单靠它本身并不足以得出权重更新 $\partial\mathcal{L}/\partial W$ 必然萎缩的结论。</li>
+  <li><strong>为什么 80 层非共享的“四重保险”在变步长深循环中同时失灵？</strong> 静态 80 层网络之所以稳得住，靠的是独立层权重 $W^{(l)}$ 可逐层微调幅度、正交随机游走呈 $\Theta(\sqrt{L})$ 增长、静态 $1/\sqrt{2L}$ 残差初始化缩尺以及 AdamW 二阶矩指数滑动平均（<strong>EMA</strong>，Exponential Moving Average）对固定全局尺度的吸收。然而一旦切换为动态步数 Loop 训练（例如同一阶段里前一 batch 随机抽 $r = 4$、后一 batch 抽 $r = 64$），同权步间一旦产生正对齐漂移就可能走向最高 $\Theta(t)$ 的线性增长，固定 $1/\sqrt{2L}$ 初始化无法同时匹配 $r=4$ 与 $r=64$，末态范数 $\|h_r\|_2$ 在 batch 之间剧烈跳变，AdamW 的 EMA 完全跟不上跨度悬殊的尺度波动。</li>
 </ol>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>架构形态</th><th>主干范数增长</th><th>深层权重自主调幅</th><th>固定缩尺与 AdamW 适配度</th><th>典型退化表现</th></tr></thead>
+    <thead><tr><th>架构形态</th><th>主干范数增长</th><th>深层权重自主调幅</th><th>固定缩尺与 EMA 适配度</th><th>典型退化表现</th></tr></thead>
     <tbody>
       <tr><td><strong>80L 非共享 Pre-Norm</strong></td><td>$\Theta(\sqrt{L})$</td><td>支持 · 每层独立 $W^{(l)}$</td><td>高 · 深度固定，$1/\sqrt{2L}$ 与 EMA 匹配</td><td>深层贡献相对稀释，但通常可稳训</td></tr>
-      <tr><td><strong>浅层固定 Loop</strong> · $K=2\text{–}4$</td><td>轻度 $\Theta(t)$</td><td>受限 · $K$ 较小尚可控</td><td>较高 · 总展开深度固定</td><td>外推至 $K &gt; 4$ 时步间偏差迅速放大</td></tr>
-      <tr><td><strong>深层动态 Loop</strong> · $r=4\text{–}64$</td><td>强相干 $\Theta(t)$</td><td>不支持 · 共享同一 $W$</td><td>失配 · batch 间 $r$ 跳变震荡 EMA</td><td>第 20–64 轮退化为 ~3% 空转与梯度震荡</td></tr>
+      <tr><td><strong>浅层固定 Loop</strong> · $K=2\text{–}4$</td><td>轻度 $\Theta(t)$（对齐时）</td><td>受限 · $K$ 较小尚可控</td><td>较高 · 总展开深度固定</td><td>外推表现随检查点与任务而异（如 Ouro-1.4B-Thinking 在 OlympiadBench 第 4→5 轮从 <code>71.55</code> 升至 <code>72.30</code>，但常规贪心外推常会退化）</td></tr>
+      <tr><td><strong>深层动态 Loop</strong> · $r=4\text{–}64$</td><td>对齐区间可达 $\Theta(t)$</td><td>不支持 · 共享同一 $W$</td><td>失配 · batch 间 $r$ 跳变震荡 EMA</td><td>第 20–64 轮易出现 ~3% 微扰与梯度震荡</td></tr>
     </tbody>
   </table>
 </div>
@@ -172,11 +196,13 @@
 
 <h2 id="zh-s2">2. 残差缩放、Sandwich Norm 与现代拓扑稳训方案<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
 
+<h3 id="zh-s2-1">2.1 残差缩放律：DeepNet、DeepLoop、Loop-μP 与 Parcae<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
 <p>为遏制深循环中的残差增长与优化失稳，研究实践主要沿三个方向调整归一化、缩放律与残差拓扑：</p>
 
-<p>第一条路线从“跨步相干累积”出发重标定残差乘子与初始化尺度。面向 $N$ 层非共享网络的 <strong>DeepNet（Wang et al., 2022）</strong> 在纯 Post-LN 结构 $\mathrm{Norm}(\alpha h + \Delta)$ 下，依据增量不相关（$\Theta(\sqrt{N})$ 随机游走）推导出 $\alpha = (2N)^{1/4},\; \beta = (8N)^{-1/4}$ 以限制<strong>模型总输出变化量 $\|\Delta F\|$</strong>。针对权重共享深循环，Li 等人（2026）在 <strong>DeepLoop</strong> 中指出同一次参数更新会在全部 $N = KR$ 个展开块中产生相干累加（$\Theta(N)$ 而非 $\Theta(\sqrt{N})$），因而将指数收紧为 $\alpha = (2N)^{1/2},\; \beta = (8N)^{-1/2}$，并采用主干外置双归一化配合跳跃乘子 $\alpha$：$\mathbf{x}_{i+1} = \mathrm{Norm}\!\big(\alpha \mathbf{x}_i + f_j(\mathrm{Norm}(\mathbf{x}_i); \phi_j)\big)$。</p>
+<p>第一条路线从“跨步相干累积”出发重标定残差乘子与初始化尺度。面向 $N$ 层非共享网络的 <strong>DeepNet（Wang et al., 2022）</strong> 在纯 Post-LN 结构 $\mathrm{Norm}(\alpha h + \Delta)$ 下，依据增量不相关（$\Theta(\sqrt{N})$ 随机游走）推导出跳跃乘子 $\alpha = (2N)^{1/4}$ 与输出投影初始化增益 $\beta = (8N)^{-1/4}$，以限制<strong>模型总输出变化量 $\|\Delta F\|$</strong>。针对权重共享深循环，Li 等人（2026）在 <strong>DeepLoop</strong> 中将物理核层数记为 $K$、循环轮数记为 $R$（注意这两者正好与普通文献中用 $K$ 记循环轮数的惯例互换），指出同一次参数更新会在全部 $N = KR$ 个展开块中产生相干累加（$\Theta(N)$ 而非 $\Theta(\sqrt{N})$），因而将指数收紧为 $\alpha = (2N)^{1/2},\; \beta = (8N)^{-1/2}$（输出投影初始化增益），并采用主干外置双归一化配合跳跃乘子 $\alpha$：$\mathbf{x}_{i+1} = \mathrm{Norm}\!\big(\alpha \mathbf{x}_i + f_j(\mathrm{Norm}(\mathbf{x}_i); \phi_j)\big)$。以总展开深度 <strong>$N = 32$</strong> 代入，可得 $\alpha = \sqrt{64} = 8$——即经过前置归一化的分支输出 $f_j$ 进入外层归一化时，相对于主干 $\mathbf{x}_i$ 的相对缩放比例恰为 <strong>$1/\alpha = 1/8$</strong>，从而把单步写入控制在小幅稳健的区间内。</p>
 
-<p>在 Pre-Norm 最大更新参数化<span class="math-paren">（$\mu\text{P}$）</span>的无限宽极限下，<strong>Loop-$\mu$P（Wang et al., 2026）</strong> 对循环残差分支给出了完整缩放推导：若把前向共 $N$ 步中由同权共享引发的线性相干部分与非共享随机游走部分剥离，每步残差支路必须乘以 $\Theta(1/N) \cdot m_L^{-1/2}$（其中 $m_L$ 为深度/循环倍率）以保证激活方差与 $\Delta W \cdot x$ 的特征更新量随深度 $N$ 保持 $\Theta(1)$ 不变——这既阻止前向主干线性爆表，又使小模型学习率零样本迁移至 $N=1\text{–}8$（最高 384 等效层）。工程上在 <code>BF16</code> / <code>FP8</code> 训练时还会把残差主干累加器保留在 <strong>FP32</strong>，以免 $\Theta(1/N)$ 缩小后的深层增量被低精度尾数吞没。此外，针对循环输入注入参数谱范数过大触发残差爆炸的问题，<strong>Parcae（Prairie et al., 2026）</strong> 将循环建模为残差流上的时变非线性动力系统，并通过离散化负对角参数化来严格约束注入参数的谱范数，在不牺牲深层表达力的前提下使验证困惑度相比此前大尺度循环模型最高下降 <strong><code>6.3%</code></strong>。</p>
+<p>在 Pre-Norm 最大更新参数化<span class="math-paren">（$\mu\text{P}$）</span>的无限宽极限下，<strong>Loop-$\mu$P（Wang et al., 2026）</strong> 对循环残差分支给出了完整缩放推导：必须把<strong>物理层数</strong>与<strong>循环次数</strong>分开计数——若采用上文 $K$ 个物理独特层循环 $R$ 轮（总展开 $N = KR$），随机游走沿独特层按 $\sqrt{K}$ 缩放，而同权相干更新沿循环次数按 $R$ 缩放，因此每步残差支路缩放正比于 <strong>$1 / (R\sqrt{K})$</strong>（若按原论文的深度倍率 $m_L$ 书写，须以基准模型的<strong>独特物理层数</strong>为分母定义深度倍率，以免把循环次数重复计算两次），从而使激活方差与特征更新量随深度扩张保持 $\Theta(1)$ 不变，支持小模型学习率零样本迁移至循环 1–8 轮（最高 384 等效层）。工程上在 <code>BF16</code> / <code>FP8</code> 训练时还会把残差主干累加器保留在 <strong>FP32</strong>，以免缩小后的深层增量被低精度尾数吞没。此外，针对循环输入注入参数谱范数过大触发残差爆炸的问题，<strong>Parcae（Prairie et al., 2026）</strong> 将循环建模为残差流上的时变非线性动力系统，并通过离散化负对角参数化来严格约束注入参数的谱范数，在不牺牲深层表达力的前提下使验证困惑度相比此前大尺度循环模型最高下降 <strong><code>6.3%</code></strong>。</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -188,19 +214,21 @@
 
 <p>沿面板 <strong>(a)–(d)</strong> 对照符号即可理清结构映射：面板 <strong>(a)</strong> 表示仅存 1 份的 $K = 2$ 个物理共享块<span class="math-paren">（$\phi_1, \phi_2$）</span>；面板 <strong>(b)</strong> 将其展开 $R = 3$ 轮，对应总展开块深度 $N = KR = 6$（共 $M = 2N = 12$ 次子层访问）；面板 <strong>(c)</strong> 明确标出 Pre+Post（Sandwich）双归一化子层方程 $\mathbf{x}_{i+1} = \mathrm{Norm}(\alpha \mathbf{x}_i + f_j(\mathrm{Norm}(\mathbf{x}_i); \phi_j))$ 与初始化增益 $\beta$；面板 <strong>(d)</strong> 给出 $p = 1/2$ 的 DeepLoop 缩放律 $\alpha = (2N)^{1/2},\; \beta = (8N)^{-1/2}$。</p>
 
-<p>第二条路线采用<strong>双侧归一化（Sandwich Norm）</strong>，但工程里必须严格区分<strong>两种截然不同的接法</strong>。以 <strong>Gemma 2 / 3</strong> 为代表的非共享模型把后置 <code>RMSNorm_post</code> 放在<strong>残差支路内部</strong>（$h + \mathrm{RMSNorm}_{\text{post}}(F(\tilde{h}))$），只稳住分支增量本身，主干依然是一条未收缩的恒等相加通道（正交层仍按 $\Theta(\sqrt{t})$ 温和累积）。而 <strong>Huginn-0125（Geiping et al., 2025）</strong> 与前文的 <strong>DeepLoop</strong> 则是把 <code>RMSNorm_post</code> 套在<strong>残差加法外部（主干外置）</strong>，在每次加法后直接把主干重置为单位均方根；同时，<strong>Huginn-0125</strong> 配了<strong>可学习 QK-Bias</strong>（非 QK-Norm）控制注意力熵，而 <strong>Gemma 2、Qwen3 与 Ouro</strong> 则用源自 ViT-22B（Dehghani et al., 2023）的 <strong>QK-Norm</strong> 归一化 $Q, K$：</p>
+<h3 id="zh-s2-2">2.2 Sandwich Norm 两种接法：Gemma 支路内 vs. Huginn 主干外<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>第二条路线采用<strong>双侧归一化（Sandwich Norm）</strong>，但工程里必须严格区分<strong>两种截然不同的接法</strong>。以 <strong>Gemma 2 / 3</strong> 为代表的非共享模型把后置 <code>RMSNorm_post</code> 放在<strong>残差支路内部</strong>（$h + \mathrm{RMSNorm}_{\text{post}}(F(\tilde{h}))$），只稳住分支增量本身，主干依然是一条未收缩的恒等相加通道（正交层仍按 $\Theta(\sqrt{t})$ 温和累积）。而 <strong>Huginn-0125（Geiping et al., 2025）</strong> 与前文的 <strong>DeepLoop</strong> 则是把 <code>RMSNorm_post</code> 套在<strong>残差加法外部（主干外置）</strong>，在每次加法后直接把主干重置为单位均方根；同时在注意力稳定组件上也要注意代际分工：<strong>Gemma 2</strong> 采用<strong>注意力 logits 软截断（soft-capping）</strong>，<strong>Gemma 3（§2）</strong> 才改用源自 ViT-22B（Dehghani et al., 2023）的 <strong>QK-Norm</strong>（与 <strong>Qwen3</strong>、<strong>Ouro</strong> 一致，即对每个头内部 $d_{\text{head}}$ 维的 $Q, K$ 分别做 RMSNorm）；而 <strong>Huginn-0125</strong> 并没有用 QK-Norm，而是在 $Q, K$ 上配置了<strong>可学习 QK-Bias</strong> 来调控注意力熵：</p>
 
 <p>$$\begin{aligned}
-\text{Gemma (支路内)}:\; & h_{t-\frac{1}{2}} = h_{t-1} + \mathrm{RMSNorm}_{\text{post}}\!\big(\mathrm{Attn}(\tilde{h}_{t-1})\big), \\
-\text{Huginn (主干外)}:\; & h_{t-\frac{1}{2}} = \mathrm{RMSNorm}_{\text{post}}\!\big(h_{t-1} + \mathrm{Attn}_\theta(\tilde{h}_{t-1})\big), \\
-& Q = \mathrm{RMSNorm}(W_Q \tilde{h}_{t-1}),\quad K = \mathrm{RMSNorm}(W_K \tilde{h}_{t-1})
+\text{Gemma 2/3 (支路内)}:\; & h_{t-\frac{1}{2}} = h_{t-1} + \mathrm{RMSNorm}_{\text{post}}\!\big(\mathrm{Attn}(\tilde{h}_{t-1})\big), \\
+\text{Huginn (主干外, 配 QK-Bias)}:\; & h_{t-\frac{1}{2}} = \mathrm{RMSNorm}_{\text{post}}\!\big(h_{t-1} + \mathrm{Attn}_\theta(\tilde{h}_{t-1})\big), \\
+\text{Gemma 3 / Qwen3 / Ouro (QK-Norm)}:\; & Q = \mathrm{RMSNorm}(W_Q \tilde{h}_{t-1}),\quad K = \mathrm{RMSNorm}(W_K \tilde{h}_{t-1})
 \end{aligned}$$</p>
 
-<p>主干外置 Sandwich Norm 彻底消除了前向范数膨胀——无论循环展开 $32$ 步还是 $100$ 步，主干 RMS 永远锁定为 <code>1.0</code>。但它在反向传播上的代价常被低估：若输入主干满足 $\mathrm{RMS}(h_{t-1}) = 1$、正交分支增量幅值为 $\mathrm{RMS}(\Delta_t) = \sigma$，相加后均方根增至 $\sqrt{1 + \sigma^2}$，外置 $\mathrm{RMSNorm}_{\text{post}}$ 除以 $\sqrt{1 + \sigma^2}$ 就等价于在<strong>反向传播每穿过一个残差节点时，把正交主干梯度收缩为 $1/\sqrt{1 + \sigma^2}$，同时抹去沿当前状态的径向梯度分量</strong>（1 步上甚至呈现负向投影）。</p>
+<p>主干外置 Sandwich Norm 在零 $\varepsilon$ 玩具极限下彻底消除了前向范数膨胀——无论循环展开 $32$ 步还是 $100$ 步，主干 RMS 永远锁定为 <code>1.0</code>（社区工程实践中也有一线训练者报告，其测试的 <code>sandwich norm</code> 在词元参数比 <code>TPP &lt;= 50</code> 时效果不错、但越往后越退化——不过该观察未区分具体内外接法，也未给出激活尖峰测量）。更重要的是它在反向传播上的代价：若输入主干满足 $\mathrm{RMS}(h_{t-1}) = 1$、正交分支增量幅值为 $\mathrm{RMS}(\Delta_t) = \sigma$，相加后均方根增至 $\sqrt{1 + \sigma^2}$，外置 $\mathrm{RMSNorm}_{\text{post}}$ 除以 $\sqrt{1 + \sigma^2}$ 就等价于在<strong>反向传播每穿过一个残差节点时，把既有正交分量的梯度收缩为 $1/\sqrt{1 + \sigma^2}$</strong>，同时各坐标之间还因分母耦合产生负向交叉偏导。</p>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">数值验证</span>
-  <p><strong>主干外置 Sandwich Norm 的 32 节点衰减（数值验证）</strong>：每个 Transformer 层含 Attention 与 FFN <strong>两个子层</strong>残差节点。取正交增量 $\sigma = 0.4$，单子层收缩因子为 $1/\sqrt{1 + 0.4^2} \approx \mathbf{0.9285}$；穿透 <strong>32 个子层节点</strong>（16 完整层）后正交梯度仅剩 $0.9285^{32} \approx \mathbf{0.093}$，而单步径向敏感度更因球面投影出现 <code>-0.3202</code>。因此深循环模型无法仅靠外置 Sandwich Norm 配 Full BPTT 训到底，必须结合输入旁路注入与截断反传。</p>
+  <p><strong>构造性正交更新例中的 32 节点衰减（数值验证）</strong>：每个 Transformer 层含 Attention 与 FFN <strong>两个子层</strong>残差节点。若在构造的纯正交增量例中每步向新正交坐标写入幅度 $\sigma = 0.4$，单子层对原有坐标的收缩因子为 $1/\sqrt{1 + 0.4^2} \approx \mathbf{0.9285}$；穿透 <strong>32 个子层节点</strong>（16 完整层）后，在首个未写入更新的正交坐标（<code>h_hug[33]</code>，因循环只写入了坐标 <code>1..32</code> 而保留它以隔离纯标度衰减）上的回传梯度只剩 $0.9285^{32} \approx \mathbf{0.093}$，而单步跨坐标偏导数 $\partial (\mathrm{RMSNorm}(s + o_0))_1 / \partial s_0$ 则为 <strong><code>-0.3202</code></strong>。注意 <code>-0.3202</code> 是分母耦合导致的跨坐标偏导，而非径向特征值；这个玩具正交例不代表真实训练的完整雅可比，但它直观演示了外置 Sandwich Norm 如何压弱早期正交信号。</p>
 </div>
 
 <figure class="tb-figure">
@@ -229,38 +257,38 @@
       <rect class="tz-inner" x="24" y="48" width="360" height="186" rx="12"/>
       <text class="tz-label" x="204" y="68" text-anchor="middle" font-size="10.2" font-weight="600">① 残差加法与后置 Norm 相对位置</text>
       <rect class="tz-warn" x="38" y="80" width="332" height="42" rx="7"/>
-      <text class="tz-warn-text" x="204" y="105" text-anchor="middle" font-size="9.2">Pre-Norm: x + F(Norm(x)) → 正交 √t / 相干 ~ t</text>
+      <text class="tz-warn-text" x="204" y="105" text-anchor="middle" font-size="9.2">Pre-Norm: x + F(Norm(x)) → 正交 √u / 正对齐 ~u</text>
       <rect class="tz-node" x="38" y="130" width="332" height="42" rx="7"/>
       <text class="tz-label" x="204" y="155" text-anchor="middle" font-size="9.2" font-weight="600">Gemma Sandwich: x + Norm_post(F(Norm(x)))</text>
       <rect class="tz-op" x="38" y="180" width="332" height="42" rx="7"/>
       <text class="tz-op-text" x="204" y="205" text-anchor="middle" font-size="9.2">Huginn / DeepLoop: Norm_post(αx + F(Norm(x)))</text>
 
       <rect class="tz-inner" x="398" y="48" width="378" height="186" rx="12"/>
-      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.2" font-weight="600">② 32 步展开下的残差 RMS ‖h⁽ᵗ⁾‖ 走势</text>
+      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.2" font-weight="600">② 32 次更新的残差 RMS ‖h⁽ᵘ⁾‖ 走势 (u=0..32)</text>
       <line x1="430" y1="84" x2="454" y2="84" stroke="var(--tz-warn-stroke)" stroke-width="2.1" stroke-dasharray="5 3"/>
-      <text class="tz-warn-text" x="462" y="87" font-size="8.4">Pre-Norm（不设限：相干~t / 正交~√t）</text>
+      <text class="tz-warn-text" x="462" y="87" font-size="8.4">Pre-Norm（对齐 13.8 / 正交 2.474）</text>
       <line x1="430" y1="99" x2="454" y2="99" stroke="var(--tz-edge)" stroke-width="2.2"/>
-      <text class="tz-sub" x="462" y="102" font-size="8.4">Gemma 支路内 Norm：主干仍按 √t 缓增</text>
+      <text class="tz-sub" x="462" y="102" font-size="8.4">Gemma 支路内：按 √u 缓增至 2.474</text>
       <line x1="430" y1="114" x2="454" y2="114" stroke="var(--tz-op-stroke)" stroke-width="2.4"/>
-      <text class="tz-op-text" x="462" y="117" font-size="8.4">Huginn 主干外 Norm：RMS≡1（梯度 1/√(1+σ²)）</text>
+      <text class="tz-op-text" x="462" y="117" font-size="8.4">Huginn 零ε/unit-γ 例：RMS=1.0</text>
 
       <line x1="436" y1="204" x2="736" y2="204" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
       <line x1="436" y1="122" x2="436" y2="204" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <polyline fill="none" stroke="var(--tz-warn-stroke)" stroke-width="2.1" stroke-dasharray="5 3" points="436.0,197.7 454.5,193.1 472.9,188.4 491.4,183.8 509.8,179.2 528.3,174.6 546.7,169.9 565.2,165.3 583.6,160.7 602.1,156.1 620.5,151.4 639.0,146.8 657.4,142.2 675.9,137.6 694.3,132.9 712.8,128.3"/>
-      <polyline fill="none" stroke="var(--tz-edge)" stroke-width="2.2" points="436.0,192.2 454.5,186.5 472.9,182.6 491.4,179.4 509.8,176.7 528.3,174.2 546.7,172.0 565.2,169.9 583.6,167.9 602.1,166.1 620.5,164.4 639.0,162.7 657.4,161.1 675.9,159.6 694.3,158.1 712.8,156.7"/>
-      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.4" points="436,188 490,188 586,188 680,188 722,188"/>
-      <text class="tz-warn-text" x="728" y="129" font-size="8.2">~t</text>
-      <text class="tz-sub" x="728" y="159" font-size="8.2">~√t</text>
-      <text class="tz-op-text" x="728" y="191" font-size="8.2">1.0</text>
-      <text class="tz-mono" x="436" y="219" text-anchor="middle" font-size="8.5">t=1</text>
-      <text class="tz-mono" x="579" y="219" text-anchor="middle" font-size="8.5">t=16</text>
-      <text class="tz-mono" x="722" y="219" text-anchor="middle" font-size="8.5">t=32</text>
+      <polyline fill="none" stroke="var(--tz-warn-stroke)" stroke-width="2.1" stroke-dasharray="5 3" points="436.0,196.6 453.9,192.2 471.8,187.9 489.6,183.5 507.5,179.2 525.4,174.9 543.2,170.5 561.1,166.2 579.0,161.8 596.9,157.5 614.8,153.1 632.6,148.8 650.5,144.5 668.4,140.1 686.2,135.8 704.1,131.4 722.0,127.1"/>
+      <polyline fill="none" stroke="var(--tz-edge)" stroke-width="2.2" points="436.0,196.6 453.9,195.8 471.8,195.0 489.6,194.4 507.5,193.8 525.4,193.2 543.2,192.7 561.1,192.2 579.0,191.8 596.9,191.3 614.8,190.9 632.6,190.5 650.5,190.1 668.4,189.7 686.2,189.3 704.1,188.9 722.0,188.6"/>
+      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.4" points="436,196.6 490,196.6 586,196.6 680,196.6 722,196.6"/>
+      <text class="tz-warn-text" x="726" y="130" font-size="8.0">13.8</text>
+      <text class="tz-sub" x="726" y="189" font-size="8.0">2.47</text>
+      <text class="tz-op-text" x="726" y="203" font-size="8.0">1.0</text>
+      <text class="tz-mono" x="436" y="219" text-anchor="middle" font-size="8.5">0</text>
+      <text class="tz-mono" x="579" y="219" text-anchor="middle" font-size="8.5">u=16</text>
+      <text class="tz-mono" x="722" y="219" text-anchor="middle" font-size="8.5">u=32</text>
     </svg>
   </div>
-  <figcaption><strong>图 3</strong>：三类归一化位置对比（Pre-Norm vs. Gemma 支路内 vs. Huginn 主干外）与 32 步展开残差 RMS 走势。</figcaption>
+  <figcaption><strong>图 3</strong>：三类归一化位置对比（Pre-Norm vs. Gemma 支路内 vs. Huginn 主干外）与统一纵轴 u=0..32 次更新 RMS 走势（端点 13.8、2.474 与零-ε/单位增益例 1.0）。</figcaption>
 </figure>
 
-<p>下面这段可运行的 PyTorch 验证脚本在 64 维空间并排对照了 32 个子层更新后的 <strong>Pre-Norm（相干 vs. 正交）</strong>、<strong>Gemma 支路内 Sandwich</strong> 与 <strong>Huginn 主干外 Sandwich</strong>（亦可对照 David Louapre 的 <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers 交互空间</a>）：</p>
+<p>下面的对比图示出了三种归一化接法与 32 步展开残差 RMS 的演化分叉；紧接着的 64 维 PyTorch 脚本则现场算出相干 Pre-Norm、正交 Pre-Norm、Gemma 支路内与 Huginn 主干外四种更新下的精确 RMS 与反传偏导（亦可对照 David Louapre 的 <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers 交互空间</a>）：</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
@@ -286,21 +314,25 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
       <span class="tok-bi">round</span>(h_orth.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>))
 <span class="tok-bi">print</span>(<span class="tok-str">&quot;Gemma/Huginn:&quot;</span>, <span class="tok-bi">round</span>(h_gem.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>),
       <span class="tok-bi">round</span>(h_hug.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>))
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Orth grad:&quot;</span>, <span class="tok-bi">round</span>(h0.grad[<span class="tok-num">33</span>].item(), <span class="tok-num">4</span>),
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Orth coord grad:&quot;</span>, <span class="tok-bi">round</span>(h0.grad[<span class="tok-num">33</span>].item(), <span class="tok-num">4</span>),
       <span class="tok-str">&quot;th:&quot;</span>, <span class="tok-bi">round</span>(<span class="tok-num">1.16</span> ** -<span class="tok-num">16</span>, <span class="tok-num">4</span>),
-      <span class="tok-str">&quot;rad:&quot;</span>, <span class="tok-bi">round</span>(s.grad[<span class="tok-num">0</span>].item(), <span class="tok-num">4</span>))</code></pre>
+      <span class="tok-str">&quot;off-diag:&quot;</span>, <span class="tok-bi">round</span>(s.grad[<span class="tok-num">0</span>].item(), <span class="tok-num">4</span>))</code></pre>
 </div>
+
+<h3 id="zh-s2-3">2.3 门控写入与跨层注意力替代：GLM-5.4、AttnRes 与 mHC<a class="heading-anchor" href="#zh-s2-3" aria-label="复制小节链接">#</a></h3>
 
 <p>第三条路线则直接改造残差拓扑本身：</p>
 
 <ul>
   <li><strong>可学习逐 token 写入门控（GLM-5.4）</strong>：在 ~750B 模型中将中段 28 层折叠循环 2 轮时，用逐 token 门控渐进混入第 2 轮输出；不过一线复现提醒，若 sigmoid 门控初值过于接近零（极端负偏置），早期梯度极弱，在部分初始化配方下门控容易长期停滞在低值（如约 <code>0.06</code> 量级）打不开，使第二轮几乎退化为空转。</li>
-  <li><strong>深度注意力与双随机混合（Block AttnRes &amp; mHC）</strong>：<strong>Block AttnRes（Chen et al., 2026）</strong> 用沿深度轴的块间在线 Softmax 聚合历史块输出（将跨层 I/O 从 $\mathcal{O}(L^2)$ 压至 $\mathcal{O}(N^2)$）以消除 $\sqrt{l}$ 稀释；<strong>mHC（Xie et al., 2025）</strong> 则把残差流扩宽为多路并行通道，配合 Sinkhorn-Knopp 双随机矩阵混合以守住跨深度信号增益有界（详见《<a href="/blog/2026/attention-residuals-and-block-depth-routing/?lang=zh">为什么用注意力替代残差加法：AttnRes 的原理、流水线缓存与重计算瓶颈</a>》、《<a href="/blog/2026/multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh">把残差流拓宽成多条通道：DeepSeek mHC 的稳定性约束与 SimpleHC 减法反转</a>》及《<a href="/blog/2026/cross-loop-beacons-coord-2027-and-softmax1/?lang=zh">单维激活尖峰如何毁掉 4-bit 分组量化：从残差离群值成因到 Softmax1 空路由治理</a>》）。</li>
+  <li><strong>深度注意力与双随机混合（Block AttnRes &amp; mHC）</strong>：<strong>Block AttnRes（Chen et al., 2026, §4.2）</strong> 用沿深度轴的块间在线 Softmax 聚合历史块输出（将优化后的全层深度混合 I/O 从完整 AttnRes 的 $\mathcal{O}(L^2 d)$ 降为 $\mathcal{O}((N^2 + L)d)$，其中 $\mathcal{O}(N^2 d)$ 为跨块部分）以消除 $\sqrt{l}$ 稀释；<strong>mHC（Xie et al., 2025）</strong> 则把残差流扩宽为多路并行通道，配合 Sinkhorn-Knopp 双随机矩阵混合以守住跨深度信号增益有界（详见《<a href="/blog/2026/attention-residuals-and-block-depth-routing/?lang=zh">为什么用注意力替代残差加法：AttnRes 的原理、流水线缓存与重计算瓶颈</a>》、《<a href="/blog/2026/multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh">把残差流拓宽成多条通道：DeepSeek mHC 的稳定性约束与 SimpleHC 减法反转</a>》及《<a href="/blog/2026/cross-loop-beacons-coord-2027-and-softmax1/?lang=zh">单维激活尖峰如何毁掉 4-bit 分组量化：从残差离群值成因到 Softmax1 空路由治理</a>》）。</li>
 </ul>
 
 <hr>
 
-<h2 id="zh-s3">3. 三段式自治核心、TBPTT<span class="math-paren">($k$)</span> 与极限环动力学<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+<h2 id="zh-s3">3. 三段式自治核心、TBPTT(k) 与极限环动力学<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s3-1">3.1 三段式自治核心与输入注入 e<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
 
 <p>在解决“如何不穿过 32 步深长链也能有效训练前端词嵌入与共享核心”的问题上，<strong>Huginn-0125</strong>（代码实现见 <a href="https://github.com/seal-rg/recurrent-pretraining" target="_blank" rel="noopener"><code>seal-rg/recurrent-pretraining</code></a>）提供了一个结构清晰的三段式解耦方案：前端由非共享浅层 <strong>Prelude (<code>P</code>)</strong> 负责提取固定输入表征 $e$；中间 <strong>Recurrent Block (<code>R</code>)</strong> 彻底去掉会随深度漂移的纵向 <code>step_embed</code>，仅靠层内水平方向的 RoPE 区分词序，并在每步通过线性 Adapter 将 $e$ 与当前状态 $s_{t-1}$ 拼接注入；末端 <strong>Coda (<code>C</code>)</strong> 将稳态或近稳态隐状态解码为词表 logits。</p>
 
@@ -324,7 +356,9 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   </table>
 </div>
 
-<p>把固定输入 $e$ 在每一轮显式注回核心，实际上把前向推演写成了一个带边界条件的动力系统 $s_t = F_\theta(s_{t-1}; e)$。关于上方 Huginn 原论文 Fig. 2 左侧画出的高斯初始状态 $s_0 \sim \mathcal{N}(0, \sigma^2 I_{n\cdot h})$ 与输入注入，需要将<strong>已发布模型的原始构造</strong>与<strong>后续受控消融结论</strong>区分开来：<strong>Huginn-0125</strong> 原型与图 2 在初始态采用高斯噪声以鼓励轨迹向路径无关的吸引子收敛；而在受控的语言模型优化消融中，<strong>持续输入注入（Input Injection $e$）被证明能稳定提升训练收敛与多步保持，而随机噪声初始化<span class="math-paren">（$s_0 \sim \mathcal{N}$）</span>反而会增大早期优化方差并拖慢主干收敛</strong>（相比零初始化 $s_0 = 0$ 或直接由 $e$ 初始化）。</p>
+<p>把固定输入 $e$ 在每一轮显式注回核心，实际上把前向推演写成了一个带边界条件的动力系统 $s_t = F_\theta(s_{t-1}; e)$。注意 Fig. 2 左侧画了高斯噪声起点 $s_0 \sim \mathcal{N}(0, \sigma^2 I_d)$：<strong>Huginn-0125</strong> 原版确实借它鼓励轨迹收敛到路径无关的吸引子，但后续受控消融表明，真正稳住深层训练的是<strong>持续输入注入 $e$</strong>，噪声初始化反而会拉大早期方差、拖慢主干收敛（不如零初始化 $s_0=0$ 或直接用 $s_0=e$）。</p>
+
+<h3 id="zh-s3-2">3.2 DEQ 不动点、极限环与 TBPTT(k=8) 机制<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
 
 <p>若将动力系统理想化为雅可比谱半径满足 $\rho(J_F) &lt; 1$ 的压缩映射，在收敛到唯一不动点 $s^* = F_\theta(s^*; e)$ 时，由隐函数定理（Deep Equilibrium Models, Bai et al., 2019）可直接将不动点对权重 $\theta$ 的解析梯度展开为无穷 <strong>Neumann 级数</strong>：</p>
 
@@ -333,13 +367,17 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
 &= \sum_{m=0}^{\infty} J_F^m \frac{\partial F_\theta(s^*; e)}{\partial \theta}
 \end{aligned}$$</p>
 
-<p>用一个一维不动点迭代直观核对这一性质：用牛顿法求 $\sqrt{100}$，即迭代 $s_{t+1} = \frac{1}{2}(s_t + 100/s_t)$，从任意初值 $s_0 = 2$ 出发会依次经过 <code>2 → 26 → 14.9 → 10.8 → 10.03 → 10.00005</code> 快速逼近不动点 $s^* = 10$；由于在 $s^* = 10$ 附近导数几乎为零（强压缩），最后几步对扰动的敏感度远高于第 1 步。</p>
+<p>用一个一维不动点迭代直观核对这一性质：用牛顿法求 $\sqrt{100}$，即迭代 $F(s) = \frac{1}{2}(s + 100/s)$，从初值 $s_0 = 2$ 出发会依次经过 <code>2 → 26 → 14.9 → 10.8 → 10.03 → 10.00005</code> 快速逼近不动点 $s^* = 10$。求导即得 $F'(s) = \frac{1}{2}(1 - 100/s^2)$，因此在不动点处恰好有 <strong>$F'(10) = 0$</strong>（超线性/二阶收敛的根源），这让早期步的微扰迅速被后续几步吸收，最终敏感度高度集中在最后几轮。</p>
 
-<p>对照这组展开式，就能看出 Huginn 采用 <strong>TBPTT<span class="math-paren">($k=8$)</span></strong> 截断反向传播的工程意义：每次前向随机采样循环步数 $r$，前 $r - k$ 步全部置于 <code>torch.no_grad()</code> 上下文中，仅保留最后 $k = 8$ 步的激活图执行反传。选择截断窗口 $k$ 本质是在显存、算力与信用分配跨度之间折中（以均值 $r=32$ 计，总训练算力 $r + 2k$ 在 $k=4, 8, 16$ 下分别对应 $40\times, 48\times, 64\times$ 单步前向，Huginn 主实验取 $k=8$ 锁定常数激活显存）：</p>
+<p>对照这组性质，就能看清 Huginn 采用 <strong>TBPTT<span class="math-paren">($k=8$)</span></strong> 截断反向传播的工程机理：每次前向随机采样循环步数 $r$，前 $\max(r - k, 0)$ 步全部置于 <code>torch.no_grad()</code> 上下文中，仅保留最后 $\min(r, k)$ 步的激活图执行反传。由于最后追踪步 $t \in \{\max(r - k, 0) + 1, \dots, r\}$ 每步都直接拼接注入 $e = P(x)$<span class="math-paren">（$s_t = F_\theta(s_{t-1}; e)$）</span>，损失经链式法则穿过注入通路向 Prelude $P$ 直接回传梯度（其中 $\partial\mathcal{L}/\partial s_t$ 为穿过后续步 $t \dots r$ 累积回传的伴随梯度）：</p>
+
+<p>$$\frac{\partial \mathcal{L}}{\partial \theta_P} = \sum_{t=\max(r-k,0)+1}^{r} \frac{\partial \mathcal{L}}{\partial s_t} \frac{\partial F_\theta(s_{t-1}; e)}{\partial e} \frac{\partial e}{\partial \theta_P}$$</p>
+
+<p>选择截断窗口 $k$ 本质是在显存、算力与信用分配跨度之间折中：</p>
 
 <ul>
-  <li><strong>为什么 80 层非共享模型不能使用 TBPTT？</strong> 在非共享网络里，第 $1\text{–}56$ 层拥有各自独立的参数 $\theta_1 \dots \theta_{56}$；如果前 56 层包在 <code>no_grad()</code> 内，这些层的权重梯度将严格为零、完全无法更新。只有在共享核 Loop 结构中，最后 $k$ 步依然持续调用同一组 $\theta_{\text{core}}$，前端 Prelude 也通过 Huginn 原论文 Fig. 2 中每步拼接的虚线旁路 $e$ 在最后 $k$ 步里接收到未衰减的密集梯度。</li>
-  <li><strong>什么时候回退到 Activation Checkpointing，以及 <code>r &lt;= k</code> 的无偏早步通路</strong>：当循环步数较浅（$r \le 8$，如 Ouro 的 $T=4$ 与 SMELT 的 $K=2\text{–}4$）时，标准解法是用<strong>激活重计算（Activation Checkpointing）</strong>：只缓存轮间边界状态，反向时重算核内激活，以仅 $+33\%$ 的额外算力（总计 $4r$ 而非 Full BPTT 的 $3r$）换取 $100\%$ 无偏精确梯度。即便是深层随机步数 TBPTT<span class="math-paren">($k=8$)</span>，当分布偶尔采样到 <strong>$r \le k$</strong>（如 $r = 1 \text{–} 8$）的短轨迹时，整条前向链均落在窗口之内，也会自然退化为穿透回第 1 步的无截断精确反传，防止第 1 轮角色彻底失修。</li>
+  <li><strong>为什么 80 层非共享模型不能使用 TBPTT，而 Prelude $P$ 在截断后依然能学？</strong> 在非共享网络里，第 $1\text{–}56$ 层拥有各自独立的参数 $\theta_1 \dots \theta_{56}$；如果前 56 层包在 <code>no_grad()</code> 内，这些层的权重梯度将严格为零。但在 Huginn 的共享核结构中，最后 $k$ 步既反复调用同一组 $\theta_{\text{core}}$，又通过上式在末窗每一步里沿着注入旁路 $e$ 直接向 Prelude $P$ 回传未经 32 步收缩的密集梯度，而不必沿着 $s_r \to \dots \to s_0$ 一路倒退回第 0 步。</li>
+  <li><strong>什么时候回退到 Activation Checkpointing，以及 <code>r &lt;= k</code> 的无偏早步通路</strong>：当循环步数较浅（$r \le 8$，如 Ouro 的 $T=4$ 与 SMELT 的 $K=2\text{–}4$）时，前向没有处于 <code>no_grad()</code> 的脱节前缀<span class="math-paren">（$\max(r-k, 0) = 0$）</span>，标准解法是用<strong>激活重计算（Activation Checkpointing）</strong>：只缓存轮间边界状态，反向时重算核内激活（计及反向约 $2\times$ 前向，总计 $4r$ 而非 Full BPTT 的 $3r$），以仅 $+33\%$ 的额外算力换取 $100\%$ 无偏精确梯度。即便是深层随机步数 TBPTT<span class="math-paren">($k=8$)</span>，当分布偶尔采样到 <strong>$r \le k$</strong>（如 $r = 1 \text{–} 8$）的短轨迹时，整条前向链均落在窗口之内，也会自然退化为穿透回第 1 步的无截断精确反传，防止第 1 轮角色彻底失修。</li>
   <li><strong>TBPTT 的第 $1\text{–}20$ 步盲区</strong>：在 $r=32, k=8$ 下，前 24 步（涵盖第 $1\text{–}20$ 步的长程早期规划）完全处于 <code>no_grad()</code> 之中。TBPTT 因此天然带有远距信用分配盲区——它主要把共享核训练成一个在最后 $k$ 步内局部精炼的算子，而无法直接监督前 20 步铺设长程子目标。</li>
 </ul>
 
@@ -409,26 +447,30 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   <p><strong>极限环轨道与截断偏差（边界）</strong>：Geiping et al.（2025）在分析 Huginn 内部潜状态轨迹时指出，<strong>在高维语言模型隐空间里，循环核心的轨迹并不总是收敛到单个不动点 $s^*$，而是经常落入围绕中心区域旋转的稳定极限环（limit cycle）或高维周期轨道</strong>。一旦系统处于极限环上，经典基于 $\rho(J_F) &lt; 1$ 的单点 Neumann 级数收敛条件就不再严格成立。从这个角度来看，随机步数配 TBPTT<span class="math-paren">($k=8$)</span> 的真正机制并非求解严格隐式不动点方程，而更接近于在随机抽取的前缀长度下，训练共享核心充当一个把隐状态稳步推向目标分布流形的局部增量精炼算子——代价是它会在跨步信用分配上引入客观存在的截断偏差。</p>
 </div>
 
-<p>在 $r=32, k=8$ 的典型 TBPTT 配置下，前向共有 $32$ 步（其中 $24$ 步无梯度），反向穿透最后 $8$ 步（约 $2k = 16$ 倍单步前向算力），合计训练总算力为 $r + 2k = 48$ 倍单步前向——这意味着无梯度步占了 <strong>$50\%$ 的总训练算力（以及 $75\%$ 的前向算力）</strong>：</p>
+<h3 id="zh-s3-3">3.3 反传开销对照与浅循环选型边界<a class="heading-anchor" href="#zh-s3-3" aria-label="复制小节链接">#</a></h3>
+
+<p>按标准反向约 $2\times$ 前向代价来算真实 Huginn 配置的核内开销：在截断窗口 $k$ 且开启<strong>逐轮梯度检查点</strong>（反向穿过的 $\min(r, k)$ 步各自增加 $1\times$ 前向重算）的训练设置下，一般公式为 $r + 3\min(r, k)$ 倍单步核前向——当 $r=4, k=8$ 时仅需 $4 + 12 = 16$（等价于标准激活重计算 $4r$），而在 $r=32, k=8$ 时为 $32 + 24 = 56$，其中处于 <code>no_grad()</code> 的脱节前缀有 $\max(r-k, 0) = 24$ 步——即约 <strong><code>24/56 ≈ 42.9%</code></strong> 的核内算力（注意 Prelude 与 Coda 独立层不计入此核内口径）用于生成供最后 8 步反传消费的前向潜状态；而在 $r = 2\text{–}4$ 的浅循环中，脱节前缀步数为 <strong>0</strong>。将四种反传与求解策略并列对照（记单轮核边界状态为 $\mathrm{Bnd}$，即在轮间保留的状态张量）：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>反向传播与求解策略</th><th>激活显存峰值</th><th>单步训练计算代价（核前向 = 1×）</th><th>核心优缺点与适用阶段</th></tr></thead>
+    <thead><tr><th>反向传播与求解策略</th><th>激活显存峰值</th><th>单步核训练代价（核前向 = 1×）</th><th>核心优缺点与适用阶段</th></tr></thead>
     <tbody>
       <tr><td><strong>Full BPTT</strong></td><td>$\mathcal{O}(r \cdot M_{\text{core}})$</td><td>$3r$</td><td>梯度完全无偏；显存随步数 $r$ 线性增长，难以训深层循环</td></tr>
       <tr><td><strong>Activation Checkpointing</strong></td><td>$\mathcal{O}(M_{\text{core}} + r \cdot \mathrm{Bnd})$</td><td>$4r$ · $+33\%$ 重算</td><td>100% 无偏精确梯度；Ouro / SMELT 等 $K=2\text{–}4$ 浅循环主流</td></tr>
-      <tr><td><strong>TBPTT · $k$</strong> · Huginn</td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r + 2k$（50% 总算力无梯度）</td><td>$r=32, k=8$ 下显存恒定；$r \le k$ 时偶发无偏，但大 $r$ 有前 24 步盲区且需同步采样 $r$</td></tr>
-      <tr><td><strong>DEQ 隐函数求根</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>不动点迭代 + 线性求解（常超 $1.5\times$）</td><td>$\mathcal{O}(1)$ 显存；DeepSeek 实测 <code>loop-inf</code> 难打平 <code>loop-8</code> 且开销 $&gt;1.5\times$ 已放弃</td></tr>
+      <tr><td><strong>TBPTT · $k$</strong> · Huginn</td><td>$\mathcal{O}(M_{\text{core}} + \min(r,k)\cdot \mathrm{Bnd})$（逐轮 ckpt）</td><td>$r+3\min(r,k)$（$r=32,k=8$ 时脱节前缀占 <code>42.9%</code> 核开销）</td><td>固定 $k$ 下显存不随 $r$ 增长；$r \le k$ 无截断，$r \gg k$ 留长程盲区且需跨卡同步 $r$</td></tr>
+      <tr><td><strong>DEQ 隐函数求根</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>前向不动点迭代 + 反向线性求解开销</td><td>$\mathcal{O}(1)$ 显存；社区实测中 <code>loop-inf shift-1</code> 难打平 <code>loop-8</code> 且该实验开销 $&gt;1.5\times$</td></tr>
     </tbody>
   </table>
 </div>
 
+<p>综合上表的显存与算力边界，实践中有两条易踩的配比混用陷阱和一线复盘结论值得单独标出：</p>
+
 <div class="tb-callout is-note">
   <span class="tb-callout-label">注记</span>
-  <p><strong>工程复盘（浅循环固定步数 vs. 深层无步号外推，及 DeepSeek <code>loop-inf / DEQ</code> 实测教训）</strong>： 在实验规划阶段，必须区分两套互相排斥的训练配比：一类是<strong>浅循环固定步数配比（$K=2\text{–}4$ + 轮次独立 $\gamma^{(t)}$ + Activation Checkpointing）</strong>，另一类是<strong>深层无步号外推配比（$r=4\text{–}64+$ + 主干外 Sandwich Norm + Input Injection + TBPTT + KL 停机）</strong>——混淆两者会在外推期引发 $\gamma^{(t)}$ 错配并在浅循环白白损失 50% 的 <code>no_grad()</code> 算力。至于理论上追求无穷步不动点的 <strong>DEQ / <code>loop-inf</code></strong>，DeepSeek 团队内部实测给出过清醒的否定结论：即使尝试了“Prefill <code>loop-2</code> + Decode <code>loop-inf</code>”的 RL 折中方案（其中 <code>shift-1</code> 指跨时间步把上个词元的隐状态横向回灌当前词元），最终精度排序依然呈现 <strong><code>loop-inf shift-1 &lt; loop-8 shift-1 &lt; loop-8 shift-0</code></strong>，且额外求解开销超过 <strong>$1.5\times$</strong>，因而在生产主线中被果断放弃。</p>
+  <p><strong>工程复盘（浅循环固定步数 vs. 深层无步号外推，及 <code>loop-inf / DEQ</code> 实测复盘）</strong>： 在实验规划阶段，必须区分两套互相排斥的训练配比：一类是<strong>浅循环固定步数配比（$K=2\text{–}4$ + 轮次独立缩放 $\gamma^{(t)}$ + Activation Checkpointing）</strong>，另一类是<strong>深层无步号外推配比（$r=4\text{–}64+$ + 主干外 Sandwich Norm + Input Injection + TBPTT + KL 停机）</strong>——把前者用于外推会触发 $\gamma^{(t)}$ 错配，而把后者套进 $r=2\text{–}4$ 浅循环虽无 <code>no_grad()</code> 前缀，却会引入不匹配的强外置钳位与旁路适配器开销。至于追求无穷步不动点的 <strong>DEQ / <code>loop-inf</code></strong>，社区技术讨论中有两项需分开看待的结论（其中 <code>shift-1</code> 表示将上个词元的隐状态横向喂入当前步，区别于不跨词元横向递推的 <code>shift-0</code>）：其一，为消除 Prefill 与 Decode 训推不匹配及 RL 近似偏差，有工程建议将 <code>prefill loop-2 + decode loop-inf</code> 作为精确参考实现；其二，另一组报告的受控实验对比中，精度排序呈现 <strong><code>loop-inf shift-1 &lt; loop-8 shift-1 &lt; loop-8 shift-0</code></strong>（未直接测试 <code>loop-inf shift-0</code> 基线），且实践者反映训练开销难以压进 <strong>$1.5\times$</strong> 以内。</p>
 </div>
 
-<p>深层无步号循环之所以能训稳，靠的不是哪一个神奇归一化层，而是<strong>外置 Sandwich Norm（或 Loop-$\mu$P 缩放）稳住前向幅度、Prelude 输入旁路给出无衰短梯度、以及随机步数配 TBPTT<span class="math-paren">($k$)</span> 锁死激活显存</strong>三件套之间的脆弱平衡。代价比想象中重：按 $r=32, k=8$ 核算，整整 <code>50%</code> 的训练总算力跑在 <code>no_grad()</code> 里，还留下了第 1–24 步的长程规划盲区——这也是开源社区随后转向浅层固定折叠、而不是继续把 <code>r</code> 推到上百步的根本原因。至于这种高代价换来的循环计算究竟值不值得在等算力下取代非共享基线，详见《<a href="/blog/2026/are-loop-models-worth-it/?lang=zh">循环模型在等算力下真的更划算吗：推理增益、记忆上限与端云延迟边界</a>》。</p>
+<p>深层无步号循环之所以能训稳，靠的不是哪一个神奇归一化层，而是<strong>外置 Sandwich Norm（或 Loop-$\mu$P 缩放）稳住前向幅度、Prelude 输入旁路给出无衰短梯度、以及随机步数配 TBPTT<span class="math-paren">($k$)</span> 锁死激活显存</strong>三件套之间的脆弱平衡。按 $r=32, k=8$ 含逐轮检查点核算，约 <code>42.9%</code> 的核内算力（未计入首尾 Prelude/Coda）用于生成供最后 8 步追踪的前向状态，还留下了第 1–24 步的长程规划盲区——这也是开源社区随后转向浅层固定折叠、而不是继续把 <code>r</code> 推到上百步的根本原因。至于这种循环计算究竟值不值得在等算力下取代非共享基线，详见《<a href="/blog/2026/are-loop-models-worth-it/?lang=zh">循环模型在等算力下真的更划算吗：推理增益、记忆上限与端云延迟边界</a>》。</p>
 
 <hr>
 
@@ -456,7 +498,7 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   <article class="post-body" lang="en" data-lang-content="en">
 <p>On paper, a standard <strong>Pre-Norm</strong> residual block $h_t = h_{t-1} + \Delta_t$ preserves an unimpeded identity shortcut $I$ from output back to input, which initially made it look immune to vanishing gradients. In practice, however, training an 80-to-100-layer untied Transformer or unrolling a weight-tied recurrent Transformer to $32\text{–}64$ passes with standard Pre-Norm routinely leads to stalled deep representations or sudden numerical divergence.</p>
 
-<p>The issue is not the residual shortcut itself, but the fact that <strong>Pre-Norm normalizes only the branch input while leaving the residual stream's overall norm completely unconstrained</strong>. When the same block parameters repeat dozens of times in sequence, residual norms grow even faster than in untied networks, weakening late-pass contributions in the forward pass and compressing gradients through the final output norm in the backward pass. Mitigating this requires coupling residual scaling (DeepLoop / Loop-$\mu$P), Sandwich Normalization, or learned residual routing with persistent input injection and truncated backpropagation—each of which introduces its own structural tradeoffs.</p>
+<p>The issue is not the residual shortcut itself, but the fact that <strong>Pre-Norm normalizes only the branch input while leaving the residual stream's overall norm completely unconstrained</strong>. When the same block parameters repeat dozens of times and updates align positively with the stream, residual norms grow even faster than in untied networks, weakening late-pass contributions in the forward pass and compressing gradients through the final output norm in the backward pass. Mitigating this requires coupling residual scaling (DeepLoop / Loop-$\mu$P), Sandwich Normalization, or learned residual routing with persistent input injection and Truncated Backpropagation Through Time (<strong>TBPTT</strong>)—each of which introduces its own structural tradeoffs.</p>
 
 <hr>
 
@@ -470,10 +512,10 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
 
 <ul>
   <li><strong>Untied layers</strong>: Adjacent layers carry independent weights whose outputs are nearly orthogonal to the incoming stream at initialization, so $\mathbb{E}\langle h_{t-1}, \Delta_t\rangle \approx 0$. Squared norm accumulates like a random walk <span class="math-paren">($\|h_t\|_2^2 \propto t$)</span>, yielding gentle $\Theta(\sqrt{t})$ norm growth. Crucially, even if the trunk at layer 60 reaches $10\times$ initial scale, untied layer 60 owns independent parameters $W^{(60)}$ that can scale up ~10× during training to stay commensurate with the trunk, and once settled its scale stays stationary.</li>
-  <li><strong>Weight-tied repeated loops</strong>: Calling the exact same operator $f_\theta$ consecutively aligns successive updates along eigenvectors with positive real parts, producing positive correlation $\langle h_{t-1}, \Delta_t\rangle &gt; 0$. Consider an elementary 2D illustration starting at $h_0 = [1, 1]$ and adding an aligned increment $[1, 1]$ per pass: by step $32$, the residual state reaches $[33, 33]$. Norm grows linearly at $\Theta(t)$, shrinking the step-33 incremental contribution relative to the stream down to $1/33 \approx \mathbf{3.03\%}$. Because every pass shares the exact same $W$, boosting $W$ by $10\times$ to rescue pass 60 would blow up pass 1; without boosting, passes 20–64 degrade into ~3% near-idling perturbations.</li>
+  <li><strong>Weight-tied repeated loops</strong>: Weight tying alone guarantees neither positive alignment ($\langle h_{t-1}, \Delta_t\rangle &gt; 0$) nor $\Theta(t)$ growth—a tied block can also rotate, oscillate, or contract depending on its learned spectrum, and positive alignment alone does not determine the rate (for instance, unit updates with radial projection $t^{-1/4}$ give norm growth of at least $\sum_{j\le t} j^{-1/4} = \Omega(t^{3/4})$). Bounded updates whose <strong>radial projection</strong> $\langle h_{t-1}/\|h_{t-1}\|_2, \Delta_t\rangle$ is uniformly bounded below by a positive constant suffice for linear $\Theta(t)$ expansion. Consider an elementary 2D collinear example satisfying that condition: starting at $h_0 = [1, 1]$ and adding $[1, 1]$ per pass, by step $32$ the residual state reaches $[33, 33]$, shrinking the step-33 relative contribution down to $1/33 \approx \mathbf{3.03\%}$. Because every pass shares the exact same $W$, boosting $W$ by $10\times$ to rescue pass 60 would blow up pass 1; inside such aligned regimes, passes 20–64 readily degrade into ~3% near-idling perturbations.</li>
 </ul>
 
-<p>Moreover, <code>BF16</code> shares <code>FP32</code>'s 8-bit exponent with a dynamic range up to $\approx 3.4 \times 10^{38}$. Rather than failing abruptly with an immediate <code>NaN</code>, Pre-Norm loops silently suffer from late-pass dilution (analyzed as the "Curse of Depth" by Sun et al., 2025) long before overflowing. In the backward pass, differentiating $\mathrm{RMSNorm}(h)$ via the quotient rule exposes the exact scaling factor applied to incoming gradients:</p>
+<p>Moreover, <code>BF16</code> shares <code>FP32</code>'s 8-bit exponent with a dynamic range up to $\approx 3.4 \times 10^{38}$. Rather than failing abruptly with an immediate <code>NaN</code>, Pre-Norm loops silently suffer from late-pass dilution (analyzed as the "Curse of Depth" by Sun et al., 2025) long before overflowing. In the toy limit of <strong>unit gain <span class="math-paren">($\gamma = 1$)</span> and zero epsilon <span class="math-paren">($\varepsilon = 0$)</span></strong>, differentiating $\mathrm{RMSNorm}(h)$ via the quotient rule gives the input Jacobian scaling:</p>
 
 <p>$$\begin{aligned}
 \frac{\partial \mathrm{RMSNorm}(h)}{\partial h} &= \frac{\sqrt{d}}{\|h\|_2}\left(I - \frac{h h^\top}{\|h\|_2^2}\right), \\
@@ -493,17 +535,17 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
 <p>Two subtle misconceptions frequently arise around this derivative:</p>
 
 <ol>
-  <li><strong>Why do gradients shrink when the overall block Jacobian contains $I$?</strong> While the residual spine itself carries gradients backward across steps without multiplying by small branch Jacobians, the network ends with a final global normalization $\mathrm{RMSNorm}(h_K)$ right before <code>lm_head</code>. By the derivative above, that <strong>exit norm scales the entire backpropagated signal by $1/\|h_K\|_2$</strong>; meanwhile, later branch Jacobians attenuate proportional to $1/\|h_{t-1}\|_2$, weakening branch weight updates relative to the trunk.</li>
-  <li><strong>Why do the "four insurances" of an 80-layer untied Pre-Norm model fail on variable-depth loops?</strong> A static 80-layer untied model relies on four cooperating properties: layer-specific $W^{(l)}$ scaling, orthogonal $\Theta(\sqrt{L})$ random-walk growth, fixed $1/\sqrt{2L}$ residual initialization scaling, and AdamW's second-moment EMA absorbing a stationary global scale. In dynamic-depth loop training <span class="math-paren">($r = 4\text{–}64$)</span>, shared weights turn growth into coherent $\Theta(t)$ drift, static $1/\sqrt{2L}$ init cannot match both $r=4$ and $r=64$, and batch-to-batch jumps in $r$ swing $\|h_r\|_2$ faster than AdamW's EMA can track.</li>
+  <li><strong>Why do gradients shrink when the overall block Jacobian contains $I$?</strong> While the residual spine itself carries gradients backward across steps without multiplying by small branch Jacobians, the network ends with a final global normalization $\mathrm{RMSNorm}(h_K)$ right before <code>lm_head</code>. In that unit-gain, zero-epsilon limit (released models such as Huginn use $\varepsilon$ and learned gain $\gamma$), the exit norm scales the backpropagated loss signal entering the spine by $1/\|h_K\|_2$. Keep the <strong>branch input Jacobian</strong> separate from the <strong>parameter Jacobian</strong>: for $\Delta = W\,\mathrm{RMSNorm}(h)$, the normalized feature multiplying a perturbation of $W$ keeps norm $\sqrt{d}$ in the toy limit even as $\|h\|$ grows, so the $1/\|h_{t-1}\|_2$ factor scales gradients flowing through $h_{t-1}$ rather than directly proving shrinking weight updates $\partial\mathcal{L}/\partial W$ on its own.</li>
+  <li><strong>Why do the "four insurances" of an 80-layer untied Pre-Norm model fail on variable-depth loops?</strong> A static 80-layer untied model relies on four cooperating properties: layer-specific $W^{(l)}$ scaling, orthogonal $\Theta(\sqrt{L})$ random-walk growth, fixed $1/\sqrt{2L}$ residual initialization scaling, and AdamW's second-moment exponential moving average (<strong>EMA</strong>) absorbing a stationary global scale. In dynamic-depth loop training <span class="math-paren">($r = 4\text{–}64$)</span>, shared weights turn aligned updates into up to $\Theta(t)$ linear drift, static $1/\sqrt{2L}$ init cannot match both $r=4$ and $r=64$, and batch-to-batch jumps in $r$ swing $\|h_r\|_2$ faster than AdamW's EMA can track.</li>
 </ol>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Architecture Regime</th><th>Trunk Norm Growth</th><th>Per-Layer Amplitude Tuning</th><th>Static Init &amp; AdamW Fit</th><th>Failure Mode</th></tr></thead>
+    <thead><tr><th>Architecture Regime</th><th>Trunk Norm Growth</th><th>Per-Layer Amplitude Tuning</th><th>Static Init &amp; EMA Fit</th><th>Failure Mode</th></tr></thead>
     <tbody>
       <tr><td><strong>80L Untied Pre-Norm</strong></td><td>$\Theta(\sqrt{L})$</td><td>Yes · independent $W^{(l)}$</td><td>High · fixed $L$, $1/\sqrt{2L}$ + EMA</td><td>Late-layer dilution, generally stable</td></tr>
-      <tr><td><strong>Shallow Fixed Loop</strong> · $K=2\text{–}4$</td><td>Mild $\Theta(t)$</td><td>Limited · small $K$ manageable</td><td>Moderate · fixed unroll depth</td><td>Degrades once extrapolated past $K&gt;4$</td></tr>
-      <tr><td><strong>Deep Dynamic Loop</strong> · $r=4\text{–}64$</td><td>Coherent $\Theta(t)$</td><td>None · single shared $W$</td><td>Broken · $r$ jumps destabilize EMA</td><td>Passes 20–64 stall at ~3% idling</td></tr>
+      <tr><td><strong>Shallow Fixed Loop</strong> · $K=2\text{–}4$</td><td>Mild $\Theta(t)$ if aligned</td><td>Limited · small $K$ manageable</td><td>Moderate · fixed unroll depth</td><td>Extrapolation depends on checkpoint &amp; task (e.g., Ouro-1.4B-Thinking OlympiadBench <code>71.55 → 72.30</code> pass 4→5, while greedy unguided decoding often degrades)</td></tr>
+      <tr><td><strong>Deep Dynamic Loop</strong> · $r=4\text{–}64$</td><td>Up to $\Theta(t)$ when aligned</td><td>None · single shared $W$</td><td>Broken · $r$ jumps destabilize EMA</td><td>Passes 20–64 stall at ~3% idling</td></tr>
     </tbody>
   </table>
 </div>
@@ -512,11 +554,13 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
 
 <h2 id="en-s2">2. Residual Scaling Laws, Sandwich Norm, and Gated Routing<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
 
+<h3 id="en-s2-1">2.1 Residual Scaling Laws: DeepNet, DeepLoop, Loop-μP, and Parcae<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
 <p>Researchers have primarily tackled norm growth along three architectural axes: residual scaling laws, double-sided stream clamping, and gated or attention-based residual routing.</p>
 
-<p>The first approach recalibrates residual multipliers and initialization scales to account for coherent updates. For $N$ untied layers under pure Post-LN $\mathrm{Norm}(\alpha h + \Delta)$, <strong>DeepNet</strong> (Wang et al., 2022) sets $\alpha = (2N)^{1/4}$ and $\beta = (8N)^{-1/4}$ so <strong>total output change $\|\Delta F\|$ per parameter update</strong> stays bounded under $\Theta(\sqrt{N})$ uncorrelated increments. Observing that weight-tied parameters accumulate coherently across $N = KR$ unrolled block visits ($\Theta(N)$ instead of $\Theta(\sqrt{N})$), <strong>DeepLoop</strong> (Li et al., 2026) tightens the exponents to $\alpha = (2N)^{1/2},\; \beta = (8N)^{-1/2}$ with a <strong>spine-outer Pre+Post Norm</strong> sublayer: $\mathbf{x}_{i+1} = \mathrm{Norm}\!\big(\alpha \mathbf{x}_i + f_j(\mathrm{Norm}(\mathbf{x}_i); \phi_j)\big)$.</p>
+<p>The first approach recalibrates residual multipliers and initialization scales to account for coherent updates. For $N$ untied layers under pure Post-LN $\mathrm{Norm}(\alpha h + \Delta)$, <strong>DeepNet</strong> (Wang et al., 2022) sets skip multiplier $\alpha = (2N)^{1/4}$ and output-projection initialization gain $\beta = (8N)^{-1/4}$ so <strong>total output change $\|\Delta F\|$ per parameter update</strong> stays bounded under $\Theta(\sqrt{N})$ uncorrelated increments. In <strong>DeepLoop</strong> (Li et al., 2026), note the notation swap relative to Posts 04–05: they write $K$ for <strong>physical blocks</strong> repeated $R$ times ($N = KR$ unrolled block visits). Observing that weight-tied updates accumulate coherently across $N$ ($\Theta(N)$ instead of $\Theta(\sqrt{N})$), DeepLoop tightens the exponents to $\alpha = (2N)^{1/2}$ and initialization gain $\beta = (8N)^{-1/2}$ with a <strong>spine-outer Pre+Post Norm</strong> sublayer: $\mathbf{x}_{i+1} = \mathrm{Norm}\!\big(\alpha \mathbf{x}_i + f_j(\mathrm{Norm}(\mathbf{x}_i); \phi_j)\big)$. At <strong>$N = 32$</strong>, $\alpha = \sqrt{64} = 8$, meaning the normalized branch $f_j(\mathrm{Norm}(\mathbf{x}_i))$ enters the outer normalization at <strong>relative scale $1/\alpha = 1/8$</strong> compared to $\mathbf{x}_i$.</p>
 
-<p>In the Pre-Norm Maximal Update Parameterization <span class="math-paren">($\mu\text{P}$)</span> infinite-width limit, <strong>Loop-$\mu$P</strong> (Wang et al., 2026) derives the matching scaling law: separating coherent linear accumulation across $N$ tied visits from random-walk drift requires multiplying residual branches by $\Theta(1/N) \cdot m_L^{-1/2}$ (where $m_L$ is the depth/loop multiplier) so feature updates remain $\Theta(1)$, enabling zero-shot learning-rate transfer across $N=1\text{–}8$ (up to 384 effective layers). During <code>BF16</code> / <code>FP8</code> training, keeping the residual stream accumulator in <strong>FP32</strong> prevents mantissa rounding from swamping small $\Theta(1/N)$ increments. Orthogonally, <strong>Parcae</strong> (Prairie et al., 2026) casts looping as a time-variant dynamical system over the residual stream and constrains input-injection spectral norms via discretization of a negative diagonal parameterization, cutting validation perplexity by up to <strong><code>6.3%</code></strong> over earlier large-scale looped models.</p>
+<p>In the Pre-Norm Maximal Update Parameterization <span class="math-paren">($\mu\text{P}$)</span> infinite-width limit, <strong>Loop-$\mu$P</strong> (Wang et al., 2026) derives the matching scaling law—taking care to separate physical depth from loop count: with $K$ distinct physical layers repeated $R$ times ($N = KR$ unrolled visits), random-walk drift scales with $\sqrt{K}$ while coherent tied updates scale with $R$, giving a residual branch scale proportional to <strong>$1 / (R\sqrt{K})$</strong> (equivalently, if written with the paper's depth multiplier $m_L$, $m_L$ must be normalized by the baseline number of <em>unique</em> physical layers so recurrence is not counted twice). Keeping feature updates $\Theta(1)$ enables zero-shot learning-rate transfer across 1–8 loops (up to 384 effective layers). During <code>BF16</code> / <code>FP8</code> training, keeping the residual stream accumulator in <strong>FP32</strong> prevents mantissa rounding from swamping small deep-layer increments. Orthogonally, <strong>Parcae</strong> (Prairie et al., 2026) casts looping as a time-variant dynamical system over the residual stream and constrains input-injection spectral norms via discretization of a negative diagonal parameterization, cutting validation perplexity by up to <strong><code>6.3%</code></strong> over earlier large-scale looped models.</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -528,19 +572,21 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
 
 <p>Walking panels <strong>(a)–(d)</strong> clarifies the exact symbol mapping: panel <strong>(a)</strong> shows $K = 2$ shared physical blocks <span class="math-paren">($\phi_1, \phi_2$)</span> stored once; panel <strong>(b)</strong> unrolls $R = 3$ rounds into unrolled block depth $N = KR = 6$ ($M = 2N = 12$ sublayer visits); panel <strong>(c)</strong> prints the Pre+Post (Sandwich) Norm update $\mathbf{x}_{i+1} = \mathrm{Norm}(\alpha \mathbf{x}_i + f_j(\mathrm{Norm}(\mathbf{x}_i); \phi_j))$ with skip multiplier $\alpha$ and init gain $\beta$; and panel <strong>(d)</strong> summarizes the $p = 1/2$ scaling rule $\alpha = (2N)^{1/2},\; \beta = (8N)^{-1/2}$.</p>
 
-<p>The second approach applies <strong>Sandwich Norm</strong>, where two fundamentally different wiring patterns must be kept distinct. Untied models such as <strong>Gemma 2 / 3</strong> place $\mathrm{RMSNorm}_{\text{post}}$ <strong>inside the residual branch</strong> ($h + \mathrm{RMSNorm}_{\text{post}}(F(\tilde{h}))$), bounding sublayer output magnitude while preserving an uncontracted identity highway (orthogonal layers still grow gently as $\Theta(\sqrt{t})$). By contrast, <strong>Huginn-0125</strong> (Geiping et al., 2025) and <strong>DeepLoop</strong> place $\mathrm{RMSNorm}_{\text{post}}$ <strong>outside the residual addition on the main spine</strong>, resetting the entire stream RMS to <code>1.0</code> after every addition; to prevent attention logit drift, <strong>Huginn-0125</strong> pairs outer Sandwich Norm with <strong>learnable QK-Bias</strong> (not QK-Norm), whereas <strong>Gemma 2, Qwen3, and Ouro</strong> adopt <strong>QK-Norm</strong> (ViT-22B, Dehghani et al., 2023) to clamp $Q$ and $K$ directly:</p>
+<h3 id="en-s2-2">2.2 Two Sandwich Norm Wirings: Branch-Inner Gemma vs. Spine-Outer Huginn<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>The second approach applies <strong>Sandwich Norm</strong>, where two fundamentally different wiring patterns must be kept distinct. Untied models such as <strong>Gemma 2 / 3</strong> place $\mathrm{RMSNorm}_{\text{post}}$ <strong>inside the residual branch</strong> ($h + \mathrm{RMSNorm}_{\text{post}}(F(\tilde{h}))$), bounding sublayer output magnitude while preserving an uncontracted identity highway (orthogonal layers still grow gently as $\Theta(\sqrt{t})$). By contrast, <strong>Huginn-0125</strong> (Geiping et al., 2025) and <strong>DeepLoop</strong> place $\mathrm{RMSNorm}_{\text{post}}$ <strong>outside the residual addition on the main spine</strong>, resetting the entire stream RMS to <code>1.0</code> after every addition (in the zero-epsilon, unit-gain limit). Note the separate Q/K stabilization choices: <strong>Gemma 2</strong> uses <strong>attention-logit soft-capping</strong>, which <strong>Gemma 3 (§2)</strong> replaces with <strong>QK-Norm</strong> (ViT-22B, Dehghani et al., 2023—applying per-head RMSNorm across $d_{\text{head}}$, also used by <strong>Qwen3</strong> and <strong>Ouro</strong>), whereas <strong>Huginn-0125</strong> pairs outer Sandwich Norm with <strong>learnable QK-Bias</strong> (not QK-Norm):</p>
 
 <p>$$\begin{aligned}
-\text{Gemma (Branch-Inner)}:\; & h_{t-\frac{1}{2}} = h_{t-1} + \mathrm{RMSNorm}_{\text{post}}\!\big(\mathrm{Attn}(\tilde{h}_{t-1})\big), \\
-\text{Huginn (Spine-Outer)}:\; & h_{t-\frac{1}{2}} = \mathrm{RMSNorm}_{\text{post}}\!\big(h_{t-1} + \mathrm{Attn}_\theta(\tilde{h}_{t-1})\big), \\
-& Q = \mathrm{RMSNorm}(W_Q \tilde{h}_{t-1}),\quad K = \mathrm{RMSNorm}(W_K \tilde{h}_{t-1})
+\text{Gemma 2/3 (Branch-Inner)}:\; & h_{t-\frac{1}{2}} = h_{t-1} + \mathrm{RMSNorm}_{\text{post}}\!\big(\mathrm{Attn}(\tilde{h}_{t-1})\big), \\
+\text{Huginn (Spine-Outer, QK-Bias)}:\; & h_{t-\frac{1}{2}} = \mathrm{RMSNorm}_{\text{post}}\!\big(h_{t-1} + \mathrm{Attn}_\theta(\tilde{h}_{t-1})\big), \\
+\text{Gemma 3 / Qwen3 / Ouro (QK-Norm)}:\; & Q = \mathrm{RMSNorm}(W_Q \tilde{h}_{t-1}),\quad K = \mathrm{RMSNorm}(W_K \tilde{h}_{t-1})
 \end{aligned}$$</p>
 
-<p>Spine-outer Sandwich Norm completely eliminates forward norm explosion—locking stream RMS at <code>1.0</code> whether unrolled to 32 or 100 steps—at a steep backward cost. When incoming $h_{t-1}$ has $\mathrm{RMS}=1$ and an orthogonal branch increment has $\mathrm{RMS}(\Delta_t)=\sigma$, the pre-norm sum has RMS $\sqrt{1+\sigma^2}$, so outer $\mathrm{RMSNorm}_{\text{post}}$ divides by $\sqrt{1+\sigma^2}$: <strong>each residual node contracts orthogonal trunk gradients by $1/\sqrt{1+\sigma^2}$ and projects out radial components</strong> (even producing negative 1-step sensitivity).</p>
+<p>In the toy zero-epsilon limit, spine-outer Sandwich Norm locks stream RMS at <code>1.0</code> whether unrolled to 32 or 100 steps (one practitioner run also reported that "sandwich norm" worked well up to token-to-parameter ratio <code>TPP &lt;= 50</code> before degrading at higher TPP, though that report did not specify norm placement or measure activation spikes). Its backward cost comes from the shared denominator: when incoming $h_{t-1}$ has $\mathrm{RMS}=1$ and an orthogonal branch increment has $\mathrm{RMS}(\Delta_t)=\sigma$, the pre-norm sum has RMS $\sqrt{1+\sigma^2}$, so outer $\mathrm{RMSNorm}_{\text{post}}$ divides by $\sqrt{1+\sigma^2}$—<strong>contracting existing orthogonal coordinates by $1/\sqrt{1+\sigma^2}$ per residual node</strong> while introducing negative cross-coordinate coupling through the norm denominator.</p>
 
 <div class="tb-callout is-calc">
   <span class="tb-callout-label">Calculation</span>
-  <p><strong>Worked Verification · 32-Node Contraction Under Spine-Outer Sandwich Norm</strong>: Each Transformer layer has <strong>2 sublayer residual nodes</strong> (Attention and FFN). At orthogonal scale $\sigma = 0.4$, each node multiplies orthogonal trunk gradients by $1/\sqrt{1+0.4^2} \approx \mathbf{0.9285}$; across <strong>32 sublayer nodes</strong> (16 full layers), orthogonal gradient norm shrinks to $0.9285^{32} \approx \mathbf{0.093}$ while 1-step radial gradient prints <code>-0.3202</code>. Spine-outer Sandwich Norm therefore requires an explicit input-injection bypass and TBPTT rather than standalone Full BPTT.</p>
+  <p><strong>Worked Verification · 32-Node Contraction in a Constructed Orthogonal-Update Example</strong>: Each Transformer layer has <strong>2 sublayer residual nodes</strong> (Attention and FFN). If each step adds an orthogonal update of scale $\sigma = 0.4$ to a fresh coordinate, each node multiplies preserved orthogonal coordinates by $1/\sqrt{1+0.4^2} \approx \mathbf{0.9285}$; across <strong>32 sublayer nodes</strong> (16 full layers), the gradient on the untouched orthogonal coordinate <code>h_hug[33]</code> (since the loop writes only to coordinates <code>1..32</code>, isolating pure norm-denominator shrinkage from coordinate <code>0</code>'s radial term) shrinks to $0.9285^{32} \approx \mathbf{0.093}$. Meanwhile, <code>-0.3202</code> (<code>s.grad[0]</code>) is an <strong>off-diagonal partial derivative</strong> $\partial (\mathrm{RMSNorm}(s + o_0))_1 / \partial s_0$ caused by denominator coupling rather than a radial eigenvalue. This toy orthogonal case does not represent the full Jacobian of real training, yet it illustrates how spine-outer clamping attenuates earlier orthogonal signals.</p>
 </div>
 
 <figure class="tb-figure">
@@ -569,38 +615,38 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
       <rect class="tz-inner" x="24" y="48" width="360" height="186" rx="12"/>
       <text class="tz-label" x="204" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. Branch-Inner vs. Spine-Outer Post-Norm</text>
       <rect class="tz-warn" x="38" y="80" width="332" height="42" rx="7"/>
-      <text class="tz-warn-text" x="204" y="105" text-anchor="middle" font-size="9.2">Pre-Norm: x + F(Norm(x)) → √t uncorr / ~ t tied</text>
+      <text class="tz-warn-text" x="204" y="105" text-anchor="middle" font-size="9.2">Pre-Norm: x + F(Norm(x)) → √u uncorr / ~u if aligned</text>
       <rect class="tz-node" x="38" y="130" width="332" height="42" rx="7"/>
       <text class="tz-label" x="204" y="155" text-anchor="middle" font-size="9.2" font-weight="600">Gemma Sandwich: x + Norm_post(F(Norm(x)))</text>
       <rect class="tz-op" x="38" y="180" width="332" height="42" rx="7"/>
       <text class="tz-op-text" x="204" y="205" text-anchor="middle" font-size="9.2">Huginn / DeepLoop: Norm_post(αx + F(Norm(x)))</text>
 
       <rect class="tz-inner" x="398" y="48" width="378" height="186" rx="12"/>
-      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. Unrolled Residual RMS ‖h⁽ᵗ⁾‖ (t = 1..32)</text>
+      <text class="tz-label" x="587" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. Unrolled Residual RMS ‖h⁽ᵘ⁾‖ (u = 0..32)</text>
       <line x1="430" y1="84" x2="454" y2="84" stroke="var(--tz-warn-stroke)" stroke-width="2.1" stroke-dasharray="5 3"/>
-      <text class="tz-warn-text" x="462" y="87" font-size="8.4">Pre-Norm: ~t coherent (dashed) / ~√t uncorr</text>
+      <text class="tz-warn-text" x="462" y="87" font-size="8.4">Pre-Norm: aligned 13.8 / uncorr 2.474</text>
       <line x1="430" y1="99" x2="454" y2="99" stroke="var(--tz-edge)" stroke-width="2.2"/>
-      <text class="tz-sub" x="462" y="102" font-size="8.4">Gemma Inner Sandwich: spine grows as √t</text>
+      <text class="tz-sub" x="462" y="102" font-size="8.4">Gemma Inner: √u spine growth</text>
       <line x1="430" y1="114" x2="454" y2="114" stroke="var(--tz-op-stroke)" stroke-width="2.4"/>
-      <text class="tz-op-text" x="462" y="117" font-size="8.4">Huginn Outer Norm: RMS=1 (1/√(1+σ²) grad)</text>
+      <text class="tz-op-text" x="462" y="117" font-size="8.4">Huginn Toy (ε=0, γ=1): RMS=1.0</text>
 
       <line x1="436" y1="204" x2="736" y2="204" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
       <line x1="436" y1="122" x2="436" y2="204" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
-      <polyline fill="none" stroke="var(--tz-warn-stroke)" stroke-width="2.1" stroke-dasharray="5 3" points="436.0,197.7 454.5,193.1 472.9,188.4 491.4,183.8 509.8,179.2 528.3,174.6 546.7,169.9 565.2,165.3 583.6,160.7 602.1,156.1 620.5,151.4 639.0,146.8 657.4,142.2 675.9,137.6 694.3,132.9 712.8,128.3"/>
-      <polyline fill="none" stroke="var(--tz-edge)" stroke-width="2.2" points="436.0,192.2 454.5,186.5 472.9,182.6 491.4,179.4 509.8,176.7 528.3,174.2 546.7,172.0 565.2,169.9 583.6,167.9 602.1,166.1 620.5,164.4 639.0,162.7 657.4,161.1 675.9,159.6 694.3,158.1 712.8,156.7"/>
-      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.4" points="436,188 490,188 586,188 680,188 722,188"/>
-      <text class="tz-warn-text" x="728" y="129" font-size="8.2">~t</text>
-      <text class="tz-sub" x="728" y="159" font-size="8.2">~√t</text>
-      <text class="tz-op-text" x="728" y="191" font-size="8.2">1.0</text>
-      <text class="tz-mono" x="436" y="219" text-anchor="middle" font-size="8.5">t=1</text>
-      <text class="tz-mono" x="579" y="219" text-anchor="middle" font-size="8.5">t=16</text>
-      <text class="tz-mono" x="722" y="219" text-anchor="middle" font-size="8.5">t=32</text>
+      <polyline fill="none" stroke="var(--tz-warn-stroke)" stroke-width="2.1" stroke-dasharray="5 3" points="436.0,196.6 453.9,192.2 471.8,187.9 489.6,183.5 507.5,179.2 525.4,174.9 543.2,170.5 561.1,166.2 579.0,161.8 596.9,157.5 614.8,153.1 632.6,148.8 650.5,144.5 668.4,140.1 686.2,135.8 704.1,131.4 722.0,127.1"/>
+      <polyline fill="none" stroke="var(--tz-edge)" stroke-width="2.2" points="436.0,196.6 453.9,195.8 471.8,195.0 489.6,194.4 507.5,193.8 525.4,193.2 543.2,192.7 561.1,192.2 579.0,191.8 596.9,191.3 614.8,190.9 632.6,190.5 650.5,190.1 668.4,189.7 686.2,189.3 704.1,188.9 722.0,188.6"/>
+      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.4" points="436,196.6 490,196.6 586,196.6 680,196.6 722,196.6"/>
+      <text class="tz-warn-text" x="726" y="130" font-size="8.0">13.8</text>
+      <text class="tz-sub" x="726" y="189" font-size="8.0">2.47</text>
+      <text class="tz-op-text" x="726" y="203" font-size="8.0">1.0</text>
+      <text class="tz-mono" x="436" y="219" text-anchor="middle" font-size="8.5">0</text>
+      <text class="tz-mono" x="579" y="219" text-anchor="middle" font-size="8.5">u=16</text>
+      <text class="tz-mono" x="722" y="219" text-anchor="middle" font-size="8.5">u=32</text>
     </svg>
   </div>
-  <figcaption><strong>Figure 3</strong>: Wiring comparison (Pre-Norm vs. Gemma inner vs. Huginn outer) and 32-step residual RMS trajectories.</figcaption>
+  <figcaption><strong>Figure 3</strong>: Wiring comparison (Pre-Norm vs. Gemma inner vs. Huginn outer) and shared-scale RMS trajectories over u=0..32 updates (13.8, 2.474, and toy unit-gain zero-ε 1.0).</figcaption>
 </figure>
 
-<p>This runnable 32-step PyTorch check over 64 dimensions compares <strong>Pre-Norm (coherent vs. orthogonal)</strong>, <strong>Gemma branch-inner</strong>, and <strong>Huginn spine-outer</strong> side by side (see also David Louapre's interactive <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers Space</a>):</p>
+<p>The diagram above contrasts the three normalization wirings alongside 32-step residual RMS trajectories; the runnable 64-dimensional PyTorch script below verifies those exact RMS numbers and orthogonal partial derivatives across all four regimes (see also David Louapre's interactive <a href="https://huggingface.co/spaces/dlouapre/looped-transformers" target="_blank" rel="noopener">Looped Transformers Space</a>):</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
@@ -626,21 +672,25 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
       <span class="tok-bi">round</span>(h_orth.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>))
 <span class="tok-bi">print</span>(<span class="tok-str">&quot;Gemma/Huginn:&quot;</span>, <span class="tok-bi">round</span>(h_gem.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">2</span>),
       <span class="tok-bi">round</span>(h_hug.pow(<span class="tok-num">2</span>).mean().sqrt().item(), <span class="tok-num">1</span>))
-<span class="tok-bi">print</span>(<span class="tok-str">&quot;Orth grad:&quot;</span>, <span class="tok-bi">round</span>(h0.grad[<span class="tok-num">33</span>].item(), <span class="tok-num">4</span>),
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;Orth coord grad:&quot;</span>, <span class="tok-bi">round</span>(h0.grad[<span class="tok-num">33</span>].item(), <span class="tok-num">4</span>),
       <span class="tok-str">&quot;th:&quot;</span>, <span class="tok-bi">round</span>(<span class="tok-num">1.16</span> ** -<span class="tok-num">16</span>, <span class="tok-num">4</span>),
-      <span class="tok-str">&quot;rad:&quot;</span>, <span class="tok-bi">round</span>(s.grad[<span class="tok-num">0</span>].item(), <span class="tok-num">4</span>))</code></pre>
+      <span class="tok-str">&quot;off-diag:&quot;</span>, <span class="tok-bi">round</span>(s.grad[<span class="tok-num">0</span>].item(), <span class="tok-num">4</span>))</code></pre>
 </div>
+
+<h3 id="en-s2-3">2.3 Gated Writes and Depth-Attention Alternatives<a class="heading-anchor" href="#en-s2-3" aria-label="Copy section link">#</a></h3>
 
 <p>The third axis modifies the residual topology directly:</p>
 
 <ul>
   <li><strong>Per-token write gate (GLM-5.4)</strong>: When folding 28 middle layers twice inside a ~750B backbone, a per-token sigmoid gate gradually mixes the second loop pass onto the stream—though practitioners warn that under near-zero negative-bias initializations, weak early gradients can trap the gate near low open fractions (reported around ~<code>0.06</code>), leaving the second pass underutilized.</li>
-  <li><strong>Depth-wise Attention &amp; doubly-stochastic lanes (Block AttnRes &amp; mHC)</strong>: <strong>Block AttnRes</strong> (Chen et al., 2026) replaces fixed sums with online Softmax attention across $N$ coarse blocks (cutting cross-layer I/O from $\mathcal{O}(L^2)$ to $\mathcal{O}(N^2)$) to prevent $\sqrt{l}$ dilution, while <strong>mHC</strong> (Xie et al., 2025) widens the residual stream into parallel lanes mixed via Sinkhorn-Knopp doubly-stochastic matrices to bound depth signal gain (see <a href="/blog/2026/attention-residuals-and-block-depth-routing/"><em>Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales</em></a>, <a href="/blog/2026/multi-stream-depth-residuals-mhc-simplehc-xhc/"><em>Widening the Residual Stream Without Blowing Up: From DeepSeek mHC to SimpleHC and xHC</em></a>, and <a href="/blog/2026/cross-loop-beacons-coord-2027-and-softmax1/"><em>How One Activation Spike Ruins 4-Bit Quantization—and How Softmax1 Prevents It</em></a>).</li>
+  <li><strong>Depth-wise Attention &amp; doubly-stochastic lanes (Block AttnRes &amp; mHC)</strong>: <strong>Block AttnRes</strong> (Chen et al., 2026, §4.2) replaces fixed sums with online Softmax attention across $N$ coarse blocks—bringing optimized all-layer depth-mixing I/O down from full AttnRes's $\mathcal{O}(L^2 d)$ to $\mathcal{O}((N^2 + L)d)$, with $\mathcal{O}(N^2 d)$ as its inter-block component—to prevent $\sqrt{l}$ dilution, while <strong>mHC</strong> (Xie et al., 2025) widens the residual stream into parallel lanes mixed via Sinkhorn-Knopp doubly-stochastic matrices to bound depth signal gain (see <a href="/blog/2026/attention-residuals-and-block-depth-routing/"><em>Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales</em></a>, <a href="/blog/2026/multi-stream-depth-residuals-mhc-simplehc-xhc/"><em>Widening the Residual Stream Without Blowing Up: From DeepSeek mHC to SimpleHC and xHC</em></a>, and <a href="/blog/2026/cross-loop-beacons-coord-2027-and-softmax1/"><em>How One Activation Spike Ruins 4-Bit Quantization—and How Softmax1 Prevents It</em></a>).</li>
 </ul>
 
 <hr>
 
-<h2 id="en-s3">3. Autonomous Input Injection, TBPTT<span class="math-paren">($k$)</span>, and Limit Cycles<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+<h2 id="en-s3">3. Autonomous Input Injection, TBPTT(k), and Limit Cycles<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s3-1">3.1 Prelude–Core–Coda and Persistent Input Injection<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
 
 <p>To decouple input representation learning from long contracted recurrent chains, <strong>Huginn-0125</strong> (<a href="https://github.com/seal-rg/recurrent-pretraining" target="_blank" rel="noopener"><code>seal-rg/recurrent-pretraining</code></a>) replaces Universal Transformer step embeddings with an untied <strong>Prelude (<code>P</code>)</strong> extracting a fixed conditioning tensor $e$, a stepless weight-tied <strong>Recurrent Block (<code>R</code>)</strong> (dropping vertical step embeddings that drift out of horizon, keeping horizontal RoPE inside self-attention, and concatenating $e$ with $s_{t-1}$ at every step via a linear adapter), and a final <strong>Coda (<code>C</code>)</strong>:</p>
 
@@ -664,7 +714,9 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   </table>
 </div>
 
-<p>Re-injecting $e$ on every iteration turns the forward loop into a conditioned dynamical system $s_t = F_\theta(s_{t-1}; e)$. Here it helps to reconcile the Gaussian state initialization $\mathcal{N}(0, \sigma^2 I_{n\cdot h})$ drawn in Huginn's original Fig. 2 (above) and used in the released <strong>Huginn-0125</strong> prototype with subsequent empirical ablations: <strong>persistent input injection <span class="math-paren">($e$)</span> reliably improves loop optimization and stability, whereas random noise initialization <span class="math-paren">($s_0 \sim \mathcal{N}$)</span> raises early variance and slows backbone convergence</strong> compared to zero or prelude initialization ($s_0 = 0$ or $s_0 = e$), even though noise init was originally motivated by encouraging path-independent attractors.</p>
+<p>Re-injecting $e$ on every iteration turns the forward loop into a conditioned dynamical system $s_t = F_\theta(s_{t-1}; e)$. Notice the Gaussian noise starting state $s_0 \sim \mathcal{N}(0, \sigma^2 I_d)$ drawn on the left of Fig. 2 above: <strong>Huginn-0125</strong> originally included it to encourage convergence toward path-independent attractors, yet subsequent controlled ablations showed that <strong>persistent input injection <span class="math-paren">($e$)</span></strong> is what stabilizes deep loop training, whereas noise initialization raises early variance and slows convergence relative to $s_0 = 0$ or $s_0 = e$.</p>
+
+<h3 id="en-s3-2">3.2 Equilibrium Gradients, Limit Cycles, and TBPTT(k=8)<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
 
 <p>If one models $F_\theta(\cdot; e)$ as a contraction mapping <span class="math-paren">($\rho(J_F) &lt; 1$)</span> converging to a unique fixed point $s^* = F_\theta(s^*; e)$, the implicit function theorem (<strong>Deep Equilibrium Models</strong>, Bai et al., 2019) expresses the exact equilibrium parameter gradient as an infinite <strong>Neumann series</strong>:</p>
 
@@ -673,13 +725,17 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
 &= \sum_{m=0}^{\infty} J_F^m \frac{\partial F_\theta(s^*; e)}{\partial \theta}
 \end{aligned}$$</p>
 
-<p>A 1D fixed-point trace illustrates why late steps dominate near an attractor. Solving $\sqrt{100}$ via Newton's update $s_{t+1} = \frac{1}{2}(s_t + 100/s_t)$ from $s_0 = 2$ yields <code>2 → 26 → 14.9 → 10.8 → 10.03 → 10.00005</code>. Because the derivative vanishes near $s^* = 10$, perturbations from step 1 decay rapidly while the trailing steps govern local sensitivity.</p>
+<p>A 1D fixed-point trace illustrates why late steps dominate near an attractor. Solving $\sqrt{100}$ via Newton's update $F(s) = \frac{1}{2}(s + 100/s)$ from $s_0 = 2$ yields <code>2 → 26 → 14.9 → 10.8 → 10.03 → 10.00005</code>. Differentiating gives $F'(s) = \frac{1}{2}(1 - 100/s^2)$, so at the fixed point $s^* = 10$ we have <strong>$F'(10) = 0$</strong>: early-step perturbations vanish rapidly while the trailing steps determine local sensitivity.</p>
 
-<p>Huginn trains with <strong>TBPTT<span class="math-paren">($k=8$)</span></strong>: the first $r - k$ iterations run inside <code>torch.no_grad()</code>, and gradients backpropagate only through the final $k = 8$ passes. Choosing the truncation window $k$ trades constant activation memory against gradient horizon (at mean $r=32$, total step cost $r + 2k$ spans $40\times, 48\times, 64\times$ forward equivalents across $k = 4, 8, 16$, with $k=8$ serving as Huginn's default operating point):</p>
+<p>Huginn trains with <strong>TBPTT<span class="math-paren">($k=8$)</span></strong>: the first $\max(r - k, 0)$ iterations run inside <code>torch.no_grad()</code>, and gradients backpropagate only through the final $\min(r, k)$ passes. Because every tracked step $t \in \{\max(r - k, 0) + 1, \dots, r\}$ directly injects $e = P(x)$ via $s_t = F_\theta(s_{t-1}; e)$, the chain rule routes an uncontracted gradient directly back to Prelude $P$ (where $\partial \mathcal{L}/\partial s_t$ is the backpropagated adjoint accumulated through steps $t \dots r$):</p>
+
+<p>$$\frac{\partial \mathcal{L}}{\partial \theta_P} = \sum_{t=\max(r-k,0)+1}^{r} \frac{\partial \mathcal{L}}{\partial s_t} \frac{\partial F_\theta(s_{t-1}; e)}{\partial e} \frac{\partial e}{\partial \theta_P}$$</p>
+
+<p>Choosing the truncation window $k$ trades activation memory against gradient horizon:</p>
 
 <ul>
-  <li><strong>Why an untied 80-layer model cannot use TBPTT</strong>: In an untied stack, layers $1\text{–}56$ have distinct weights $\theta_1 \dots \theta_{56}$; wrapping them in <code>no_grad()</code> would freeze those layers with zero gradient forever. TBPTT only works because a looped core reuses the same $\theta_{\text{core}}$ during the trailing $k$ steps while the Prelude receives fresh, uncontracted gradients through the dashed <code>e</code> bypass arrows in Huginn's original Fig. 2 injected inside those trailing $k$ steps.</li>
-  <li><strong>Short-step <span class="math-paren">($r \le 8$)</span> fallback and stochastic $r \le k$ unbiased passes</strong>: When unroll depth is shallow (such as $r \le 8$ in Ouro $T=4$ or SMELT $K=2\text{–}4$), standard practice uses <strong>Activation Checkpointing</strong>: storing only inter-loop boundary states and recomputing intra-block activations during backward, trading <code>+33%</code> compute ($4r$ vs. $3r$) for 100% exact, unbiased gradients. Even under stochastic deep TBPTT<span class="math-paren">($k=8$)</span>, draws that land on <strong>$r \le k$</strong> (<code>1–8</code> steps) unroll cleanly back to step 1 without truncation, preserving direct early-step calibration.</li>
+  <li><strong>Why an untied 80-layer model cannot use TBPTT—and how the Prelude still learns</strong>: In an untied stack, layers $1\text{–}56$ have distinct weights $\theta_1 \dots \theta_{56}$; wrapping them in <code>no_grad()</code> freezes those layers with zero gradient forever. TBPTT works in Huginn because the looped core reuses the same $\theta_{\text{core}}$ during the trailing $k$ steps while the sum above gives Prelude $P$ a direct gradient path through each trailing iteration without ever propagating back through steps $1 \dots r-k$.</li>
+  <li><strong>Short-step <span class="math-paren">($r \le 8$)</span> fallback and stochastic $r \le k$ unbiased passes</strong>: When unroll depth is shallow (such as $r \le 8$ in Ouro $T=4$ or SMELT $K=2\text{–}4$), the detached prefix is zero <span class="math-paren">($\max(r-k, 0) = 0$)</span>, and standard practice uses <strong>Activation Checkpointing</strong>: storing only inter-loop boundary states and recomputing intra-block activations during backward (with backward $\approx 2\times$ forward), trading <code>+33%</code> compute ($4r$ vs. $3r$) for 100% exact, unbiased gradients. Even under stochastic deep TBPTT<span class="math-paren">($k=8$)</span>, draws that land on <strong>$r \le k$</strong> (<code>1–8</code> steps) unroll directly back to step 1 without truncation, preserving direct early-step calibration.</li>
   <li><strong>The step-1→20 blind spot</strong>: At $r=32, k=8$, the trailing 8 steps see no gradient paths back to steps $1\text{–}24$. TBPTT therefore suffers from a step-1→20 horizon blind spot: it trains the shared core primarily as a local refinement operator rather than learning long-horizon plans that only pay off 20+ steps later.</li>
 </ul>
 
@@ -732,7 +788,7 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
       <text x="356" y="120" text-anchor="end" font-size="9.5" font-weight="600" fill="var(--crimson)">Stop-Grad Cut</text>
 
       <rect class="tz-label-bg" x="118" y="142" width="330" height="18" rx="4"/>
-      <text class="tz-warn-text" x="283" y="155" text-anchor="middle" font-size="9">Gradient bypass via fixed e still updates Prelude P cleanly</text>
+      <text class="tz-warn-text" x="283" y="155" text-anchor="middle" font-size="9">Gradient bypass via fixed e still updates Prelude P directly</text>
     </svg>
   </div>
   <figcaption><strong>Figure 5</strong>: Unrolled Huginn TBPTT(k=8) truncated backprop wall with persistent forward e bypass.</figcaption>
@@ -749,26 +805,30 @@ rms(s + o0)[<span class="tok-num">1</span>].backward()
   <p><strong>Caveat · Limit Cycles and Truncation Bias</strong>: Geiping et al. (2025) report an important empirical nuance when inspecting actual latent trajectories in high dimensions: hidden states often settle into <strong>limit cycles or periodic orbits</strong> rather than a strict point attractor $s^*$. Where a unique fixed point does not hold strictly, the Neumann-series picture is only an informative local approximation. Operationally, randomized-$r$ plus TBPTT<span class="math-paren">($k=8$)</span> trains the shared block as a locally stabilizing refinement operator across arbitrary prefix depths, trading constant activation memory against a controllable short-horizon truncation bias.</p>
 </div>
 
-<p>At $r=32, k=8$, forward execution runs 32 core passes (24 inside <code>no_grad()</code>, 8 tracked) and backward spans the last $k=8$ passes ($\approx 2k = 16$ forward-equivalents), totaling $r + 2k = 48$ forward-equivalents—so the 24 <code>no_grad()</code> steps account for <strong>50% of total training compute (75% of forward compute)</strong>:</p>
+<h3 id="en-s3-3">3.3 Backprop Cost Comparison and Shallow-Loop Boundaries<a class="heading-anchor" href="#en-s3-3" aria-label="Copy section link">#</a></h3>
+
+<p>Counting backward as $2\times$ forward, <strong>Huginn (<code>arXiv:2502.05171</code>) trains with per-iteration gradient checkpointing</strong>: adding $\min(r, k)$ recomputed forward passes gives general core cost $r + 3\min(r, k)$ core forward-equivalents (excluding the untied Prelude and Coda)—so a shallow $r=4, k=8$ draw costs $4 + 12 = 16$ (matching activation checkpointing $4r$), whereas $r=32, k=8$ costs $32 + 24 = 56$, with $\max(r-k, 0) = 24$ detached passes (<strong><code>24/56 ≈ 42.9%</code></strong>) producing the forward state consumed by the tracked suffix. Comparing all four backpropagation strategies side by side (letting $\mathrm{Bnd}$ denote one inter-loop boundary state tensor):</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Backprop Mode</th><th>Activation VRAM</th><th>Step Cost (Fwd=1×)</th><th>Main Tradeoff</th></tr></thead>
+    <thead><tr><th>Backprop Mode</th><th>Activation VRAM</th><th>Core Step Cost (Core Fwd=1×)</th><th>Main Tradeoff</th></tr></thead>
     <tbody>
       <tr><td><strong>Full BPTT</strong></td><td>$\mathcal{O}(r \cdot M_{\text{core}})$</td><td>$3r$</td><td>Unbiased; VRAM scales linearly in $r$</td></tr>
       <tr><td><strong>Activation Checkpointing</strong></td><td>$\mathcal{O}(M_{\text{core}} + r \cdot \mathrm{Bnd})$</td><td>$4r$ · $+33\%$ compute</td><td>100% exact grads; standard at $K=2\text{–}4$ (Ouro / SMELT)</td></tr>
-      <tr><td><strong>TBPTT · $k$</strong> · Huginn</td><td>$\mathcal{O}(k \cdot M_{\text{core}})$</td><td>$r + 2k$ (50% total <code>no_grad</code>)</td><td>Constant VRAM at $r=32, k=8$; $r \le k$ draws are exact, else step 1–24 blind spot &amp; sync $r$</td></tr>
-      <tr><td><strong>DEQ Root Solve</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>Solver + lin. solve (<code>&gt;1.5×</code>)</td><td>$\mathcal{O}(1)$ VRAM; DeepSeek <code>loop-inf</code> trailed <code>loop-8</code> at <code>&gt;1.5×</code> cost &amp; was dropped</td></tr>
+      <tr><td><strong>TBPTT · $k$</strong> · Huginn</td><td>$\mathcal{O}(M_{\text{core}} + \min(r,k)\cdot \mathrm{Bnd})$ (per-iter ckpt)</td><td>$r+3\min(r,k)$ (<code>24/56 ≈ 42.9%</code> in detached prefix at $r=32,k=8$)</td><td>Constant VRAM in $r$ for fixed $k$; $r \le k$ draws exact, else step 1–24 blind spot &amp; sync $r$</td></tr>
+      <tr><td><strong>DEQ Root Solve</strong></td><td>$\mathcal{O}(M_{\text{core}})$</td><td>Forward and backward solver cost</td><td>$\mathcal{O}(1)$ VRAM; reported practitioner run found <code>loop-inf shift-1</code> trailed <code>loop-8</code> at <code>&gt;1.5×</code> cost</td></tr>
     </tbody>
   </table>
 </div>
 
+<p>Two operational boundaries govern which regime applies in practice:</p>
+
 <div class="tb-callout is-note">
   <span class="tb-callout-label">Note</span>
-  <p><strong>Engineering Note — Shallow Fixed Loops vs. Stepless Extrapolation &amp; DeepSeek's <code>loop-inf / DEQ</code> Postmortem</strong>: Do not conflate two incompatible regimes: <strong>shallow <code>K=2–4</code> folding</strong> (per-pass $\gamma^{(t)}$ scalars + Checkpointing) vs. <strong>stepless <code>r=4–64+</code> extrapolation</strong> (spine-outer Sandwich Norm + Input Injection + TBPTT + KL exit). Mixing them breaks depth extrapolation and wastes <code>50%</code> of training FLOPs on <code>no_grad()</code>. Meanwhile, internal DeepSeek experiments testing infinite fixed-point <strong>DEQ / <code>loop-inf</code></strong> (even with a <code>prefill loop-2 + decode loop-inf</code> RL hybrid, where <code>shift-1</code> feeds the previous token's hidden state into the current step) observed accuracy ordering <strong><code>loop-inf shift-1 &lt; loop-8 shift-1 &lt; loop-8 shift-0</code></strong> at <strong><code>&gt;1.5×</code> compute cost</strong>, prompting them to drop <code>loop-inf</code> in mainline training.</p>
+  <p><strong>Engineering Note — Shallow Fixed Loops vs. Stepless Extrapolation &amp; <code>loop-inf / DEQ</code> Results</strong>: Do not conflate two incompatible regimes: <strong>shallow <code>K=2–4</code> folding</strong> (per-pass $\gamma^{(t)}$ scalars + Checkpointing) vs. <strong>stepless <code>r=4–64+</code> extrapolation</strong> (spine-outer Sandwich Norm + Input Injection + TBPTT + KL exit). Mixing them breaks depth extrapolation via $\gamma^{(t)}$ mismatch, while applying stepless TBPTT machinery at $r=2\text{–}4$ adds unnecessary clamping and adapter overhead even though the detached prefix is zero. On <strong>DEQ / <code>loop-inf</code></strong>, two separate points emerged from a public technical discussion (comparing <code>shift-1</code>, which feeds the previous token's hidden state laterally into the current step, against <code>shift-0</code>, which omits lateral cross-token feedback): as a reference-implementation proposal for RL alignment, a practitioner suggested pairing <code>prefill loop-2 + decode loop-inf</code> to avoid prefill/decode mismatch; separately, empirical comparisons reported the ordering <strong><code>loop-inf shift-1 &lt; loop-8 shift-1 &lt; loop-8 shift-0</code></strong> (with <code>loop-inf shift-0</code> left untested) and noted that training overhead in their setup remained above <strong><code>1.5×</code></strong>.</p>
 </div>
 
-<p>Stabilizing deep stepless loops rests on a fragile three-way compromise: spine-outer clamping (or Loop-$\mu$P scaling) to stop forward blowup, Prelude injection to preserve short uncontracted gradients, and stochastic unroll depths under TBPTT<span class="math-paren">($k$)</span> to cap activation VRAM. That compromise is expensive—at $r=32, k=8$, half of all training FLOPs run under <code>no_grad()</code> while leaving steps <code>1–24</code> without direct long-horizon supervision—which helps explain why frontier practice has shifted toward shallow $K=2$ middle-stack folding rather than pushing <code>r</code> to hundreds of steps. Whether that compute cost beats compute-matched untied baselines is tested in <a href="/blog/2026/are-loop-models-worth-it/"><em>Are Looped Transformers Worth It at Equal Compute? Reasoning Gains, Recall Caps, and Serving Latency</em></a>.</p>
+<p>Stabilizing deep stepless loops rests on a fragile three-way compromise: spine-outer clamping (or Loop-$\mu$P scaling) to stop forward blowup, Prelude injection to preserve short uncontracted gradients, and stochastic unroll depths under TBPTT<span class="math-paren">($k$)</span> to cap activation VRAM. At $r=32, k=8$ under per-iteration checkpointing, <code>24/56 ≈ 42.9%</code> of core compute (before counting Prelude and Coda) goes into the detached forward prefix while leaving steps <code>1–24</code> without direct long-horizon supervision—helping explain why frontier practice has shifted toward shallow $K=2$ middle-stack folding rather than pushing <code>r</code> to hundreds of steps. Whether that compute cost beats compute-matched untied baselines is tested in <a href="/blog/2026/are-loop-models-worth-it/"><em>Are Looped Transformers Worth It at Equal Compute? Reasoning Gains, Recall Caps, and Serving Latency</em></a>.</p>
 
 <hr>
 

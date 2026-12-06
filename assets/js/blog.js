@@ -373,8 +373,8 @@
       {
           "slug": "prefill-activations-and-chunked-io",
           "series": "llm-arch",
-          "zh": "长文本 Prefill 为什么会突然 OOM：FFN 激活峰值与 Chunked Prefill 的权重重读代价",
-          "en": "Why Long-Prompt Prefill Still OOMs: FFN Activation Spikes and the Weight-Reread Cost of Chunked Prefill",
+          "zh": "开了 FlashAttention 为什么 32K Prefill 还会爆显存？FFN 激活峰值与 Chunked Prefill 的额外访存代价",
+          "en": "Why Does 32K Prefill Still Spike VRAM Under FlashAttention, and What Does Chunked Prefill I/O Cost?",
           "topics": [
               "Inference Systems",
               "KV Cache"
@@ -444,8 +444,8 @@
       {
           "slug": "linear-hybrid-sparse-attention-2026-frontiers",
           "series": "llm-arch",
-          "zh": "混合线性与稀疏注意力的隐性退化：状态秩坍塌、梯度抢夺与 CoT 暗中拉长",
-          "en": "Where Hybrid Linear and Sparse Attention Break: State Rank Collapse, Gradient Starvation, and Silent CoT Bloat",
+          "zh": "混合线性与稀疏注意力的隐性退化：按头状态秩分层、梯度抢夺与 CoT 暗中拉长",
+          "en": "Where Hybrid Linear and Sparse Attention Diverge: Headwise State-Rank Stratification, Gradient Starvation, and Silent CoT Bloat",
           "topics": [
               "Attention & RoPE",
               "Inference Systems"
@@ -546,7 +546,7 @@
           "slug": "attention-residuals-and-block-depth-routing",
           "series": "llm-arch",
           "zh": "为什么用注意力替代残差加法：AttnRes 的原理、流水线缓存与重计算瓶颈",
-          "en": "Replacing Additive Residuals with Depth Attention: How AttnRes Works and Scales",
+          "en": "Replacing Residual Addition with Attention: AttnRes Mechanics, Cached Pipeline Parallelism, and Recompute Limits",
           "topics": [
               "Transformer Primitives",
               "Looped Depth"
@@ -562,7 +562,7 @@
           "slug": "multi-stream-depth-residuals-mhc-simplehc-xhc",
           "series": "llm-arch",
           "zh": "把残差流拓宽成多条通道：DeepSeek mHC 的稳定性约束与 SimpleHC 减法反转",
-          "en": "Widening the Residual Stream Without Blowing Up: From DeepSeek mHC to SimpleHC and xHC",
+          "en": "Widening the Residual Bus into Multi-Lane Memory: DeepSeek mHC Constraints, SimpleHC, and xHC",
           "topics": [
               "Transformer Primitives",
               "Inference Systems"
@@ -629,24 +629,24 @@
           "slug": "moe-serving-systems-wgmma-deepep-eplb",
           "series": "llm-arch",
           "zh": "细粒度 MoE 为什么在 GPU 上跑不满：并行切分准则、Tensor Core 填充空转与端侧内存卸载",
-          "en": "Why Fine-Grained MoE Stalls on GPUs: Sharding Rules, Tensor Core Padding, and Dispatch Systems",
+          "en": "Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Tile Padding, and DDR5 Offload",
           "topics": [
               "MoE & Routing",
               "Inference Systems"
           ],
           "tags": [
               "MoE",
-              "DeepEP",
-              "EPLB",
               "WGMMA",
-              "SonicMoE"
+              "SonicMoE",
+              "Parallelism",
+              "CPU Offload"
           ]
       },
       {
           "slug": "communication-avoiding-moe-gmoe-latentmoe",
           "series": "llm-arch",
           "zh": "怎么省掉 MoE 跨节点 All-to-All 通信：LatentMoE 的带宽陷阱、分组路由与头并行",
-          "en": "Cutting Cross-Node All-to-All in MoE: LatentMoE Traps, Grouped Pools, and Head Parallelism",
+          "en": "How to Eliminate Cross-Node MoE All-to-All: LatentMoE Bandwidth Traps, GMoE, and Head Parallel",
           "topics": [
               "MoE & Routing",
               "Inference Systems"
@@ -713,8 +713,8 @@
       {
           "slug": "llm-internal-medicine-stability-handbook",
           "series": "llm-arch",
-          "zh": "大模型「修内科」临床手册：RMS 尺度监控、数据重复折损与表征彩票",
-          "en": "LLM Internal Medicine Handbook: Scale-Invariant RMS, Data Repetition, and Representation Lotteries",
+          "zh": "千亿大模型如何提前揪出隐性训练故障：RMS 尺度监控、数据重复与表征彩票",
+          "en": "Catching Silent Trillion-Scale Failures Early: Scale-Invariant RMS, Data Repetition, and Representation Lotteries",
           "topics": [
               "Training & RL"
           ],
@@ -729,8 +729,8 @@
       {
           "slug": "silent-kernel-bugs-and-1ulp-verification",
           "series": "llm-arch",
-          "zh": "静默算子 Bug 与 1-ULP 验证：Fused CE、有偏舍入与 KohakuFA 修复",
-          "en": "Silent Kernel Bugs & 1-ULP Verification: Fused CE, Biased Rounding, and KohakuFA",
+          "zh": "为什么 Loss 前百步对齐、80B 后却突然发散：静默算子 Bug 与 1-ULP 精度验证",
+          "en": "Why Loss Matches for 100 Steps and Diverges at 80B: Silent Kernel Bugs and 1-ULP Verification",
           "topics": [
               "Training & RL",
               "Inference Systems"
@@ -746,8 +746,8 @@
       {
           "slug": "trajectory-scaling-laws-and-air-schedules",
           "series": "llm-arch",
-          "zh": "轨迹缩放律与有效学习率对齐：USL、D2Z、AdamC 与 AIR 调度",
-          "en": "Trajectory Scaling Laws and Effective LR Alignment: USL, D2Z, AdamC, and AIR",
+          "zh": "线性退火至零何时能省 60% 算力：轨迹缩放律、AdamC 半径稳定与调度对齐",
+          "en": "When Linear Decay to Zero Saves 60% Compute: Trajectory Scaling Laws, AdamC, and ELR Alignment",
           "topics": [
               "Training & RL"
           ],
@@ -795,18 +795,18 @@
       {
           "slug": "non-nvidia-ai-silicon-tpu-ascend-maia",
           "series": "llm-arch",
-          "zh": "非英伟达 AI 芯片版图：TPU、华为昇腾与云端自研推理 ASIC",
-          "en": "Non-NVIDIA AI Silicon: Google TPU, Huawei Ascend, and Cloud Inference ASICs",
+          "zh": "Google TPU 为什么适合线性注意力、却屡屡卡在动态 MoE 与 RL：128 MiB 片上空间、Ragged Paged Attention 与 XLA",
+          "en": "Why Google TPUs Excel at Linear Attention Yet Wrestle with Dynamic MoE and RL: 128 MiB VMEM, Ragged Paged Attention, and XLA",
           "topics": [
               "Hardware & Compute",
               "Inference Systems"
           ],
           "tags": [
               "Google TPU",
-              "Huawei Ascend",
-              "AI ASICs",
               "Pallas",
-              "Kernel Agents"
+              "XLA",
+              "Ragged Paged Attention",
+              "JAXBench"
           ]
       },
       {
@@ -925,6 +925,107 @@
               "Cartridges",
               "LoRA",
               "WSM"
+          ]
+      },
+      {
+          "slug": "deep-loop-scaling-loom-varloop-and-slowrun",
+          "series": "llm-arch",
+          "zh": "为什么循环几乎都停在两轮：LOOM、变长停机的 KV 空洞与数据墙 Slowrun",
+          "en": "Why Most Looped Models Stop at Two Passes: LOOM, Varloop KV Holes, and Data-Bound Slowrun",
+          "topics": [
+              "Looped Depth",
+              "KV Cache"
+          ],
+          "tags": [
+              "LoopLM",
+              "LOOM",
+              "Varloop",
+              "Slowrun",
+              "KV Cache"
+          ]
+      },
+      {
+          "slug": "moe-expert-parallelism-deepep-eplb-and-sol",
+          "series": "llm-arch",
+          "zh": "细粒度 MoE 的吞吐悬崖：DeepEP 跨节点分发、EPLB 均衡与 SOL 屋顶线",
+          "en": "Fine-Grained MoE Throughput Cliffs: DeepEP Dispatch, EPLB Rebalancing, and Speed-of-Light Limits",
+          "topics": [
+              "MoE & Routing",
+              "Inference Systems"
+          ],
+          "tags": [
+              "MoE",
+              "DeepEP",
+              "EPLB",
+              "LPLB",
+              "AFD"
+          ]
+      },
+      {
+          "slug": "cloud-inference-asics-and-ascend-clusters",
+          "series": "llm-arch",
+          "zh": "云端推理 ASIC 与国产万卡集群实战：Jalapeño、Maia 200 与昇腾 910C/950DT",
+          "en": "Cloud Inference ASICs and Domestic 10K-Card Ascend Clusters: Jalapeno, Maia 200, and the 910C/950DT Frontline",
+          "topics": [
+              "Hardware & Compute",
+              "Inference Systems"
+          ],
+          "tags": [
+              "AI ASICs",
+              "Huawei Ascend",
+              "Kernel Agents",
+              "Quantization",
+              "Inference Serving"
+          ]
+      },
+      {
+          "slug": "attention-sinks-qknorm-and-qkclip",
+          "series": "llm-arch",
+          "zh": "注意力为什么会死盯句首、Logit 跑飞又该怎么治：Attention Sink、Massive Activation、QK-Norm 与 QK-Clip",
+          "en": "Why Attention Stares at Token Zero and How to Tame Runaway Logits: Attention Sinks, Massive Activations, QK-Norm, and QK-Clip",
+          "topics": [
+              "Attention & RoPE",
+              "Training & RL"
+          ],
+          "tags": [
+              "Attention Sink",
+              "Massive Activation",
+              "QK-Norm",
+              "QK-Clip",
+              "RoPE"
+          ]
+      },
+      {
+          "slug": "diffusion-llms-parallel-decoding-ceiling",
+          "series": "llm-arch",
+          "zh": "扩散语言模型为什么难跨出高吞吐：KV 失效、平行谬误与 Block Diffusion",
+          "en": "Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion",
+          "topics": [
+              "Attention & RoPE",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Diffusion LM",
+              "Block Diffusion",
+              "KV Cache",
+              "Speculative Decoding",
+              "MoE"
+          ]
+      },
+      {
+          "slug": "pretraining-data-mixing-multi-epoch-and-eval-drift",
+          "series": "llm-arch",
+          "zh": "预训练数据撞墙后怎么混配与评测：有效 Token 衰减、多 Epoch 正则与 Loss-基准背离",
+          "en": "Pretraining Data Mixing, Multi-Epoch Regimes, and Loss-Benchmark Divergence",
+          "topics": [
+              "Training & RL"
+          ],
+          "tags": [
+              "Pretraining Data",
+              "Scaling Laws",
+              "Multi-Epoch",
+              "Synthetic Data",
+              "Evaluation"
           ]
       }
   ];

@@ -1,0 +1,883 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206g" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206g" defer></script>
+  <title>Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion · Feiyang Liu</title>
+  <meta name="description" content="Why bidirectional text diffusion breaks exact KV reuse, Block Diffusion &amp; LM1B B=1 variance controls, parallel collapse, SpecDec vs ORL, and 96-epoch scaling.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion">
+  <meta property="og:description" content="Why bidirectional text diffusion breaks exact KV reuse, Block Diffusion &amp; LM1B B=1 variance controls, parallel collapse, SpecDec vs ORL, and 96-epoch scaling.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/diffusion-llms-parallel-decoding-ceiling/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/diffusion-llms-parallel-decoding-ceiling.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:tag" content="Diffusion LM">
+  <meta property="article:tag" content="Block Diffusion">
+  <meta property="article:tag" content="KV Cache">
+  <meta property="article:tag" content="Speculative Decoding">
+  <meta property="article:tag" content="MoE">
+  <meta property="article:tag" content="Attention &amp; RoPE">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion">
+  <meta name="twitter:description" content="Why bidirectional text diffusion breaks exact KV reuse, Block Diffusion &amp; LM1B B=1 variance controls, parallel collapse, SpecDec vs ORL, and 96-epoch scaling.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/diffusion-llms-parallel-decoding-ceiling.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/diffusion-llms-parallel-decoding-ceiling/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206g">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion", "alternativeHeadline": "扩散语言模型为什么难跨出高吞吐：KV 失效、平行谬误与 Block Diffusion", "description": "Tracing why global bidirectional attention invalidates exact KV reuse in text diffusion, unpacking the Law of Total Covariance behind gradient-noise claims (with LM1B B=1 controls), why independent parallel decoding fails joint constraints, where Speculative Decoding vs. ORL own the speed-quality frontier, and how non-causal Expert Choice and 96-epoch data scaling favor diffusion.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/diffusion-llms-parallel-decoding-ceiling/"}, "image": ["https://zaychikliu.github.io/assets/img/og/diffusion-llms-parallel-decoding-ceiling.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Diffusion LM", "Block Diffusion", "KV Cache", "Speculative Decoding", "MoE"]}</script>
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Attention%20%26%20RoPE">Attention &amp; RoPE</a>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="" data-updated-zh="" data-read-en="11 min read" data-read-zh="约 16 分钟"><time datetime="2026-12-06">6 December 2026</time> · 11 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Diffusion%20LM" data-tag="Diffusion LM">#Diffusion LM</a> <a class="post-tag-pill" href="../../?tag=Block%20Diffusion" data-tag="Block Diffusion">#Block Diffusion</a> <a class="post-tag-pill" href="../../?tag=KV%20Cache" data-tag="KV Cache">#KV Cache</a> <a class="post-tag-pill" href="../../?tag=Speculative%20Decoding" data-tag="Speculative Decoding">#Speculative Decoding</a> <a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Global bidirectional attention invalidates higher-layer prefix KVs whenever a single mask updates (64 analytical positions); LLaDA Instruct rises from 69.4/31.9 (pure diffusion) to 77.5/42.2 at width 32 and 78.6 GSM8K at width 8 via block sampling on the same checkpoint.</li>
+      <li>Block Diffusion restores exact causal prefix KV caching while keeping intra-block refinement (16 active evals); under B=1 LM1B (16B tokens) controls, variance-tuned BD3 cuts 328M loss-estimator variance from 1.52 to 0.11 and matches AR's 22.88 PPL.</li>
+      <li>Parallel marginal sampling drops joint dependencies (50% invalid on {00, 11}); exact Speculative Decoding owns the frontier when preserving a chosen AR target matters, whereas single-H100 ORL (1,298 vs. 745.5 relaxed / 573.3 target-greedy DFlash) and 96-epoch scaling (8B dense &gt; 8B-A1B MoE &gt; 1B dense) define diffusion's niches.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>全局双向注意力让单个 <code>[MASK]</code> 更新也会使上游高层 KV 失效（8+8 四轮需重算 64 位）；LLaDA Instruct 同检查点改用块式采样器（width 32 获 77.5/42.2，width 8 GSM8K 达 78.6 vs 纯扩散 69.4/31.9）。</li>
+      <li>Block Diffusion 用块间因果复用 + 块内双向去噪将活跃评估压至 16 位；按全协方差分解，LM1B 16B 的 B=1 控制下调优 BD3 将 328M 损失估计器方差由 1.52 降至 0.11 并追平 AR 22.88 PPL。</li>
+      <li>独立边缘并行采样会忽略联合依赖（{00,11} 例 50% 错配）；保真 AR 目标时精确 SpecDec（如 EAGLE-3）占优，放开目标后单卡 H100 上 ORL 跑出 1,298 tok/s 反超 DFlash（746 / 573 target-greedy），且 96 轮呈 8B dense &gt; MoE &gt; 1B dense。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 训练目标与推理现实：为什么全局双向注意力会击穿精确 KV 复用</a></li>
+      <li><a href="#zh-s2">2. Block Diffusion 与“扩散梯度噪声更大”的真实统计边界</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 块因果因式分解：冷前缀精确复用 + 活跃块双向精修</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 全协方差分解：拆开目标差异与 B=1 损失估计器方差</a></li>
+      <li><a href="#zh-s3">3. 平行解码为什么会坍缩，以及 Speculative Decoding 的真实前沿</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 边缘乘积冒充联合分布：为什么步子一大就坍缩？</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 投机解码 vs. 原生扩散引擎：2026 速度前沿到底怎么分？</a></li>
+      <li><a href="#zh-s4">4. 扩散模型真正吃香的两块结构红利：非因果 Expert Choice 与 96-Epoch 数据抗过拟合</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 非因果 Expert Choice 路由与 OpenMoE2 实测口径</a></li>
+      <li class="toc-sub"><a href="#zh-s4-2">4.2 1B 唯一词元 × 96 轮重复训练下的排序反转</a></li>
+      <li><a href="#zh-s5">5. 四组核心机制的 Python 数字与 KV 扰动验证</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Objectives vs. Inference Reality: Why Bidirectional Attention Breaks Exact KV Reuse</a></li>
+      <li><a href="#en-s2">2. Block Diffusion and What &quot;Noisier Diffusion Gradients&quot; Actually Means</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Block-Causal Factorization: Cached Prefixes With Bidirectional Active Blocks</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Law of Total Covariance and B=1 Full-Masking Controls</a></li>
+      <li><a href="#en-s3">3. Why Parallel Decoding Collapses—and Where Speculative Decoding Still Owns the Frontier</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Product of Marginals vs. Joint Conditional Dependence</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Exact Speculative Decoding vs. ORL and DFlash</a></li>
+      <li><a href="#en-s4">4. Two Structural Niches Where Diffusion Wins: Non-Causal Expert Choice and 96-Epoch Data Scaling</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 Non-Causal Expert Choice Routing (OpenMoE2)</a></li>
+      <li class="toc-sub"><a href="#en-s4-2">4.2 Repeated-Data Scaling Across 96 Epochs (arXiv:2511.03276)</a></li>
+      <li><a href="#en-s5">5. Executable Verification of the Four Core Mechanisms</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 训练目标与推理现实：为什么全局双向注意力会击穿精确 KV 复用</a></li>
+      <li><a href="#zh-s2">2. Block Diffusion 与“扩散梯度噪声更大”的真实统计边界</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 块因果因式分解：冷前缀精确复用 + 活跃块双向精修</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 全协方差分解：拆开目标差异与 B=1 损失估计器方差</a></li>
+      <li><a href="#zh-s3">3. 平行解码为什么会坍缩，以及 Speculative Decoding 的真实前沿</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 边缘乘积冒充联合分布：为什么步子一大就坍缩？</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 投机解码 vs. 原生扩散引擎：2026 速度前沿到底怎么分？</a></li>
+      <li><a href="#zh-s4">4. 扩散模型真正吃香的两块结构红利：非因果 Expert Choice 与 96-Epoch 数据抗过拟合</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 非因果 Expert Choice 路由与 OpenMoE2 实测口径</a></li>
+      <li class="toc-sub"><a href="#zh-s4-2">4.2 1B 唯一词元 × 96 轮重复训练下的排序反转</a></li>
+      <li><a href="#zh-s5">5. 四组核心机制的 Python 数字与 KV 扰动验证</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Objectives vs. Inference Reality: Why Bidirectional Attention Breaks Exact KV Reuse</a></li>
+      <li><a href="#en-s2">2. Block Diffusion and What &quot;Noisier Diffusion Gradients&quot; Actually Means</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Block-Causal Factorization: Cached Prefixes With Bidirectional Active Blocks</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Law of Total Covariance and B=1 Full-Masking Controls</a></li>
+      <li><a href="#en-s3">3. Why Parallel Decoding Collapses—and Where Speculative Decoding Still Owns the Frontier</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Product of Marginals vs. Joint Conditional Dependence</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Exact Speculative Decoding vs. ORL and DFlash</a></li>
+      <li><a href="#en-s4">4. Two Structural Niches Where Diffusion Wins: Non-Causal Expert Choice and 96-Epoch Data Scaling</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 Non-Causal Expert Choice Routing (OpenMoE2)</a></li>
+      <li class="toc-sub"><a href="#en-s4-2">4.2 Repeated-Data Scaling Across 96 Epochs (arXiv:2511.03276)</a></li>
+      <li><a href="#en-s5">5. Executable Verification of the Four Core Mechanisms</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>每隔一段时间，社区都会重新燃起同一个期待：<strong>自回归（AR）模型一次只能吐一个词元，如果换成扩散语言模型（Diffusion LLM，简称 DLM / dLLM），一次并行填满整段画布，解码吞吐不就能轻松翻倍甚至十倍吗？</strong></p>
+
+<p>但当你真正把 <code>LLaDA</code>、<code>Block Diffusion</code> 和 <code>EAGLE-3</code>（自回归特征级投机草稿器）/ <code>DFlash</code>（块扩散投机解码器）推上单卡 profiler，很快会撞上三堵互相咬合的工程墙：第一，全局双向注意力让精确的 <code>KV Cache</code> 复用直接失效，表面上步数少了，每一步却要重算整条序列；第二，同时揭开多个掩码位相当于用边缘分布的乘积去逼近联合分布，步子一大质量就塌；第三，当要严格守住某条强 AR 目标分布时，带精确校验的投机解码往往仍是稳妥基线。</p>
+
+<p>有意思的是，扩散范式并非全盘吃亏——当问题切回<strong>块级因果约束（Block Diffusion）</strong>、<strong>非因果 Expert Choice 稀疏路由</strong>，以及<strong>极高重复轮次（96 epochs）的数据墙对抗</strong>时，DLM 反而展现出 AR 模型天生缺席的结构性优势。把这正反两面的机制拆透，才能看清文本扩散在 2026 年的真实工程位置。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 训练目标与推理现实：为什么全局双向注意力会击穿精确 KV 复用<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>在标准 AR 训练中，模型通过教师强制（teacher forcing）沿单一从左到右序列顺序做下一词元预测，每个位置都能稳定复用全部前缀作为已知条件：</p>
+
+<p>$$\mathcal{L}_{\rm AR} = -\sum_i \log p_\theta(x_i \mid x_{&lt;i})$$</p>
+
+<p>而以 <strong><code>LLaDA</code></strong>（Nie et al., 2025，<code>arXiv:2502.09992</code>）为代表的掩码扩散语言模型，在每条训练样本上先均匀采样掩码比例 $t \sim U(0, 1)$，再以概率 $t$ 独立掩蔽序列中的每个位置，去极小化按序列求和的加权交叉熵上界：</p>
+
+<p>$$\mathbb{E}\!\left[-\frac{1}{t}\sum_{i:\, x_t^i = M} \log p_\theta(x_0^i \mid x_t)\right]$$</p>
+
+<p>两者都按序列求和。<strong>AR 目标等于精确序列 NLL；掩码扩散目标给出扩散模型 NLL 的变分上界。</strong> LLaDA 8B 在 2.3T 词元上完成预训练后，在推理阶段面临一个极反直觉的实测对比：<strong>在同一份 <code>LLaDA 8B Instruct</code> 检查点上，纯全局扩散采样在 GSM8K / MATH 上分别只有 69.4 / 31.9；改用块式半自回归采样器后，块宽 32 时达到 77.5 / 42.2，把块宽进一步收窄到 8 时 GSM8K 升至 78.6</strong>（原论文 §3.2 与附录 B.4 指出，全局采样掉点源于 SFT 阶段填充的 <code>&lt;EOS&gt;</code> 诱导提前终止）。这里必须分清两件事：<strong>提分来自推理采样器改写了揭示顺序，而运行在这份检查点上的块式采样器并不具备 Block Diffusion 那样的训练期块因果精确缓存保证</strong>。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/diffusion-llms-parallel-decoding-ceiling/nie2025-llada-overview.png" alt="原论文图（Nie et al., 2025，Fig. 2）：LLaDA 的预训练独立随机掩码（a）、保持 Prompt 不掩码的 SFT 监督微调（b），以及从全掩码画布出发配合低置信度重掩码（Remask）的迭代采样过程（c）（arXiv:2502.09992）。" width="1105" height="308" style="aspect-ratio: 1105 / 308;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：LLaDA 的预训练独立随机掩码（a）、保持 Prompt 不掩码的 SFT 监督微调（b），以及从全掩码画布出发配合低置信度重掩码（Remask）的迭代采样过程（c）（<a href="https://arxiv.org/abs/2502.09992" target="_blank" rel="noopener">arXiv:2502.09992</a>）。（原论文 Nie et al., 2025，Fig. 2）</figcaption>
+</figure>
+
+<p>然而，就算推理时一次能敲定多个词元，为什么全局扩散模型的实机延迟依然很难拉开？根因就在第 $\ell$ 层注意力键值的生成链路里：</p>
+
+<p>$$K_i^\ell = W_K^\ell h_i^{\ell-1}, \qquad V_i^\ell = W_V^\ell h_i^{\ell-1}$$</p>
+
+<p>在因果 AR 注意力中，位置 $i$ 只看得见 $\le i$ 的前缀。因此无论你在末尾追加多少新词元，前面所有位置的隐状态 $h_i^{\ell-1}$ 绝对不变，它们的 $K_i^\ell, V_i^\ell$ 也就终身有效、只算一次。但在<strong>全局双向注意力</strong>里，每一个词元都在互看整张画布：哪怕当前迭代步只把一个 <code>[MASK]</code> 揭开成具体词元（或者按低置信度策略重新掩回一个词元），整条序列所有位置的隐状态 $h_i^{\ell-1}$ 都可能随之改变，导致<strong>连 Prompt 和早已定稿的词元在第 $\ell &gt; 1$ 层的 $K_i^\ell, V_i^\ell$ 也会同时过期——哪怕它们的词元 ID 一个字都没动</strong>。</p>
+
+<p>把这笔计算量摊到台面上看：设提示词长度为 $P$，待生成画布长度为 $G$，整段跑 $S$ 次完整前向传播。如果不做近似缓存，密集重算总共要处理 $S(P+G)$ 个词元位置；每层注意力打分矩阵的浮点工作量则按 $O(S(P+G)^2 d)$ 增长。再加上低置信度重掩码（remasking）会在后续步里反复重评同一批候选位，单看“每步平均提交了几个词元”极易制造吞吐幻觉。<strong>任何评测全局 DLM 的实验，都必须把“每步提交词元数”、“实际重算位置总数”和“端到端 wall-clock 时间”拆开汇报。</strong></p>
+
+<hr>
+
+<h2 id="zh-s2">2. Block Diffusion 与“扩散梯度噪声更大”的真实统计边界<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s2-1">2.1 块因果因式分解：冷前缀精确复用 + 活跃块双向精修<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>既然全局双向画布毁掉了前缀 KV 复用，最直接的折中就是把自回归与扩散各自砍一半拼起来。Arriola 等人在 <strong><code>Block Diffusion</code>（<code>BD3-LMs</code>，<code>arXiv:2503.09573</code>）</strong> 中把整条序列按块做条件因式分解：</p>
+
+<p>$$p_\theta(x) = \prod_b p_\theta\!\left(x^{(b)} \mid x^{(&lt;b)}\right)$$</p>
+
+<p>其中每一个条件项 $p_\theta(x^{(b)} \mid x^{(&lt;b)})$ 都是作用在当前块 $x^{(b)}$ 上的扩散模型，而前面已经定稿的历史块 $x^{(&lt;b)}$ 对后续块保持<strong>严格因果隔离</strong>。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/diffusion-llms-parallel-decoding-ceiling/arriola2025-block-diffusion.png" alt="原论文图（Arriola et al., 2025，Fig. 1）：自回归（高精度、变长、可复用 KV 但难并行）、全局扩散（可并行但定长且 KV Cache 失效）与 Block Diffusion（块间因果可缓存 KV、块内双向并行去噪、支持任意长度）的三方对比（arXiv:2503.09573）。" width="1173" height="462" style="aspect-ratio: 1173 / 462;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：自回归（高精度、变长、可复用 KV 但难并行）、全局扩散（可并行但定长且 KV Cache 失效）与 Block Diffusion（块间因果可缓存 KV、块内双向并行去噪、支持任意长度）的三方对比（<a href="https://arxiv.org/abs/2503.09573" target="_blank" rel="noopener">arXiv:2503.09573</a>）。（原论文 Arriola et al., 2025，Fig. 1）</figcaption>
+</figure>
+
+<p>这种混合结构立刻把计算图分成冷热两半：</p>
+
+<ul>
+  <li><strong>已定稿的历史块 $x^{(&lt;b)}$</strong>：拥有因果屏障保护，KV 状态可以<strong>精确缓存并跨步复用</strong>；</li>
+  <li><strong>当前活跃块 $x^{(b)}$</strong>：块内保持双向注意力，随掩码一步步揭开只刷新块内 $B$ 个位置。</li>
+</ul>
+
+<p>假设总共生成 $G/B$ 个等宽块、每块迭代 $S_b$ 轮，活跃块累计评估的词元位置数为 $\sum_b S_b B$（外加一次 Prompt Prefill 与历史块定稿时的缓存落盘）。拿一个一眼能手算的迷你场景对比：<strong>$P=8$、$G=8$ 时，全局重算跑 4 轮要评估 $4 \times (8 + 8) = \mathbf{64}$ 个位置；换成 2 个宽度 $B=4$ 的块、每块只跑 2 轮，活跃块评估数立刻降到 $2 \times 2 \times 4 = \mathbf{16}$ 个活跃块位置</strong>（不含 prefill 与缓存落盘）。当然要注意两件事：第一，历史块 KV 虽然不用重算，但每轮在 GPU 上读回 HBM 仍要吃带宽时间；第二，千万别把 Block Diffusion 的<strong>训练期精确块因果缓存</strong>，和在全局双向模型上硬拔历史 KV 当近似值用的<strong>过期缓存启发式（stale-cache reuse）</strong>混为一谈。</p>
+
+<h3 id="zh-s2-2">2.2 全协方差分解：拆开目标差异与 <code>B=1</code> 损失估计器方差<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>另一个经常被工程圈笼统带过的说法是：“扩散语言模型之所以难训出好质量，是因为它的训练梯度噪声比 AR 大得多。”用全协方差公式（Law of Total Covariance）拆一下就知道，这句话只说对了一半，还漏掉了一个最关键的前提。设训练序列为 $X$、时间步与掩码采样引入的随机破坏为 $M$、对应的随机梯度估计量为 $g$，总梯度协方差分解为：</p>
+
+<p>$$\operatorname{Cov}(g) = \operatorname{Cov}_X\!\left(\mathbb{E}[g \mid X]\right) + \mathbb{E}_X\!\left[\operatorname{Cov}(g \mid X)\right]$$</p>
+
+<p>AR 教师强制在给定序列 $X$ 上确定性地计算所有下一词元位置的损失，因此条件方差项 $\mathbb{E}_X[\operatorname{Cov}(g \mid X)] = 0$；而扩散模型在固定序列 $X$ 上还要随机抽 $t$ 与掩码子集 $M$，确实会多出一项序列内部方差（后面第 5 节的 4 词元手算会直接算出这个多出来的 0.25 方差）。<strong>但坑就在这里：在普通块长 $B &gt; 1$ 时，AR 与扩散优化的根本就不是同一个期望目标函数</strong>，你不能把目标函数差异直接归咎于“梯度太噪”。</p>
+
+<p>真正能把“梯度方差”单独拎出来验明正身的，是 <code>Block Diffusion</code> 原论文（§4.2, Table 1）在 <strong>LM1B（16B 训练词元）</strong> 上刻意构造的<strong>单词元块<span class="math-paren">（$B=1$）</span>对照实验</strong>——此时两者的期望目标在数学上完全重合：</p>
+
+<ul>
+  <li>标准 <code>AR</code> 的测试集困惑度（PPL）为 <strong>22.88</strong>；</li>
+  <li>引入随机批大小的 <code>AR</code> 跌到 <strong>24.37</strong>；</li>
+  <li>普通未调优的 <code>BD3</code> 仅报告了 <strong>PPL 上界 <code>&lt;= 25.56</code></strong>；</li>
+  <li>而一旦在单词元块控制下<strong>将当前目标位以概率 1 完全掩码（full masking）</strong>并调优采样后，<code>BD3</code> 的测试集 PPL 精准追平回 <strong>22.88</strong>！同一组工作在 <strong>328M 词元</strong>规模下测到的<strong>损失估计器方差（loss-estimator variance）</strong>从 <strong>1.52 一举压低到 0.11</strong>。</li>
+</ul>
+
+<p>换言之，严谨的表述应当是：<strong><code>1.52 -&gt; 0.11</code> 测的是损失估计器方差，而通过概率 1 全掩码等手段压住采样方差后，单块极限下的 BD3 在困惑度上能追平 AR；绝不能把不同目标函数的训练差距简化成一句空泛的“扩散梯度噪声大”。</strong></p>
+
+<hr>
+
+<h2 id="zh-s3">3. 平行解码为什么会坍缩，以及 Speculative Decoding 的真实前沿<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s3-1">3.1 边缘乘积冒充联合分布：为什么步子一大就坍缩？<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<p>即便用 Block Diffusion 救回了前缀 KV 复用，块内或画布内的多词元并行生成还有一道更硬的统计上限——<strong>条件依赖坍缩（dependency collapse）</strong>。</p>
+
+<p>绝大多数离散扩散采样器在每一步都做同一件事：模型针对当前已揭示上下文 $x_t$，同时输出所有被掩码位置各自的边缘概率分布 $p_\theta(x^i \mid x_t)$，然后对置信度最高的一批位置<strong>各自独立采样并同时提交</strong>。这等价于拿边缘分布的乘积 $\prod_{i \in S} p_\theta(x^i \mid x_t)$ 去冒充联合分布 $p_\theta(x^S \mid x_t)$。</p>
+
+<p>只要两个词元之间存在强互斥或强绑定，独立并行采样当场就会出错。举个极小例子：假设真实语言里只有 <code>00</code> 和 <code>11</code> 是合法搭配，各自概率都是 $1/2$（比如中文里的固定双字词或英文里的搭配槽位）。那么第一个位置的边缘概率是 $0$ 和 $1$ 各占一半，第二个位置的边缘概率也是 $0$ 和 $1$ 各占一半——<strong>边缘分布看上去完全正确，可一旦同时独立抽样，抽到非法组合 <code>01</code> 和 <code>10</code> 的概率高达整整 50%！</strong></p>
+
+<p>在真实模型上，这就直接表现为“步数与质量的硬交换”。<code>LLaDA</code>（原论文 Fig. 5 与附录 B.7）在固定输出长度 $G = 256$ 上专门扫描了 <strong>32 / 64 / 128 / 256 步</strong>（对应平均每步提交 <strong>8 / 4 / 2 / 1 个词元</strong>）下的数学与代码任务表现（GSM8K / MATH / HumanEval / MBPP）：随着采样步数增加、每步并行的词元跳幅回落至接近 1 词元/步，数学与代码得分稳步回升，并行度随即缩水。</p>
+
+<h3 id="zh-s3-2">3.2 投机解码 vs. 原生扩散引擎：2026 速度前沿到底怎么分？<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
+
+<p>于是问题自然转向了系统架构师最关心的对照：<strong>既然 DLM 也要走十几到几十步迭代，为什么不直接用自回归目标模型配合投机解码（Speculative Decoding，Leviathan et al., <code>arXiv:2211.17192</code>）？</strong></p>
+
+<p>在标准投机解码里，便宜的草稿模型 $q$ 先一口气猜出 $k$ 个词元，昂贵的 AR 目标模型 $p$ 在<strong>一次并行前向</strong>里同时验证所有草稿前缀：对第 $j$ 个草稿词元 $y$，以概率 $\min(1, p(y)/q(y))$ 接受；一旦拒绝，立刻从归一化残差分布 $[p - q]_+$ 中重采样修正词元。在假设每个位置具有独立常数接受率 $a$ 的理想模型下，一轮 $k$ 词元草稿加上修正/奖励词元，期望推进长度等于几何部分和：</p>
+
+<p>$$\mathbb{E}[\text{accepted + bonus}] = \sum_{j=0}^{k} a^j$$</p>
+
+<p>代入一组典型参数 $k=4,\ a=0.8$，每轮目标验证就能稳定推进 $1 + 0.8 + 0.64 + 0.512 + 0.4096 = \mathbf{3.3616}$ 个词元——最关键的是，<strong>它从数学上 100% 严格保留了目标模型 $p$ 的原始采样分布，一个标点都不走样</strong>。而且草稿模型本身未必只能是小号 AR：Google 在 TPU 上的工程实践就已经用<a href="https://developers.googleblog.com/supercharging-llm-inference-on-google-tpus-achieving-3x-speedups-with-diffusion-style-speculative-decoding/" target="_blank" rel="noopener">扩散式草稿器（diffusion-style drafter）</a>去喂给 AR 验证器，拿到了 3x 级别加速。</p>
+
+<p>但到了 2026 年底，“SpecDec 是否在实测速度-质量前沿上无条件碾压文本扩散？”这个问题不能靠口号回答，必须拆开三个变量并摆出真实实测口径：</p>
+
+<ol>
+  <li><strong>Hao AI Lab 基准与统计陷阱</strong>：Hao AI Lab 在 <a href="https://haoailab.com/blogs/text-diffusion/" target="_blank" rel="noopener"><em>AUP: when Accuracy Meets Parallelism in Diffusion Language Models</em></a> 中指出 <strong><code>EAGLE-3 + Llama 3.1 8B</code></strong> 在综合“准确率 vs. 并行度”榜单上领跑——但请注意，该总榜单的横轴是<strong>每次前向传播平均产出词元数（tokens per forward pass）</strong>，这不等于端到端实机时间（wall-clock）帕累托占优。而在同一篇报告单列的 <strong>GSM8K-CoT（思维链推理）/ 单张 H100</strong> 实机计时表里，基础 <code>LLaDA</code> 是 <strong>27.89 tok/s（72.55%）</strong>，加入键值缓存加速的 <code>Fast-dLLM-LLaDA</code> 拉到了 <strong>114.29 tok/s（74.68%）</strong>。</li>
+  <li><strong>2026 年 10 月的反例——<code>ORL</code>（On-Policy Residual Learning，<code>arXiv:2610.20687</code>）</strong>：在<strong>单卡 H100、单请求（batch=1）</strong>的实测对比中（各配置仅对各自通过长度校验的干净请求计时，超长失败计入准确率扣分），一个从 Qwen 衍生出的 <strong><code>4B</code> 扩散语言模型</strong>跑在专属 <strong><code>dlmrt</code> 引擎</strong>上取得了 <strong>1,298 tok/s（GSM8K/HumanEval 均值 91.03%）</strong>；同台跑在 <strong><code>vLLM</code> 引擎</strong>上的两档 <code>DFlash</code> 投机解码分别是：<strong>放宽校验版 <code>DFlash</code> 为 745.5 tok/s（90.76%，满足 0.5 个百分点的单侧容差）</strong>，而<strong>目标贪心校验（target-greedy）的 <code>DFlash</code> 为 573.3 tok/s（93.44%，对照同表基准 <code>Qwen AR</code> 为 93.40%、严格 <code>EAGLE-3</code> 为 93.47%）</strong>。注意：<strong><code>573.3 tok/s</code> 属于目标贪心校验的 <code>DFlash</code>，而不是前文 <code>EAGLE-3</code> 的数字</strong>；前文关于任意目标分布无损保真的通用保证，则由拒绝采样算法提供。</li>
+</ol>
+
+<p>把这组数字摊开，结论就比一句口号扎实得多：因为底层推理引擎（<code>dlmrt</code> vs. <code>vLLM</code>）、模型体量与校验严格度不同，任何宣称“AR+SpecDec 永远比 DLM 快”的断言都会被 <code>ORL</code> 的 1,298 vs. 745.5 tok/s 击穿；而究竟谁延迟更低，必须看同一套计时基准。<strong>算法本身真正给出的是另一条硬保证：只要业务必须严格保真某个选定的 AR 目标分布，带精确校验的 Speculative Decoding 就从数学上守住了目标分布不变</strong>；而一旦放开严格分布保真并针对单并发低延迟重写全套引擎与蒸馏 DLM，原生扩散引擎同样能跑出极高的单流吞吐。</p>
+
+<p>为了避免以后再被混杂口径的前沿对比图误导，任何速度-质量前沿实验都应当强制按下面这张核对表做同台控制：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>实验必须锁死的变量（Hold Fixed）</th><th>每个配置必须公开的字段（Publish Per Configuration）</th></tr></thead>
+    <tbody>
+      <tr><td>硬件型号、数值精度、同一套提示词集、评测脚本（harness）、停止条件、最大输出上限、并发度与预热（warmup）；明确标注模型名、推理引擎、解码器类型以及校验是否严格保真</td><td>任务分数及置信区间、实际输出长度、TTFT（首词延迟）、单题端到端总耗时、输出 <code>tok/s</code>、批总吞吐、目标模型前向次数、单步平均词元数、草稿耗时与 KV 显存；<strong><code>batch 1</code> 与高并发满载必须分开画图</strong></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>把上述两条瓶颈——<strong>跨步精确 KV 复用失效</strong>与<strong>步内边缘采样坍缩</strong>——以及 <strong>SpecDec vs. ORL 的引擎与保真分工</strong>合在一起，就是下面图 3 所总结的 2026 年扩散语言模型工程坐标。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 244" role="img" aria-label="扩散语言模型两难：Block Diffusion 救回缓存 vs. 平行坍缩与 2026 前沿分叉">
+      <defs>
+      <marker id="h2f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="h2f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="h2f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="h2f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="h2f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="220" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">扩散语言模型两难：Block Diffusion 救回缓存 vs. 平行坍缩与 2026 前沿分叉</text>
+
+      <rect class="tz-inner" x="22" y="48" width="388" height="172" rx="11"/>
+      <text class="tz-label" x="216" y="68" text-anchor="middle" font-size="10.2" font-weight="600">① 精确 KV 复用对照 (P=8, G=8 例)</text>
+      <rect class="tz-node" x="34" y="80" width="364" height="38" rx="7"/>
+      <text class="tz-label" x="216" y="96" text-anchor="middle" font-size="9.5" font-weight="600">因果 AR (单向前缀)</text>
+      <text class="tz-sub" x="216" y="111" text-anchor="middle" font-size="8.6">历史 KV 永不过期</text>
+
+      <rect class="tz-warn" x="34" y="124" width="364" height="42" rx="7"/>
+      <text class="tz-warn-text" x="216" y="141" text-anchor="middle" font-size="9.5">全局双向 DLM (4 轮重算 64 位)</text>
+      <text class="tz-sub" x="216" y="158" text-anchor="middle" font-size="8.6">掀开 1 个 Mask 废掉前序高层 KV</text>
+
+      <rect class="tz-op" x="34" y="172" width="364" height="40" rx="7"/>
+      <text class="tz-op-text" x="216" y="189" text-anchor="middle" font-size="9.5">Block Diffusion (活跃评估 16 位)</text>
+      <text class="tz-sub" x="216" y="205" text-anchor="middle" font-size="8.6">历史块因果锁存 + 活跃块 B 内双向精修</text>
+
+      <rect class="tz-inner" x="424" y="48" width="354" height="172" rx="11"/>
+      <text class="tz-label" x="601" y="68" text-anchor="middle" font-size="10.2" font-weight="600">② 联合依赖坍缩与 2026 速度前沿</text>
+      <rect class="tz-warn" x="436" y="80" width="330" height="48" rx="7"/>
+      <text class="tz-warn-text" x="601" y="100" text-anchor="middle" font-size="9.4">边缘采样陷阱：仅 00 / 11 合法</text>
+      <text class="tz-sub" x="601" y="118" text-anchor="middle" font-size="8.7">独立采样在 01 / 10 泄漏 50% 错配率</text>
+
+      <rect class="tz-node" x="436" y="136" width="330" height="36" rx="7"/>
+      <text class="tz-label" x="601" y="158" text-anchor="middle" font-size="9.2" font-weight="600">目标贪心 DFlash: 573.3 tok/s, 93.44%</text>
+      <rect class="tz-op" x="436" y="178" width="330" height="34" rx="7"/>
+      <text class="tz-op-text" x="601" y="199" text-anchor="middle" font-size="9.0">原生/放松 4B DLM: ORL 1,298 vs 放松 DFlash 746</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 3</strong>：全局双向 DLM 与 Block Diffusion 的精确 KV 复用对照，以及联合依赖坍缩与目标贪心 DFlash (573.3 tok/s, 93.44%) / ORL (1,298) / 放松 DFlash (746) 前沿分工。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s4">4. 扩散模型真正吃香的两块结构红利：非因果 Expert Choice 与 96-Epoch 数据抗过拟合<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>讲完扩散模型在推理吞吐上的结构短板，再看反面：如果把它放回<strong>架构路由</strong>和<strong>多轮训练数据利用</strong>的维度，双向画布反而解开了两个让 AR 模型非常难受的限制。</p>
+
+<h3 id="zh-s4-1">4.1 非因果 Expert Choice 路由与 <code>OpenMoE2</code> 实测口径<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
+
+<p>在常规 Token Choice MoE 里，每个词元挑 Top-K 专家，容易把流量全砸进少数热门专家引发负载倾斜；而 <strong>Expert Choice（EC）</strong> 反过来让每个专家 $e$ 在全部候选词元里按路由打分挑出容量上限 $C$ 的子集：</p>
+
+<p>$$I_e = \operatorname{TopC}_i\, s_{ie}$$</p>
+
+<p>天然保证所有专家分到的词元数量绝对相等（代价是某些词元可能命中零个或多个专家）。<strong>为什么 AR 模型死活不敢在序列维直接用 EC？</strong> 因为在因果训练里，前面第 5 个词元能不能挤进专家 $e$ 的 Top-C 名单，取决于它和后面第 100 个词元的分数竞争——只要你改动了未来第 100 个词元，就可能把第 5 个词元挤出 $I_e$，<strong>哪怕注意力掩码是严格因果的，路由竞赛本身依然会偷渡未来信息！</strong></p>
+
+<p>而 DLM 从出生起就是在双向完整画布上做去噪，无论训练还是推理，路由器看到的都是<strong>当前已观测到的带噪画布 $x_t$</strong>，不存在因果顺序禁令。<a href="https://jinjieni.notion.site/OpenMoE-2-Sparse-Diffusion-Language-Models-277d8f03a8668065a4ecd23f23bd6aac" target="_blank" rel="noopener"><strong><code>OpenMoE2</code></strong></a> 团队正是在扩散 MoE 上利用了这一点（默认架构消融配置为 <strong>8B 总参数 / 1.7B 激活参数 / 66 个专家含 2 个共享专家</strong>）。不过落地时仍须记下两条明确边界：第一，如果按批（batch-level）做 EC 选词，不同用户的请求会在专家容量竞赛里互相耦合；第二，社区常引用的 <strong>~20% 吞吐提升</strong>其实是作者群聊里<strong>基于 <code>OLMoE</code>（AllenAI 开源全开放 MoE 基座）做的估算</strong>，作者已明确说明当时<strong>并没有针对 OpenMoE2 做严格计时的端到端基准测试</strong>。</p>
+
+<h3 id="zh-s4-2">4.2 1B 唯一词元 × 96 轮重复训练下的排序反转<a class="heading-anchor" href="#zh-s4-2" aria-label="复制小节链接">#</a></h3>
+
+<p>另一个意外收获来自极度受限的重复训练数据场景。Ni 等人在同伴论文（<code>arXiv:2511.03276</code>，§3.5）中，拿 <strong>1B 条唯一词元重复训练整整 96 个 epoch</strong>（注意是 <strong>96 轮，不是 100 轮</strong>），同时横向比较 <code>1B dense</code>、<code>8B dense</code> 与既匹配小模型激活规模又匹配大模型总参数的稀疏模型 <strong><code>8B-A1B MoE</code></strong>。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/diffusion-llms-parallel-decoding-ceiling/ni2025-dlm-sparsity-96e.png" alt="原论文图（Ni et al., 2025，Fig. 4）：在 1B 唯一词元重复训练 96 个 epoch（96 epochs）的条件下，AR 蓝线在 HellaSwag、MMLU Val 与验证集损失上的演化呈现出 1B dense 优于 8B dense 优于 8B-A1B MoE 的反转趋势，而扩散模型红线则保持 8B dense 优于 8B-A1B MoE 优于 1B dense 的参数扩张收益（arXiv:2511.03276）。" width="1075" height="975" style="aspect-ratio: 1075 / 975;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 4</strong>：在 1B 唯一词元重复训练 96 个 epoch（96 epochs）的条件下，AR 蓝线在 HellaSwag、MMLU Val 与验证集损失上的演化呈现出 1B dense 优于 8B dense 优于 8B-A1B MoE 的反转趋势，而扩散模型红线则保持 8B dense 优于 8B-A1B MoE 优于 1B dense 的参数扩张收益（<a href="https://arxiv.org/abs/2511.03276" target="_blank" rel="noopener">arXiv:2511.03276</a>）。（原论文 Ni et al., 2025，Fig. 4）</figcaption>
+</figure>
+
+<p>如果用 <code>&gt;</code> 表示<strong>更好的评测集表现（evaluation performance）</strong>，两条路径在 96 轮重度重复后出现了几乎完全对称的排序分叉：</p>
+
+<ul>
+  <li><strong>AR 模型</strong>：<code>1B dense &gt; 8B dense &gt; 8B-A1B MoE</code></li>
+  <li><strong>扩散模型</strong>：整体保持 <code>8B dense &gt; 8B-A1B MoE &gt; 1B dense</code></li>
+</ul>
+
+<p>为什么 AR 越大、越稀疏反而越掉队，而扩散模型却能继续吃下参数规模红利？原因在于目标函数提供的数据复用形态：AR 面对 1B 唯一词元时，每轮看到的都是完全固定的单向序列预测任务，总容量越大的模型（尤其是拥有 8B 总参数槽位的 <code>8B-A1B MoE</code>）越快把训练集表面模式死记下来并推高验证集损失；相反，扩散模型每轮都会对同一段文本独立抽取新的 $t \sim U(0,1)$ 与随机掩码组合，把同一份 1B 语料拆成组合级不同的完形子任务，充当了高强度的随机条件数据增强，让 <code>8B dense</code> 和居中的 <code>8B-A1B MoE</code> 在 96 轮跨度内仍能持续抬升下游评测分数。注意上述比较直接对应下游评测表现排序本身，并非对未测 train–validation gap 的数值排序。</p>
+
+<hr>
+
+<h2 id="zh-s5">5. 四组核心机制的 Python 数字与 KV 扰动验证<a class="heading-anchor" href="#zh-s5" aria-label="复制小节链接">#</a></h2>
+
+<p>下面这段独立 Python 脚本校验本文四项核心机制：目标子采样方差 <code>0.25</code>、<code>00/11</code> 联合依赖 <code>50%</code> 失效率、投机解码推进 <code>3.3616</code>，以及在一个 <strong>两层自注意力迷你算例（<code>P=8, G=8, B=4</code>）</strong> 中扰动第 12 位输入并真正缓存/复用前缀 <code>K_prefix / V_prefix</code>：验证<strong>因果 AR 与 Block Diffusion 的前缀两层 KV 保持零误差不变，开启前缀缓存后两层仅需实际执行 <code>16</code> 个后缀查询步（<code>prefix_cache</code>）且输出与 <code>32</code> 步全量重算完全等价；而全局双向注意力的第 2 层前缀 KV 会立刻发生漂移、复用旧缓存会算出错误输出，迫使执行 <code>32</code> 步全量重算（<code>full recompute</code>）</strong>。另外将第 2.1 节解析多轮行程数——全局 4 轮共 <strong><code>64</code></strong> 个全画布位置 vs. 块扩散 2 块×2 轮共 <strong><code>16</code></strong> 个活跃块位置（不含 prefill 与缓存落盘）——作为独立解析计数核对，不与因果 AR 混为一谈：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>检验机制</th><th>输入设定</th><th>核验目标</th></tr></thead>
+    <tbody>
+      <tr><td>掩码目标方差</td><td>4 项梯度均 1，$t=1/2$ 逆权重</td><td>均值 1、方差 <strong>0.25</strong></td></tr>
+      <tr><td>边缘采样失配</td><td>合法集 <code>{00, 11}</code> 各 0.5</td><td>独立采样失效率 <strong>0.5</strong></td></tr>
+      <tr><td>投机期望推进</td><td>$k=4,\ a=0.8$</td><td>每轮期望推进 <strong>3.3616</strong></td></tr>
+      <tr><td>两层 KV 缓存校验</td><td>$P=8, G=8$ 改写第 12 位输入</td><td>缓存复用（<code>16</code> 查询步）对 AR/块因果等价于全量（<code>32</code> 步）；全局前缀漂移失配；解析行程 <code>64</code> vs <code>16</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">from</span> itertools <span class="tok-kw">import</span> product
+<span class="tok-kw">from</span> <span class="tok-bi">math</span> <span class="tok-kw">import</span> exp, isclose
+<span class="tok-kw">from</span> statistics <span class="tok-kw">import</span> mean, pvariance
+
+masks = <span class="tok-bi">list</span>(product((<span class="tok-num">0</span>, <span class="tok-num">1</span>), repeat=<span class="tok-num">4</span>))
+grads = [<span class="tok-bi">sum</span>(m) / (<span class="tok-num">4</span> * <span class="tok-num">0.5</span>) <span class="tok-kw">for</span> m <span class="tok-kw">in</span> masks]
+<span class="tok-kw">assert</span> (mean(grads), pvariance(grads)) == (<span class="tok-num">1</span>, <span class="tok-num">0.25</span>)
+
+pairs = <span class="tok-bi">list</span>(product((<span class="tok-num">0</span>, <span class="tok-num">1</span>), repeat=<span class="tok-num">2</span>))
+<span class="tok-kw">assert</span> <span class="tok-bi">sum</span>(a != b <span class="tok-kw">for</span> a, b <span class="tok-kw">in</span> pairs) / <span class="tok-num">4</span> == <span class="tok-num">0.5</span>
+progress = <span class="tok-bi">sum</span>(<span class="tok-num">0.8</span> ** j <span class="tok-kw">for</span> j <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">5</span>))
+<span class="tok-kw">assert</span> isclose(progress, <span class="tok-num">3.3616</span>)
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">run_2layer</span>(x, mode, k_pref=<span class="tok-kw">None</span>, v_pref=<span class="tok-kw">None</span>):
+    h, pref_k, pref_v, q_steps = x[:], [], [], <span class="tok-num">0</span>
+    <span class="tok-kw">for</span> layer <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">2</span>):
+        <span class="tok-kw">if</span> k_pref <span class="tok-kw">is</span> <span class="tok-kw">None</span>:
+            k_all, v_all, q_range = h[:], h[:], <span class="tok-bi">range</span>(<span class="tok-bi">len</span>(h))
+        <span class="tok-kw">else</span>:
+            k_all = k_pref[layer] + h[<span class="tok-num">8</span>:]
+            v_all = v_pref[layer] + h[<span class="tok-num">8</span>:]
+            q_range = <span class="tok-bi">range</span>(<span class="tok-num">8</span>, <span class="tok-bi">len</span>(h))
+        pref_k.append(k_all[:<span class="tok-num">8</span>])
+        pref_v.append(v_all[:<span class="tok-num">8</span>])
+        nxt = h[:<span class="tok-num">8</span>] <span class="tok-kw">if</span> k_pref <span class="tok-kw">is</span> <span class="tok-kw">not</span> <span class="tok-kw">None</span> <span class="tok-kw">else</span> []
+        <span class="tok-kw">for</span> i <span class="tok-kw">in</span> q_range:
+            q_steps += <span class="tok-num">1</span>
+            ks = [j <span class="tok-kw">for</span> j <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-bi">len</span>(h)) <span class="tok-kw">if</span> mode == <span class="tok-str">&quot;bidir&quot;</span> <span class="tok-kw">or</span>
+                  j &lt;= i <span class="tok-kw">or</span> (mode == <span class="tok-str">&quot;block&quot;</span> <span class="tok-kw">and</span> i // <span class="tok-num">4</span> == j // <span class="tok-num">4</span>)]
+            ws = [exp(h[i] * k_all[j]) <span class="tok-kw">for</span> j <span class="tok-kw">in</span> ks]
+            nxt.append(<span class="tok-bi">sum</span>(w * v_all[j] <span class="tok-kw">for</span> w, j <span class="tok-kw">in</span> <span class="tok-bi">zip</span>(ws, ks))
+                       / <span class="tok-bi">sum</span>(ws))
+        h = nxt
+    <span class="tok-kw">return</span> h, pref_k, pref_v, q_steps
+
+
+x0 = [<span class="tok-num">0.1</span> * (i + <span class="tok-num">1</span>) <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">16</span>)]
+x1 = x0[:<span class="tok-num">12</span>] + [<span class="tok-num">0.95</span>] + x0[<span class="tok-num">13</span>:]
+<span class="tok-kw">for</span> mode, want_same <span class="tok-kw">in</span> [
+    (<span class="tok-str">&quot;causal&quot;</span>, <span class="tok-kw">True</span>), (<span class="tok-str">&quot;block&quot;</span>, <span class="tok-kw">True</span>), (<span class="tok-str">&quot;bidir&quot;</span>, <span class="tok-kw">False</span>)
+]:
+    _, kp0, vp0, ev_full = run_2layer(x0, mode)
+    out1, kp1, _, ev_re = run_2layer(x1, mode)
+    out_c, _, _, ev_cache = run_2layer(x1, mode, kp0, vp0)
+    same_pref = <span class="tok-bi">all</span>(isclose(a, b) <span class="tok-kw">for</span> a, b <span class="tok-kw">in</span> <span class="tok-bi">zip</span>(kp0[<span class="tok-num">1</span>], kp1[<span class="tok-num">1</span>]))
+    same_out = <span class="tok-bi">all</span>(isclose(a, b) <span class="tok-kw">for</span> a, b <span class="tok-kw">in</span> <span class="tok-bi">zip</span>(out1[<span class="tok-num">8</span>:],
+                                                  out_c[<span class="tok-num">8</span>:]))
+    <span class="tok-kw">assert</span> ev_full == <span class="tok-num">32</span> <span class="tok-kw">and</span> ev_re == <span class="tok-num">32</span> <span class="tok-kw">and</span> ev_cache == <span class="tok-num">16</span>
+    <span class="tok-kw">assert</span> same_pref <span class="tok-kw">is</span> want_same <span class="tok-kw">and</span> same_out <span class="tok-kw">is</span> want_same
+
+<span class="tok-com"># Analytical Sec 2.1 schedule counts (excl. prefill) != causal AR</span>
+<span class="tok-kw">assert</span> <span class="tok-num">4</span> * (<span class="tok-num">8</span> + <span class="tok-num">8</span>) == <span class="tok-num">64</span> <span class="tok-kw">and</span> <span class="tok-num">2</span> * <span class="tok-num">2</span> * <span class="tok-num">4</span> == <span class="tok-num">16</span>
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;All 4 dLLM + 2-layer KV cache checks passed.&quot;</span>)</code></pre>
+</div>
+
+<p>回到工程选型本身，文本扩散在 2026 年的位置其实很清晰：<strong>只要你无法放开对精确 AR 目标分布的保真要求，带精确校验的 Speculative Decoding 依然是最扎实的高吞吐解法；而一旦需要极度压缩重度重复语料的过拟合、或者利用块因果架构加专属蒸馏引擎做非分布保真的低并发极致加速（如 <code>Block Diffusion</code>、<code>ORL</code>、<code>OpenMoE2</code>），扩散范式才算真正站上了属于自己的赛道。</strong></p>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Shen Nie, Fengqi Zhu, Zebin You, Xiaolu Zhang, Jingyang Ou, Jun Hu, Jun Zhou, Yankai Lin, Ji-Rong Wen, and Chongxuan Li, <em>Large Language Diffusion Models</em> (<code>LLaDA</code>), <a href="https://arxiv.org/html/2502.09992v3" target="_blank" rel="noopener">arXiv:2502.09992</a> (2025).</li>
+  <li>Marianne Arriola, Aaron Gokaslan, Justin T. Chiu, Zhihan Yang, Zhixuan Qi, Jiaqi Han, Subham Sekhar Sahoo, and Volodymyr Kuleshov, <em>Block Diffusion: Interpolating Between Autoregressive and Diffusion Language Models</em> (<code>BD3-LMs</code>), <a href="https://arxiv.org/html/2503.09573v2" target="_blank" rel="noopener">arXiv:2503.09573</a> (2025).</li>
+  <li>Yaniv Leviathan, Matan Kalman, and Yossi Matias, <em>Fast Inference from Transformers via Speculative Decoding</em>, <a href="https://arxiv.org/abs/2211.17192" target="_blank" rel="noopener">arXiv:2211.17192</a> (2022).</li>
+  <li>Google Developers Blog, <em>Supercharging LLM Inference on Google TPUs with Diffusion-Style Speculative Decoding</em> (<a href="https://developers.googleblog.com/supercharging-llm-inference-on-google-tpus-achieving-3x-speedups-with-diffusion-style-speculative-decoding/" target="_blank" rel="noopener">Blog</a>).</li>
+  <li>Hao AI Lab, <em>AUP: when Accuracy Meets Parallelism in Diffusion Language Models</em> (<a href="https://haoailab.com/blogs/text-diffusion/" target="_blank" rel="noopener">Blog</a>, 2026).</li>
+  <li><code>ORL</code> Team, <em>On-Policy Residual Learning for Diffusion Language Models</em>, <a href="https://arxiv.org/abs/2610.20687" target="_blank" rel="noopener">arXiv:2610.20687</a> / <a href="https://introspective-diffusion.github.io/orl-dlm/" target="_blank" rel="noopener">Project Page</a> (Oct 2026).</li>
+  <li>Jinjie Ni et al., <em>OpenMoE-2: Sparse Diffusion Language Models</em> (<a href="https://jinjieni.notion.site/OpenMoE-2-Sparse-Diffusion-Language-Models-277d8f03a8668065a4ecd23f23bd6aac" target="_blank" rel="noopener">Author Report</a>, 2025).</li>
+  <li>Jinjie Ni et al., <em>Diffusion Language Models are Super Data Learners</em> (<code>96-epoch</code> repeated-data &amp; sparsity study), <a href="https://arxiv.org/html/2511.03276v1" target="_blank" rel="noopener">arXiv:2511.03276</a> (2025).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Every few months, the same intuition resurfaces: <strong>autoregressive (AR) models emit one token per forward pass, so switching to a Diffusion Language Model (DLM / dLLM) that fills an entire canvas in parallel ought to multiply decoding throughput.</strong></p>
+
+<p>Put <code>LLaDA</code>, <code>Block Diffusion</code>, and <code>EAGLE-3</code> (AR feature-level speculative drafter) / <code>DFlash</code> (block-diffusion speculative decoder) on a GPU profiler, however, and three structural constraints lock together fast. First, global bidirectional attention invalidates exact <code>KV Cache</code> reuse, forcing full-sequence recomputation across passes. Second, unmasking multiple tokens simultaneously predicts a product of marginals rather than a joint distribution, collapsing coherence when step sizes grow. Third, whenever preserving a chosen AR target distribution matters, exact speculative decoding remains tough to beat.</p>
+
+<p>Yet text diffusion is not a dead end. Once you move to <strong>block-causal factorization (Block Diffusion)</strong>, <strong>non-causal Expert Choice MoE routing</strong>, and <strong>extreme multi-epoch data repetition (96 epochs)</strong>, diffusion exposes architectural properties that strictly causal AR models cannot match. Separating the real bottlenecks from the real structural niches clarifies where DLMs stand in late 2026.</p>
+
+<hr>
+
+<h2 id="en-s1">1. Objectives vs. Inference Reality: Why Bidirectional Attention Breaks Exact KV Reuse<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Standard AR pretraining applies teacher forcing along a fixed left-to-right order, keeping every preceding token permanently fixed as context:</p>
+
+<p>$$\mathcal{L}_{\rm AR} = -\sum_i \log p_\theta(x_i \mid x_{&lt;i})$$</p>
+
+<p>Masked diffusion language models such as <strong><code>LLaDA</code></strong> (Nie et al., 2025, <code>arXiv:2502.09992</code>) instead sample a mask ratio $t \sim U(0, 1)$ per sequence, independently mask each token with probability $t$, and minimize the sequence-sum weighted cross-entropy upper bound on expected negative log-likelihood (NLL):</p>
+
+<p>$$\mathbb{E}\!\left[-\frac{1}{t}\sum_{i:\, x_t^i = M} \log p_\theta(x_0^i \mid x_t)\right]$$</p>
+
+<p>Summing over masked positions matches the sequence-level scale of $\mathcal{L}_{\rm AR}$. Pretrained on 2.3T tokens, <code>LLaDA 8B Instruct</code> yields an illuminating clue at inference time (Appendix B.4): <strong>pure global diffusion sampling scores 69.4 on GSM8K and 31.9 on MATH, whereas switching the exact same checkpoint to a semi-autoregressive block sampler reaches 77.5 GSM8K / 42.2 MATH at block width 32 and lifts GSM8K to 78.6 at block width 8.</strong> As the authors note, SFT EOS padding caused the global sampler to terminate early on math tasks; moreover, running a block sampler on LLaDA still lacks Block Diffusion's trained block-causal cache guarantee.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/diffusion-llms-parallel-decoding-ceiling/nie2025-llada-overview.png" alt="Figure 2 from Nie et al. (2025): LLaDA pretraining with independent random masks (a), SFT keeping the prompt unmasked (b), and iterative denoising from a fully masked response with low-confidence remasking (c) (arXiv:2502.09992)." width="1105" height="308" style="aspect-ratio: 1105 / 308;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Figure 2 from Nie et al. (2025): LLaDA pretraining with independent random masks (a), SFT keeping the prompt unmasked (b), and iterative denoising from a fully masked response with low-confidence remasking (c) (<a href="https://arxiv.org/abs/2502.09992" target="_blank" rel="noopener">arXiv:2502.09992</a>).</figcaption>
+</figure>
+
+<p>Even if a global sampler commits multiple tokens per pass, why does wall-clock latency lag behind tokens-per-pass? Follow the key/value projections at any layer $\ell$:</p>
+
+<p>$$K_i^\ell = W_K^\ell h_i^{\ell-1}, \qquad V_i^\ell = W_V^\ell h_i^{\ell-1}$$</p>
+
+<p>Under causal attention, appending new tokens at the end never touches earlier hidden states $h_i^{\ell-1}$, leaving every prior $K_i^\ell, V_i^\ell$ strictly invariant. Under <strong>bidirectional attention</strong>, every token attends to the full canvas. Unmasking—or low-confidence <strong>remasking</strong>—a single position shifts $h_i^{\ell-1}$ across earlier positions, invalidating higher-layer KV tensors <strong>even for prompt and finalized tokens whose token IDs never changed</strong>.</p>
+
+<p>Count the work explicitly: for prompt length $P$, output canvas $G$, and $S$ full denoising passes, dense recomputation processes $S(P+G)$ token positions and performs $O(S(P+G)^2 d)$ attention-score work per layer, while remasking repeatedly re-evaluates candidate positions. Reporting only "tokens committed per pass" hides full-canvas recomputation. Any honest DLM benchmark must separate <strong>(1) committed tokens per pass</strong>, <strong>(2) recomputed token positions</strong>, and <strong>(3) wall-clock time</strong>.</p>
+
+<hr>
+
+<h2 id="en-s2">2. Block Diffusion and What "Noisier Diffusion Gradients" Actually Means<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s2-1">2.1 Block-Causal Factorization: Cached Prefixes With Bidirectional Active Blocks<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>To recover exact prefix caching without abandoning parallel intra-step refinement, Arriola et al. introduced <strong><code>Block Diffusion</code> (<code>BD3-LMs</code>, <code>arXiv:2503.09573</code>)</strong>, factorizing a sequence block by block:</p>
+
+<p>$$p_\theta(x) = \prod_b p_\theta\!\left(x^{(b)} \mid x^{(&lt;b)}\right)$$</p>
+
+<p>Each conditional $p_\theta(x^{(b)} \mid x^{(&lt;b)})$ is a diffusion model over the active block $x^{(b)}$, while finalized prefix blocks $x^{(&lt;b)}$ remain strictly causal.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/diffusion-llms-parallel-decoding-ceiling/arriola2025-block-diffusion.png" alt="Figure 1 from Arriola et al. (2025): contrasting autoregression (high quality, arbitrary length, KV caching, sequential), global diffusion (parallelizable, fixed length, no KV cache), and Block Diffusion (cached causal prefix blocks with parallel intra-block diffusion) (arXiv:2503.09573)." width="1173" height="462" style="aspect-ratio: 1173 / 462;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Figure 1 from Arriola et al. (2025): contrasting autoregression (high quality, arbitrary length, KV caching, sequential), global diffusion (parallelizable, fixed length, no KV cache), and Block Diffusion (cached causal prefix blocks with parallel intra-block diffusion) (<a href="https://arxiv.org/abs/2503.09573" target="_blank" rel="noopener">arXiv:2503.09573</a>).</figcaption>
+</figure>
+
+<p>This factorization splits inference into two distinct regimes:</p>
+
+<ul>
+  <li><strong>Finalized prefix blocks $x^{(&lt;b)}$</strong>: causally protected and <strong>cached exactly</strong> across all future blocks;</li>
+  <li><strong>Active block $x^{(b)}$</strong>: bidirectional within itself, refreshing only $B$ positions per step.</li>
+</ul>
+
+<p>Across $G/B$ equal blocks of width $B$ with $S_b$ passes per block, active-block evaluations drop to $\sum_b S_b B$ (plus prompt prefill and finalized-block cache materialization). In a concrete <code>P=8, G=8</code> toy example, <strong>4 global passes evaluate $4 \times (8 + 8) = \mathbf{64}$ token positions</strong>, whereas <strong>2 blocks of width 4 at 2 passes per block evaluate only $2 \times 2 \times 4 = \mathbf{16}$ active-block positions</strong> (excluding prefill and cache finalization). Two engineering caveats still apply: reading prefix KVs from HBM consumes memory bandwidth every pass, and exact block-causal caching should never be confused with <strong>approximate stale-cache reuse</strong> inside a globally bidirectional model.</p>
+
+<h3 id="en-s2-2">2.2 Law of Total Covariance and <code>B=1</code> Full-Masking Controls<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Block Diffusion also clarifies a frequently repeated training claim—that diffusion models suffer from "noisier gradients" than AR. Decompose the total gradient covariance using the <strong>Law of Total Covariance</strong> for sequence $X$, random time/mask corruption $M$, and stochastic gradient $g$:</p>
+
+<p>$$\operatorname{Cov}(g) = \operatorname{Cov}_X\!\left(\mathbb{E}[g \mid X]\right) + \mathbb{E}_X\!\left[\operatorname{Cov}(g \mid X)\right]$$</p>
+
+<p>AR teacher forcing deterministically evaluates every next-token target on $X$, so $\mathbb{E}_X[\operatorname{Cov}(g \mid X)] = 0$; diffusion adds within-sequence variance via random $t$ and mask sampling $M$ (isolated in Section 5's 4-token check, where subsampling adds 0.25 variance). Crucially, however, for general block sizes $B &gt; 1$, AR and diffusion optimize <strong>different training objectives</strong>—so blaming optimization gaps solely on "noisier gradients" conflates objective mismatch with estimator variance.</p>
+
+<p>To isolate variance properly, <code>Block Diffusion</code> (§4.2, Table 1) tests the <strong><code>B = 1</code> single-token block limit</strong> on <strong>LM1B (16B training tokens)</strong> where expected objectives coincide:</p>
+
+<ul>
+  <li>Standard <code>AR</code> achieves <strong>22.88</strong> test PPL;</li>
+  <li><code>AR</code> with randomized batch size degrades to <strong>24.37</strong>;</li>
+  <li>Ordinary <code>BD3</code> reports a <strong>PPL upper bound <code>&lt;= 25.56</code></strong>;</li>
+  <li>In the tuned <code>B = 1</code> control where the current target is <strong>fully masked with probability 1</strong> (full masking), <code>BD3</code> recovers <strong>22.88</strong>, matching AR! At 328M training tokens, controlling mask sampling dropped <strong>loss-estimator variance</strong> from <strong>1.52 down to 0.11</strong>.</li>
+</ul>
+
+<p>That precision matters: <strong>1.52 -&gt; 0.11 measures loss-estimator variance</strong>, and once estimator variance is controlled via full masking in the <code>B=1</code> limit, BD3 matches AR perplexity directly.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Why Parallel Decoding Collapses—and Where Speculative Decoding Still Owns the Frontier<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s3-1">3.1 Product of Marginals vs. Joint Conditional Dependence<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<p>Even with exact prefix KV caching, parallel unmasking hits a statistical wall inside every step: <strong>simultaneous marginal sampling ignores within-step conditional dependence</strong>.</p>
+
+<p>Predicting $p_\theta(x^i \mid x_t)$ at multiple masked positions and sampling them in parallel assumes $\prod_{i \in S} p_\theta(x^i \mid x_t) \approx p_\theta(x^S \mid x_t)$. Take a minimal distribution where only <code>00</code> and <code>11</code> are valid, each with probability 0.5. Both single-token marginals are perfectly uniform (0.5 for <code>0</code>, 0.5 for <code>1</code>), yet drawing both positions independently produces invalid <code>01</code> or <code>10</code> outputs <strong>50% (0.5)</strong> of the time. Empirically, <code>LLaDA</code>'s fixed $G=256$ sweep (Fig. 5 and App. B.7) tests <strong>32, 64, 128, 256 passes</strong>—committing <strong>8, 4, 2, 1 tokens per pass</strong>—tracing the direct accuracy-vs-parallelism loss as fewer steps force larger parallel jumps.</p>
+
+<h3 id="en-s3-2">3.2 Exact Speculative Decoding vs. <code>ORL</code> and <code>DFlash</code><a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<p>That brings us to the inevitable baseline: <strong>Speculative Decoding (<code>arXiv:2211.17192</code>)</strong>. A fast drafter $q$ proposes $k$ tokens, and the AR target $p$ scores all $k$ prefixes in one parallel pass, accepting each draft token $y$ with probability $\min(1, p(y)/q(y))$ and resampling from normalized $[p - q]_+$ on the first rejection. Under independent constant acceptance probability $a$ across a $k$-token draft, expected progress per verification round (including the bonus/correction token) is:</p>
+
+<p>$$\mathbb{E}[\text{accepted + bonus}] = \sum_{j=0}^{k} a^j$$</p>
+
+<p>For $k=4, a=0.8$, expected progress is <strong>3.3616 tokens per round</strong>, while <strong>mathematically preserving the exact target distribution $p$</strong>. Moreover, DLMs and AR are not mutually exclusive: Google's TPU inference stack pairs <a href="https://developers.googleblog.com/supercharging-llm-inference-on-google-tpus-achieving-3x-speedups-with-diffusion-style-speculative-decoding/" target="_blank" rel="noopener">diffusion-style drafting</a> with an AR verifier for 3x speedups.</p>
+
+<p>So does Speculative Decoding always beat standalone text diffusion? <strong>No—and late-2026 measurements require separating three variables (engine, fidelity, and workload):</strong></p>
+
+<ol>
+  <li><strong>Hao AI Lab evaluation</strong>: In <a href="https://haoailab.com/blogs/text-diffusion/" target="_blank" rel="noopener"><em>AUP: when Accuracy Meets Parallelism in Diffusion Language Models</em></a>, <strong><code>EAGLE-3 + Llama 3.1 8B</code></strong> led the aggregate accuracy–parallelism frontier—but that aggregate plotted <strong>tokens per forward pass</strong>, not wall-clock latency. In Hao AI Lab's separate <strong>GSM8K-CoT (Chain-of-Thought) / H100</strong> timing table, base <code>LLaDA</code> ran at <strong>27.89 tok/s (72.55%)</strong> while <code>Fast-dLLM-LLaDA</code> (KV-cached accelerated dLLM) hit <strong>114.29 tok/s (74.68%)</strong>.</li>
+  <li><strong>October 2026 counterexample — <code>ORL</code> (On-Policy Residual Learning, <code>arXiv:2610.20687</code>)</strong>: On a <strong>single request on one H100</strong> (measuring clean TPS over each setup's own non-length-failing requests, with length failures penalized in accuracy), a Qwen-derived <strong>4B DLM</strong> on <strong><code>dlmrt</code></strong> achieved <strong>1,298 tok/s at 91.03%</strong> (GSM8K/HumanEval average). On <strong><code>vLLM</code></strong>, <strong>relaxed <code>DFlash</code></strong> scored <strong>745.5 (<code>~746</code>) tok/s at 90.76%</strong> (within a <strong>0.5-percentage-point</strong> one-sided tolerance), whereas <strong>target-greedy <code>DFlash</code></strong> (target-argmax verification) delivered <strong>573.3 (<code>~573</code>) tok/s at 93.44%</strong> (Table 13 also lists <strong>93.40%</strong> for <code>Qwen AR</code> and <strong>93.47%</strong> for strict <code>EAGLE-3</code>)—meaning <strong>573.3 tok/s belongs to target-greedy <code>DFlash</code>, not <code>EAGLE-3</code></strong>, while the general distribution-preserving guarantee comes from rejection sampling.</li>
+</ol>
+
+<p>Because engines (<code>dlmrt</code> vs. <code>vLLM</code>), decoders, model sizes, and verification strictness differ, any blanket claim that SpecDec wins wall-clock Pareto frontiers fails against <code>ORL</code> (while a raw latency ranking requires unified timing on matched engines). <strong>What exact Speculative Decoding guarantees algorithmically is exact preservation of the chosen AR target distribution</strong>, whereas dedicated single-stream DLM engines can surpass its raw token rate once strict distribution fidelity is relaxed. Any credible frontier chart should follow this strict checklist:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Hold Fixed Across All Runs</th><th>Publish Per Configuration</th></tr></thead>
+    <tbody>
+      <tr><td>Hardware, numerical precision, prompt set, scoring harness, stopping rules, output cap, concurrency, and warmup; state exact model, engine, decoder, and exact vs. relaxed verification</td><td>Task score with confidence interval, actual output length, Time-to-First-Token (TTFT), end-to-end time per answer, output <code>tok/s</code>, batch throughput, target passes, tokens per pass, draft time, and KV memory; plot <strong>batch 1 and loaded serving separately</strong></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Figure 3 pulls together these two core ceilings—global KV invalidation vs. Block Diffusion's 16 active positions, and marginal parallel collapse vs. the exact-target SpecDec / relaxed <code>ORL</code> frontier split.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 244" role="img" aria-label="Diffusion LLM Tradeoffs: Block KV Caching vs. Parallel Collapse &amp; Frontier Split">
+      <defs>
+      <marker id="h2f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="h2f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="h2f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="h2f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="h2f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="220" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Diffusion LLM Tradeoffs: Block KV Caching vs. Parallel Collapse &amp; Frontier Split</text>
+
+      <rect class="tz-inner" x="22" y="48" width="388" height="172" rx="11"/>
+      <text class="tz-label" x="216" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. Exact KV Reuse (P=8, G=8 Toy)</text>
+      <rect class="tz-node" x="34" y="80" width="364" height="38" rx="7"/>
+      <text class="tz-label" x="216" y="96" text-anchor="middle" font-size="9.5" font-weight="600">Causal AR (left-to-right)</text>
+      <text class="tz-sub" x="216" y="111" text-anchor="middle" font-size="8.6">Prefix KVs remain invariant</text>
+
+      <rect class="tz-warn" x="34" y="124" width="364" height="42" rx="7"/>
+      <text class="tz-warn-text" x="216" y="141" text-anchor="middle" font-size="9.5">Global Bidir DLM (64 eval pos)</text>
+      <text class="tz-sub" x="216" y="158" text-anchor="middle" font-size="8.6">Updating 1 mask invalidates prior KVs</text>
+
+      <rect class="tz-op" x="34" y="172" width="364" height="40" rx="7"/>
+      <text class="tz-op-text" x="216" y="189" text-anchor="middle" font-size="9.5">Block Diffusion (16 active evals)</text>
+      <text class="tz-sub" x="216" y="205" text-anchor="middle" font-size="8.6">Cached causal prefix + bidir active block</text>
+
+      <rect class="tz-inner" x="424" y="48" width="354" height="172" rx="11"/>
+      <text class="tz-label" x="601" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. Parallel Collapse &amp; Serving Frontier</text>
+      <rect class="tz-warn" x="436" y="80" width="330" height="48" rx="7"/>
+      <text class="tz-warn-text" x="601" y="100" text-anchor="middle" font-size="9.4">Support 00 / 11: uniform marginals</text>
+      <text class="tz-sub" x="601" y="118" text-anchor="middle" font-size="8.7">Independent parallel draws miss 50% of steps</text>
+
+      <rect class="tz-node" x="436" y="136" width="330" height="36" rx="7"/>
+      <text class="tz-label" x="601" y="158" text-anchor="middle" font-size="9.2" font-weight="600">Target-greedy DFlash: 573.3 tok/s, 93.44%</text>
+      <rect class="tz-op" x="436" y="178" width="330" height="34" rx="7"/>
+      <text class="tz-op-text" x="601" y="199" text-anchor="middle" font-size="9.0">Native / relaxed 4B DLM: ORL 1,298 vs relaxed 746</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Exact KV reuse across Causal AR, Global DLM, and Block Diffusion alongside parallel collapse and target-greedy DFlash (573.3 tok/s, 93.44%) vs. ORL (1,298) / relaxed (746).</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s4">4. Two Structural Niches Where Diffusion Wins: Non-Causal Expert Choice and 96-Epoch Data Scaling<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>Where do diffusion models gain genuine structural leverage over AR rather than fighting on AR's home turf? Two mechanisms stand out.</p>
+
+<h3 id="en-s4-1">4.1 Non-Causal Expert Choice Routing (<code>OpenMoE2</code>)<a class="heading-anchor" href="#en-s4-1" aria-label="Copy section link">#</a></h3>
+
+<p>In <strong>Expert Choice (EC)</strong> MoE, each expert $e$ selects its top-$C$ tokens directly:</p>
+
+<p>$$I_e = \operatorname{TopC}_i\, s_{ie}$$</p>
+
+<p>Every expert receives identical capacity, eliminating token-dropping skew (though individual tokens may hit zero or multiple experts). <strong>AR models cannot safely apply sequence-level EC during training</strong>: if token 5 enters $I_e$ by outscoring token 100, changing token 100 can displace token 5 from $I_e$—leaking future information even inside a causally masked attention stack.</p>
+
+<p>A DLM routes bidirectionally over its <strong>observed corrupted canvas $x_t$</strong> during both training and inference, making non-causal Expert Choice naturally compatible. <a href="https://jinjieni.notion.site/OpenMoE-2-Sparse-Diffusion-Language-Models-277d8f03a8668065a4ecd23f23bd6aac" target="_blank" rel="noopener"><strong><code>OpenMoE2</code></strong></a> explores this design (default ablation: <strong>8B total / 1.7B active / 66 experts including 2 shared</strong>). Still, keep two constraints visible: batch-level EC couples different user sequences together unless scoped per sequence, and the widely cited <strong>~20% throughput gain</strong> was an <strong>author estimate derived from <code>OLMoE</code></strong> (AllenAI's open MoE baseline) rather than a strict <code>OpenMoE2</code> wall-clock benchmark.</p>
+
+<h3 id="en-s4-2">4.2 Repeated-Data Scaling Across 96 Epochs (<code>arXiv:2511.03276</code>)<a class="heading-anchor" href="#en-s4-2" aria-label="Copy section link">#</a></h3>
+
+<p>In §3.5 of <em>Diffusion Language Models are Super Data Learners</em> (<code>arXiv:2511.03276</code>), Ni et al. train dense and sparse models on <strong>1B unique tokens repeated for 96 epochs</strong> (<strong>96 epochs</strong>, not 100), comparing <code>1B dense</code>, <code>8B dense</code>, and <code>8B-A1B MoE</code> (matching <code>1B</code> on active parameters and <code>8B</code> on total capacity).</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/diffusion-llms-parallel-decoding-ceiling/ni2025-dlm-sparsity-96e.png" alt="Figure 4 from Ni et al. (2025): training on 1B unique tokens for 96 epochs shows AR models inverting to 1B dense &gt; 8B dense &gt; 8B-A1B MoE on HellaSwag, MMLU Val, and Validation Loss, whereas Diffusion models retain 8B dense &gt; 8B-A1B MoE &gt; 1B dense scaling (arXiv:2511.03276)." width="1075" height="975" style="aspect-ratio: 1075 / 975;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 4</strong>: Figure 4 from Ni et al. (2025): training on 1B unique tokens for 96 epochs shows AR models inverting to 1B dense &gt; 8B dense &gt; 8B-A1B MoE on HellaSwag, MMLU Val, and Validation Loss, whereas Diffusion models retain 8B dense &gt; 8B-A1B MoE &gt; 1B dense scaling (<a href="https://arxiv.org/abs/2511.03276" target="_blank" rel="noopener">arXiv:2511.03276</a>).</figcaption>
+</figure>
+
+<p>Using <code>&gt;</code> to denote <strong>better evaluation performance</strong>, the two paradigms invert sharply:</p>
+
+<ul>
+  <li><strong>AR</strong>: <code>1B dense &gt; 8B dense &gt; 8B-A1B MoE</code></li>
+  <li><strong>Diffusion</strong>: broadly <code>8B dense &gt; 8B-A1B MoE &gt; 1B dense</code></li>
+</ul>
+
+<p>Why the reversal? Under 96 passes over 1B tokens, AR sees identical left-to-right next-token targets every epoch, allowing larger total-parameter models (especially sparse <code>8B-A1B MoE</code>) to overfit and degrade on held-out evaluation. Diffusion samples fresh mask ratios $t \sim U(0,1)$ and mask subsets every epoch, turning repetition into combinatoric conditional sub-tasks so larger capacity (<code>8B dense</code>, followed by <code>8B-A1B MoE</code>) keeps translating into higher evaluation accuracy. This ordering reflects held-out evaluation accuracy directly rather than an unmeasured train–validation gap ranking.</p>
+
+<hr>
+
+<h2 id="en-s5">5. Executable Verification of the Four Core Mechanisms<a class="heading-anchor" href="#en-s5" aria-label="Copy section link">#</a></h2>
+
+<p>The Python check below verifies all four core mechanics: 0.25 subsampling variance, 0.5 marginal failure, 3.3616 SpecDec progress, and a <strong>two-layer toy self-attention KV cache test (<code>P=8, G=8, B=4</code>)</strong> that genuinely caches and reuses <code>K_prefix / V_prefix</code> states: perturbing token 12 leaves layer-1/2 prefix KVs invariant under causal AR and block-causal diffusion (matching full recomputation using <code>16</code> actual cached suffix query steps instead of <code>32</code>), while shifting layer-2 prefix KVs under global bidirectional attention (breaking stale-cache reuse and forcing <code>32</code> full-recompute query steps). Separately, it checks the Section 2.1 analytical schedule counts—<strong>64 full-canvas positions</strong> (<code>4 × 16</code>) vs. <strong>16 active-block positions</strong> (<code>2 × 2 × 4</code>, excluding prefill and cache materialization)—without assigning the block schedule's 16 to causal AR:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Check</th><th>Setup</th><th>Target</th></tr></thead>
+    <tbody>
+      <tr><td>Subsampling variance</td><td>4 grads = 1, $t=1/2$</td><td>Mean 1, variance <strong>0.25</strong></td></tr>
+      <tr><td>Marginal collapse</td><td>Valid <code>{00, 11}</code> at 0.5</td><td>Independent failure <strong>0.5</strong></td></tr>
+      <tr><td>SpecDec progress</td><td>$k=4, a=0.8$</td><td><strong>3.3616</strong> tokens/round</td></tr>
+      <tr><td>2-layer KV cache test</td><td>Perturb token 12 <span class="math-paren">($P=8, G=8$)</span></td><td>Cached causal/block match full recompute (<code>16</code> vs <code>32</code> query steps); bidir drifts; analytical <code>64</code> vs <code>16</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">from</span> itertools <span class="tok-kw">import</span> product
+<span class="tok-kw">from</span> <span class="tok-bi">math</span> <span class="tok-kw">import</span> exp, isclose
+<span class="tok-kw">from</span> statistics <span class="tok-kw">import</span> mean, pvariance
+
+masks = <span class="tok-bi">list</span>(product((<span class="tok-num">0</span>, <span class="tok-num">1</span>), repeat=<span class="tok-num">4</span>))
+grads = [<span class="tok-bi">sum</span>(m) / (<span class="tok-num">4</span> * <span class="tok-num">0.5</span>) <span class="tok-kw">for</span> m <span class="tok-kw">in</span> masks]
+<span class="tok-kw">assert</span> (mean(grads), pvariance(grads)) == (<span class="tok-num">1</span>, <span class="tok-num">0.25</span>)
+
+pairs = <span class="tok-bi">list</span>(product((<span class="tok-num">0</span>, <span class="tok-num">1</span>), repeat=<span class="tok-num">2</span>))
+<span class="tok-kw">assert</span> <span class="tok-bi">sum</span>(a != b <span class="tok-kw">for</span> a, b <span class="tok-kw">in</span> pairs) / <span class="tok-num">4</span> == <span class="tok-num">0.5</span>
+progress = <span class="tok-bi">sum</span>(<span class="tok-num">0.8</span> ** j <span class="tok-kw">for</span> j <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">5</span>))
+<span class="tok-kw">assert</span> isclose(progress, <span class="tok-num">3.3616</span>)
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">run_2layer</span>(x, mode, k_pref=<span class="tok-kw">None</span>, v_pref=<span class="tok-kw">None</span>):
+    h, pref_k, pref_v, q_steps = x[:], [], [], <span class="tok-num">0</span>
+    <span class="tok-kw">for</span> layer <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">2</span>):
+        <span class="tok-kw">if</span> k_pref <span class="tok-kw">is</span> <span class="tok-kw">None</span>:
+            k_all, v_all, q_range = h[:], h[:], <span class="tok-bi">range</span>(<span class="tok-bi">len</span>(h))
+        <span class="tok-kw">else</span>:
+            k_all = k_pref[layer] + h[<span class="tok-num">8</span>:]
+            v_all = v_pref[layer] + h[<span class="tok-num">8</span>:]
+            q_range = <span class="tok-bi">range</span>(<span class="tok-num">8</span>, <span class="tok-bi">len</span>(h))
+        pref_k.append(k_all[:<span class="tok-num">8</span>])
+        pref_v.append(v_all[:<span class="tok-num">8</span>])
+        nxt = h[:<span class="tok-num">8</span>] <span class="tok-kw">if</span> k_pref <span class="tok-kw">is</span> <span class="tok-kw">not</span> <span class="tok-kw">None</span> <span class="tok-kw">else</span> []
+        <span class="tok-kw">for</span> i <span class="tok-kw">in</span> q_range:
+            q_steps += <span class="tok-num">1</span>
+            ks = [j <span class="tok-kw">for</span> j <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-bi">len</span>(h)) <span class="tok-kw">if</span> mode == <span class="tok-str">&quot;bidir&quot;</span> <span class="tok-kw">or</span>
+                  j &lt;= i <span class="tok-kw">or</span> (mode == <span class="tok-str">&quot;block&quot;</span> <span class="tok-kw">and</span> i // <span class="tok-num">4</span> == j // <span class="tok-num">4</span>)]
+            ws = [exp(h[i] * k_all[j]) <span class="tok-kw">for</span> j <span class="tok-kw">in</span> ks]
+            nxt.append(<span class="tok-bi">sum</span>(w * v_all[j] <span class="tok-kw">for</span> w, j <span class="tok-kw">in</span> <span class="tok-bi">zip</span>(ws, ks))
+                       / <span class="tok-bi">sum</span>(ws))
+        h = nxt
+    <span class="tok-kw">return</span> h, pref_k, pref_v, q_steps
+
+
+x0 = [<span class="tok-num">0.1</span> * (i + <span class="tok-num">1</span>) <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">16</span>)]
+x1 = x0[:<span class="tok-num">12</span>] + [<span class="tok-num">0.95</span>] + x0[<span class="tok-num">13</span>:]
+<span class="tok-kw">for</span> mode, want_same <span class="tok-kw">in</span> [
+    (<span class="tok-str">&quot;causal&quot;</span>, <span class="tok-kw">True</span>), (<span class="tok-str">&quot;block&quot;</span>, <span class="tok-kw">True</span>), (<span class="tok-str">&quot;bidir&quot;</span>, <span class="tok-kw">False</span>)
+]:
+    _, kp0, vp0, ev_full = run_2layer(x0, mode)
+    out1, kp1, _, ev_re = run_2layer(x1, mode)
+    out_c, _, _, ev_cache = run_2layer(x1, mode, kp0, vp0)
+    same_pref = <span class="tok-bi">all</span>(isclose(a, b) <span class="tok-kw">for</span> a, b <span class="tok-kw">in</span> <span class="tok-bi">zip</span>(kp0[<span class="tok-num">1</span>], kp1[<span class="tok-num">1</span>]))
+    same_out = <span class="tok-bi">all</span>(isclose(a, b) <span class="tok-kw">for</span> a, b <span class="tok-kw">in</span> <span class="tok-bi">zip</span>(out1[<span class="tok-num">8</span>:],
+                                                  out_c[<span class="tok-num">8</span>:]))
+    <span class="tok-kw">assert</span> ev_full == <span class="tok-num">32</span> <span class="tok-kw">and</span> ev_re == <span class="tok-num">32</span> <span class="tok-kw">and</span> ev_cache == <span class="tok-num">16</span>
+    <span class="tok-kw">assert</span> same_pref <span class="tok-kw">is</span> want_same <span class="tok-kw">and</span> same_out <span class="tok-kw">is</span> want_same
+
+<span class="tok-com"># Analytical Sec 2.1 schedule counts (excl. prefill) != causal AR</span>
+<span class="tok-kw">assert</span> <span class="tok-num">4</span> * (<span class="tok-num">8</span> + <span class="tok-num">8</span>) == <span class="tok-num">64</span> <span class="tok-kw">and</span> <span class="tok-num">2</span> * <span class="tok-num">2</span> * <span class="tok-num">4</span> == <span class="tok-num">16</span>
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;All 4 dLLM + 2-layer KV cache checks passed.&quot;</span>)</code></pre>
+</div>
+
+<p>Taken together, the practical verdict for late 2026 is straightforward: <strong>if you must preserve a flagship AR model's exact sampling distribution, exact Speculative Decoding preserves that target distribution mathematically; text diffusion earns its keep when you relax strict AR distribution matching via Block Diffusion (<code>BD3-LMs</code>), exploit bidirectional non-causal routing (<code>OpenMoE2</code>), or train high-capacity models over heavily repeated data budgets (96 epochs).</strong></p>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Shen Nie, Fengqi Zhu, Zebin You, Xiaolu Zhang, Jingyang Ou, Jun Hu, Jun Zhou, Yankai Lin, Ji-Rong Wen, and Chongxuan Li, <em>Large Language Diffusion Models</em> (<code>LLaDA</code>), <a href="https://arxiv.org/html/2502.09992v3" target="_blank" rel="noopener">arXiv:2502.09992</a> (2025).</li>
+  <li>Marianne Arriola, Aaron Gokaslan, Justin T. Chiu, Zhihan Yang, Zhixuan Qi, Jiaqi Han, Subham Sekhar Sahoo, and Volodymyr Kuleshov, <em>Block Diffusion: Interpolating Between Autoregressive and Diffusion Language Models</em> (<code>BD3-LMs</code>), <a href="https://arxiv.org/html/2503.09573v2" target="_blank" rel="noopener">arXiv:2503.09573</a> (2025).</li>
+  <li>Yaniv Leviathan, Matan Kalman, and Yossi Matias, <em>Fast Inference from Transformers via Speculative Decoding</em>, <a href="https://arxiv.org/abs/2211.17192" target="_blank" rel="noopener">arXiv:2211.17192</a> (2022).</li>
+  <li>Google Developers Blog, <em>Supercharging LLM Inference on Google TPUs with Diffusion-Style Speculative Decoding</em> (<a href="https://developers.googleblog.com/supercharging-llm-inference-on-google-tpus-achieving-3x-speedups-with-diffusion-style-speculative-decoding/" target="_blank" rel="noopener">Blog</a>).</li>
+  <li>Hao AI Lab, <em>AUP: when Accuracy Meets Parallelism in Diffusion Language Models</em> (<a href="https://haoailab.com/blogs/text-diffusion/" target="_blank" rel="noopener">Blog</a>, 2026).</li>
+  <li><code>ORL</code> Team, <em>On-Policy Residual Learning for Diffusion Language Models</em>, <a href="https://arxiv.org/abs/2610.20687" target="_blank" rel="noopener">arXiv:2610.20687</a> / <a href="https://introspective-diffusion.github.io/orl-dlm/" target="_blank" rel="noopener">Project Page</a> (Oct 2026).</li>
+  <li>Jinjie Ni et al., <em>OpenMoE-2: Sparse Diffusion Language Models</em> (<a href="https://jinjieni.notion.site/OpenMoE-2-Sparse-Diffusion-Language-Models-277d8f03a8668065a4ecd23f23bd6aac" target="_blank" rel="noopener">Author Report</a>, 2025).</li>
+  <li>Jinjie Ni et al., <em>Diffusion Language Models are Super Data Learners</em> (<code>96-epoch</code> repeated-data &amp; sparsity study), <a href="https://arxiv.org/html/2511.03276v1" target="_blank" rel="noopener">arXiv:2511.03276</a> (2025).</li>
+</ol>
+  </article>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026diffusionllmsparal,
+  title  = {{Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/diffusion-llms-parallel-decoding-ceiling/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '扩散语言模型为什么难跨出高吞吐：KV 失效、平行谬误与 Block Diffusion', en: 'Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion' };
+    var pills = { zh: '注意力与 RoPE', en: 'Attention & RoPE' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Attention%20%26%20RoPE&lang=zh', en: '../../?cat=llm-arch&topic=Attention%20%26%20RoPE' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261206b" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261206b" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206g" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206g" defer></script>
   <title>How to Fold MoE Layers Without Collapsing Training or Doubling KV Cache: Relay, Two-Loop Limits, and Terminal Sharing · Feiyang Liu</title>
   <meta name="description" content="How CoE cuts resident VRAM inside MoE layers, Loopie 600B reversal, GLM-5.4 middle folding, and Terminal KV / LoopKV compression.">
   <meta name="author" content="Feiyang Liu">
@@ -41,8 +41,8 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206b">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "How to Fold MoE Layers Without Collapsing Training or Doubling KV Cache: Relay, Two-Loop Limits, and Terminal Sharing", "alternativeHeadline": "循环 MoE 怎么折叠才不会训崩或撑爆 KV：层内接力、轮次上限与末轮缓存共享", "description": "Why Chain-of-Experts cuts resident VRAM inside an MoE layer, why Layer-Loop (AABBCC) reverses past 600B tokens while running into the two-loop ceiling, how GLM-5.4 folds its middle 28 layers via CPT, and how Terminal KV Sharing and LoopKV collapse recurrent KV bloat.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/looped-moe-topologies-coe-loopie-glm54/"}, "image": ["https://zaychikliu.github.io/assets/img/og/looped-moe-topologies-coe-loopie-glm54.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["LoopLM", "MoE", "CoE", "KV Cache", "GLM-5.4"]}</script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206g">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "How to Fold MoE Layers Without Collapsing Training or Doubling KV Cache: Relay, Two-Loop Limits, and Terminal Sharing", "alternativeHeadline": "循环 MoE 怎么折叠才不会训崩或撑爆 KV：层内接力、轮次上限与末轮缓存共享", "description": "Why Chain-of-Experts cuts resident VRAM inside an MoE layer while incurring C serial dispatch/combine rounds. Loopie-20B overtook the authors' Qwen3-like 30B-A3B reproduction after roughly 600B tokens; at fixed microbatch its activation proxy was 0.633x, and doubling the microbatch enabled the measured step-time match, while GLM-5.4 folds 28 middle layers via CPT (+0.0128% middle-stack slots at W=128) and Terminal KV Sharing / LoopKV collapse recurrent KV bloat.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/looped-moe-topologies-coe-loopie-glm54/"}, "image": ["https://zaychikliu.github.io/assets/img/og/looped-moe-topologies-coe-loopie-glm54.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["LoopLM", "MoE", "CoE", "KV Cache", "GLM-5.4"]}</script>
 </head>
 <body>
 <main class="page">
@@ -57,41 +57,51 @@
       </div>
     </div>
     <h1 id="post-title">How to Fold MoE Layers Without Collapsing Training or Doubling KV Cache: Relay, Two-Loop Limits, and Terminal Sharing</h1>
-    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="" data-updated-zh="" data-read-en="8 min read" data-read-zh="约 11 分钟"><time datetime="2026-12-06">6 December 2026</time> · 8 min read</p>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="" data-updated-zh="" data-read-en="15 min read" data-read-zh="约 18 分钟"><time datetime="2026-12-06">6 December 2026</time> · 15 min read</p>
     <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=LoopLM" data-tag="LoopLM">#LoopLM</a> <a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a> <a class="post-tag-pill" href="../../?tag=CoE" data-tag="CoE">#CoE</a> <a class="post-tag-pill" href="../../?tag=KV%20Cache" data-tag="KV Cache">#KV Cache</a> <a class="post-tag-pill" href="../../?tag=GLM-5.4" data-tag="GLM-5.4">#GLM-5.4</a></div>
     <aside class="tldr-card" lang="en" data-lang-content="en">
     <div class="tldr-head">Key Takeaways (TL;DR)</div>
     <ul>
-      <li>CoE replaces physical layer stacking with C sequential in-layer expert rounds, saving static VRAM and attention KV at the cost of C All-to-All barriers.</li>
-      <li>Loopie crosses over past 600B tokens in AABBCC mode, LOOM/OrbitLM fix multi-pass drift and gate collapse, yet frontier deployments cluster at Loop &lt;= 2 (GLM-5.4 26+28x2+24).</li>
-      <li>Terminal KV Sharing (2.19x speedup), Done Right II fixed points, LLA (32x), and LoopKV (-35% vs KIVI-4) tame recurrent decoding cache bloat.</li>
+      <li>CoE replaces parallel layer stacking with C sequential in-layer expert rounds, saving core static VRAM at the cost of C serial All-to-All rounds (alpha+beta S -&gt; C alpha+beta S) and an Attention-blind dark room.</li>
+      <li>Loopie-20B overtakes non-looped Qwen3-30B-A3B past 600B via 0.633x same-microbatch activation estimates, while GLM-5.4 CPT-folds 26+28x2+24 layers (+0.0128% middle-stack slots at W=128, +0.4096% at W=4096).</li>
+      <li>Terminal KV Sharing (TML-d24 1.89x end-to-end speedup), LLA (Huginn-3.5B 32x KV cut), and LoopKV (16K serving goodput) tame recurrent decoding cache bloat.</li>
     </ul>
   </aside>
     <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
     <div class="tldr-head">核心结论（TL;DR）</div>
     <ul>
-      <li><code>CoE</code> 将平行路由改为单层内部 <code>C</code> 轮串行接力，在不增加层数与 KV 槽位下压缩静态专家显存（代价为 <code>C</code> 次 <code>All-to-All</code>）。</li>
-      <li><code>Loopie</code> 在 <code>600B</code> 后验证 <code>AABBCC</code> 反超，<code>LOOM</code> / <code>OrbitLM</code> 修正三轮后塌缩与门控失稳，业界实战仍聚敛于 <code>Loop &lt;= 2</code> 与 <code>GLM-5.4</code> 中段折叠。</li>
-      <li><code>Terminal KV Sharing</code>、<code>Done Right II</code> 正交注入、<code>LLA</code> (<code>32x</code>) 与 <code>LoopKV</code>（比 <code>KIVI-4</code> 省 <code>35%</code>）压平循环解码 KV 膨胀。</li>
+      <li><code>CoE</code> 将平行路由改为单层内部 <code>C</code> 轮串行接力，省下静态核心专家显存，却带来层内无法重读上下文与 <code>C</code> 轮串行调度/通信代价（<code>α+βS → Cα+βS</code>）。</li>
+      <li><code>Loopie-20B</code> 在 <code>600B</code> 后凭同微批 <code>0.633x</code> 激活估算追平非循环 <code>Qwen3-30B-A3B</code>；<code>GLM-5.4</code> CPT 折叠 <code>26+28x2+24</code>（<code>W=128</code> 中段槽位 <code>+0.0128%</code>，假想 <code>W=4096</code> 为 <code>+0.4096%</code>）。</li>
+      <li><code>Terminal KV Sharing</code>（<code>TML-d24</code> <code>613-&gt;280 ms</code>、<code>1.89x</code> 端到端提速）、<code>LLA</code> (<code>Huginn-3.5B</code> <code>32x</code>) 与 <code>LoopKV</code>（<code>16K</code> 有效吞吐压平）化解解码缓存膨胀。</li>
     </ul>
   </aside>
   </header>
 
   <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
-      <li><a href="#zh-s1">1. 为什么 CoE 可以省显存？层内专家接力 vs. 堆物理层数</a></li>
-      <li><a href="#zh-s2">2. 折叠方向之争：ABCABC vs. AABBCC 与 Loop = 2 天花板</a></li>
-      <li><a href="#zh-s3">3. 工业界折中样本：GLM-5.4 的中段折叠与一线实测反差</a></li>
-      <li><a href="#zh-s4">4. 最大隐性税单：KV Cache 翻倍与 Terminal KV / LoopKV 破局</a></li>
-      <li><a href="#zh-s5">参考资料</a></li>
+      <li><a href="#zh-s1">1. 为什么 CoE 可以省显存？层内专家接力 vs. 没有 Attention 的“黑屋子”</a></li>
+      <li><a href="#zh-s2">2. 折叠方向之争：ABCABC vs. AABBCC 与 Loopie-20B 对标 Qwen3-30B 的 600B 交叉</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 一场汽车工厂排程：为什么 ABCABC 难倒流水线并行、AABBCC 却能砍半 HBM 访存？</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Loopie (arXiv:2607.16051) 的 600B 相变：为什么长跑下层内循环能反超非循环基线？</a></li>
+      <li><a href="#zh-s3">3. 工业级折中样本：GLM-5.4 的中段折叠、进入 Layer 55 算例与大思考假设</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 渐进门控冷启动：进入第 55 层（L54 -&gt; L55 接口）数值演练</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 1,000,000 上下文混合 KV：区分假设 W=4,096 与公开架构图 W=128</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 一线实测反差：85 分钟“大思考”现象与候选假说</a></li>
+      <li><a href="#zh-s4">4. 解码压舱石：Terminal KV Sharing、LLA 与 LoopKV 的精确边界</a></li>
+      <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
   <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
-      <li><a href="#en-s1">1. Why CoE Saves VRAM: In-Layer Relay vs. Stacking Physical Layers</a></li>
-      <li><a href="#en-s2">2. Folding Direction: ABCABC vs. AABBCC and the Two-Loop Ceiling</a></li>
-      <li><a href="#en-s3">3. Industrial Field Report: GLM-5.4 CPT Folding vs. Real Coding Tasks</a></li>
-      <li><a href="#en-s4">4. The Hidden Memory Bill: Halting KV Bloat via Terminal KV and LoopKV</a></li>
+      <li><a href="#en-s1">1. Why CoE Saves VRAM: In-Layer Relay vs. FFN Without Attention</a></li>
+      <li><a href="#en-s2">2. Folding Direction: ABCABC vs. AABBCC and Loopie-20B&#x27;s 600B Crossover vs. Qwen3-30B</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Car-Factory Scheduling &amp; 80 GB Warehouse vs. 50 MB L2 Cutting Board</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Why Loopie (arXiv:2607.16051) Flips Past 600B Tokens</a></li>
+      <li><a href="#en-s3">3. Industrial Field Case: GLM-5.4 Middle Folding, Layer-55 Interface, and &quot;Marathon Thinking&quot;</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Progressive Gating at the Interface Entering Layer 55 (Illustrative Trace)</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 1,000,000-Context Hybrid KV: Hypothetical W=4,096 vs. Released W=128</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Field Contrast: The 85-Minute Run and Possible Explanations</a></li>
+      <li><a href="#en-s4">4. Decoding Compressors: Terminal KV Sharing, LLA, and LoopKV</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </nav>
@@ -99,98 +109,193 @@
   <details class="toc toc-inline" data-lang-content="zh" hidden>
     <summary>目录</summary>
     <ol>
-      <li><a href="#zh-s1">1. 为什么 CoE 可以省显存？层内专家接力 vs. 堆物理层数</a></li>
-      <li><a href="#zh-s2">2. 折叠方向之争：ABCABC vs. AABBCC 与 Loop = 2 天花板</a></li>
-      <li><a href="#zh-s3">3. 工业界折中样本：GLM-5.4 的中段折叠与一线实测反差</a></li>
-      <li><a href="#zh-s4">4. 最大隐性税单：KV Cache 翻倍与 Terminal KV / LoopKV 破局</a></li>
-      <li><a href="#zh-s5">参考资料</a></li>
+      <li><a href="#zh-s1">1. 为什么 CoE 可以省显存？层内专家接力 vs. 没有 Attention 的“黑屋子”</a></li>
+      <li><a href="#zh-s2">2. 折叠方向之争：ABCABC vs. AABBCC 与 Loopie-20B 对标 Qwen3-30B 的 600B 交叉</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 一场汽车工厂排程：为什么 ABCABC 难倒流水线并行、AABBCC 却能砍半 HBM 访存？</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Loopie (arXiv:2607.16051) 的 600B 相变：为什么长跑下层内循环能反超非循环基线？</a></li>
+      <li><a href="#zh-s3">3. 工业级折中样本：GLM-5.4 的中段折叠、进入 Layer 55 算例与大思考假设</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 渐进门控冷启动：进入第 55 层（L54 -&gt; L55 接口）数值演练</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 1,000,000 上下文混合 KV：区分假设 W=4,096 与公开架构图 W=128</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 一线实测反差：85 分钟“大思考”现象与候选假说</a></li>
+      <li><a href="#zh-s4">4. 解码压舱石：Terminal KV Sharing、LLA 与 LoopKV 的精确边界</a></li>
+      <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
   <details class="toc toc-inline" data-lang-content="en">
     <summary>Contents</summary>
     <ol>
-      <li><a href="#en-s1">1. Why CoE Saves VRAM: In-Layer Relay vs. Stacking Physical Layers</a></li>
-      <li><a href="#en-s2">2. Folding Direction: ABCABC vs. AABBCC and the Two-Loop Ceiling</a></li>
-      <li><a href="#en-s3">3. Industrial Field Report: GLM-5.4 CPT Folding vs. Real Coding Tasks</a></li>
-      <li><a href="#en-s4">4. The Hidden Memory Bill: Halting KV Bloat via Terminal KV and LoopKV</a></li>
+      <li><a href="#en-s1">1. Why CoE Saves VRAM: In-Layer Relay vs. FFN Without Attention</a></li>
+      <li><a href="#en-s2">2. Folding Direction: ABCABC vs. AABBCC and Loopie-20B&#x27;s 600B Crossover vs. Qwen3-30B</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Car-Factory Scheduling &amp; 80 GB Warehouse vs. 50 MB L2 Cutting Board</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Why Loopie (arXiv:2607.16051) Flips Past 600B Tokens</a></li>
+      <li><a href="#en-s3">3. Industrial Field Case: GLM-5.4 Middle Folding, Layer-55 Interface, and &quot;Marathon Thinking&quot;</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Progressive Gating at the Interface Entering Layer 55 (Illustrative Trace)</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 1,000,000-Context Hybrid KV: Hypothetical W=4,096 vs. Released W=128</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Field Contrast: The 85-Minute Run and Possible Explanations</a></li>
+      <li><a href="#en-s4">4. Decoding Compressors: Terminal KV Sharing, LLA, and LoopKV</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>循环结构一旦和稀疏专家（MoE）以及超大规模预训练结合，问题很快会从“理论上能不能深算”，收敛到两个非常具体的问题：<strong>第一，权重究竟怎么折叠，是把同一组层顺序执行（<code>ABCABC</code>），还是在单层内部就地重复（<code>AABBCC</code>）？第二，有效深度翻倍之后，跟着暴涨的 KV Cache 与每步额外耗时，到底该怎么压回去？</strong></p>
+<p>把权重复用放进稀疏专家（MoE）架构，表面看像是稳赚不赔的买卖：既然普通 Transformer 叠 <code>48</code> 层或 <code>78</code> 层太占显存，把中间段权重重复跑 <code>2</code> 遍、<code>3</code> 遍似乎就能白得双倍深度。可真正把循环搬上大规模稀疏 MoE 集群之后，工程团队立刻会撞上两道非常现实、甚至彼此打架的难题。</p>
 
-<p>从单层内部的多轮路由接力 <code>CoE</code>，到约 600B 词元后出现相变的 <code>Loopie</code> 与 <code>Loop &lt;= 2</code> 天花板，再到工业级 <code>GLM-5.4</code> 的中段 28 层折叠与免重训 <code>Terminal KV Sharing</code>、<code>LoopKV</code>，过去一年的实验把折叠拓扑与缓存边界算得清清楚楚。</p>
+<p><strong>第一道难题是“往哪儿折叠”</strong>：到底是在单层 FFN（前馈网络）内部让专家接力计算（<code>CoE</code>），还是把整串层打包轮替重跑（<code>ABCABC</code>），抑或是让同一层自己连续跑两遍（<code>AABBCC</code>）？<strong>第二道难题是“怎么压住隐性税单”</strong>：被循环的中间核心段静态权重可压缩 $K\times$（若计入非共享的头尾权重 $U$ 与核心权重 $C$，相对等有效深度不共享全网的整网压缩比为 $(U + KC)/(U + C)$），可只要有效层数翻倍，长上下文的 KV Cache（键值缓存）占用、HBM（高带宽显存）重复搬运带宽以及思考步长放缓，全都会顺势膨胀回来。</p>
 
-<hr>
-
-<h2 id="zh-s1">1. 为什么 CoE 可以省显存？层内专家接力 vs. 堆物理层数<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
-
-<p>在标准 MoE 里，某一层同时从 $E$ 个平行专家中路由 Top-$K$ 个并求和输出——所有被选中的专家彼此独立计算，互不知晓对方的中间状态。如果你想获得双倍或 $C$ 倍的非线性专家组合深度，传统做法只能物理上多堆 $C$ 层，静态专家权重和与之配套的注意力层、KV Cache 随之成倍膨胀。</p>
-
-<p>Wang 等人（2025）在 <strong>Chain-of-Experts</strong>（<code>CoE</code>, <code>arXiv:2506.18945</code>）中把顺序依赖直接塞进了单层 FFN 内部：不再一次性并行启动 $K$ 个专家，而是在同一层里让词元连续经过 $C$ 轮迭代；每一轮设置独立的小路由器，从同一份物理专家池里只挑选 $K / C$ 个专家，并将本轮输出立刻作为下一轮的输入特征继续重路由：</p>
-
-<p>$$h^{(c)} = h^{(c-1)} + \sum_{e \in \text{Top-}(K/C)\!\left(r^{(c)}(h^{(c-1)})\right)} g_e^{(c)}\!\left(h^{(c-1)}\right) \mathrm{FFN}_e\!\left(h^{(c-1)}\right)$$</p>
-
-<figure class="tb-figure tb-paper-fig">
-  <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/wang2025-coe-relay.png" alt="原论文图（Wang et al., 2025, Fig. 1）：标准并行 MoE 路由与 Chain-of-Experts 在单层内通过多轮独立路由器连续接力专家（arXiv:2506.18945）。" width="1400" height="634" style="aspect-ratio: 1400 / 634;" loading="eager" decoding="async">
-    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
-  </div>
-  <figcaption><strong>图 1</strong>：标准并行 MoE 路由与 Chain-of-Experts 在单层内通过多轮独立路由器连续接力专家（<a href="https://arxiv.org/abs/2506.18945" target="_blank" rel="noopener">arXiv:2506.18945</a>）。（原论文 Wang et al., 2025, Fig. 1）</figcaption>
-</figure>
-
-<p><strong>这恰恰解释了为什么 CoE 能够直接省显存。</strong></p>
-
-<ol>
-  <li><strong>用同一份权重池换出指数级组合路径与深层表达</strong>：把 <code>K=4</code> 并行改成 <code>C=2</code> 轮、每轮 <code>top-2</code> 顺序接力，单 token 的 FFN 活跃 FLOPs 并没有变多，但有效计算图却能以固定权重容量模拟原本需要额外加深 MoE 层数才能拿到的跨专家组合推理能力（原论文在数学推理任务上把同算力验证集损失从 <code>1.20</code> 降至 <code>1.12</code>）。省掉额外堆出来的 MoE 物理层数与整套辅助层，就直接砍掉了权重显存占用。</li>
-  <li><strong>只折叠 FFN 接力不复制 Attention KV</strong>：物理加倍网络层数必然同时增加 Attention 层数，连带线性推高长上下文解码的 KV Cache 显存；而把串联深度做进单层 <code>CoE</code> 内部时，Attention 计数和 KV 槽位完全维持 <code>1×</code> 原生预算，不会像跨整层全循环那样引发 KV 成倍膨胀。</li>
-  <li><strong>代价是把通信串行化</strong>：省出静态权重与 KV 显存的同时，同一层原本 1 次 EP <code>All-to-All</code> 被拆成 $C$ 次串行通信屏障；当 batch 较小且跨节点延迟高时，通信往返延迟会反过来成为新瓶颈。</li>
-</ol>
+<p>沿着 <strong><code>CoE</code> 层内专家接力、<code>Loopie-20B</code> 对标非循环 <code>Qwen3-30B</code> 的 <code>600B</code> 门槛、工业样本 <code>GLM-5.4</code> 的中段折叠与解码缓存压缩</strong> 这三条线逐一拆算手算小例与硬件代价，就能看清循环 MoE 的真实边界。</p>
 
 <hr>
 
-<h2 id="zh-s2">2. 折叠方向之争：<code>ABCABC</code> vs. <code>AABBCC</code> 与 <code>Loop = 2</code> 天花板<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+<h2 id="zh-s1">1. 为什么 <code>CoE</code> 可以省显存？层内专家接力 vs. 没有 Attention 的“黑屋子”<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
 
-<p>如果放大到整个 Block 甚至整网维度，循环拓扑立刻分岔成两条路：一种是整网轮替循环 <strong><code>ABCABC</code></strong>（<strong>Model-Loop</strong>，例如 <code>Universal Transformer</code>、<code>Huginn</code>、<code>OrbitLM</code> 与 <code>Ouro</code>），另一种是单层先就地重复 <strong><code>AABBCC</code></strong>（<strong>Layer-Loop</strong>）。</p>
+<p>在标准 MoE 层里，路由器每次从 $E$ 个平行专家中挑选 Top-$K$ 个并行执行，再把结果加权求和：</p>
 
-<p>在早期的稠密模型与小 token 预算（例如 <code>10B</code> tokens）实验里，<code>AABBCC</code> 几乎是反直觉的毒药——层 <code>A</code> 自己的输出分布在未经充分训练对齐前很难与输入分布重合，第二次直接喂回层 <code>A</code> 会引发剧烈分布偏移，表现稳定输给交替递进的 <code>ABCABC</code> 甚至直接不收敛。</p>
+<p>$$y = x + \sum_{e \in \text{Top-}K(r(x))} g_e(x)\,\mathrm{FFN}_e(x)$$</p>
 
-<p>但 Gao 等人（2026）在 <em><strong>Loop the Loopies!</strong></em>（<code>arXiv:2607.16051</code>）中用 <code>Loopie-20B-A2B</code> 与 <code>Loopie-6B-A0.6B</code> 拉长训练尺度后，观察到了一道清晰的规模相变：<strong><code>AABBCC</code> 在未训饱的初期的确略逊一筹，但跨过约 <code>600B</code> token 门槛后，损失下降斜率反常变陡，最终在严格对齐训练 FLOPs 下反超 <code>Qwen3-30B-A3B</code> 风格的常规基线</strong>；在 <code>570B</code> 高质量 Nemotron-CC v2 子集上连续跑 4 个 epoch 时，模型不仅全程呈现近似线性的持续涨点，还稳定高出同总算力单遍基线 <code>1</code> 个百分点以上。硬件账上，连续两次执行同一层 <code>A</code> 更利于把单个物理层的权重与本地 KV 状态留在高速片上缓存中连续复用，避开 <code>ABCABC</code> 跨全网跳转引起的流水线气泡。</p>
+<p>这里隐含了一个常被忽略的限制：<strong>同一次选中的 Top-$K$ 个专家彼此之间完全失明</strong>。假设这一步选中了“语义专家 A”和“数学专家 B”，A 算出来的中间草稿，B 在当前层里根本看不见，只能等到下一层才能读到。按照传统做法，如果你想让专家之间实现 $C$ 步连续“接力推理”，就必须物理上堆叠 $C$ 倍的网络层数——静态专家参数和对应的 Attention KV 槽位同时膨胀 $C$ 倍。</p>
+
+<p>Wang 等人（2025）提出的 <strong>Chain-of-Experts</strong>（<code>CoE</code>, <code>arXiv:2506.18945</code>）把这种顺序依赖直接折进了同一层 FFN 内部：把一次并行启动 <code>Top-K</code>，改写成在同一份专家权重池内连续跑 $C$ 轮、每轮只激活 <code>Top-(K/C)</code> 个专家的接力赛，并给每一轮配一个独立的轻量化路由器 $r^{(c)}$ 与门控输出 $g^{(c)}$：</p>
+
+<p>$$h^{(c)} = h^{(c-1)} + \sum_{e \in \text{Top-}(K/C)\!\left(r^{(c)}(h^{(c-1)})\right)} g_e^{(c)}\!\left(h^{(c-1)}\right)\,\mathrm{FFN}_e\!\left(h^{(c-1)}\right), \qquad c = 1, \dots, C$$</p>
+
+<p>公式里那个极不起眼却至关重要的设计是 <strong>Inner Residual（内部残差连接 $h^{(c-1)} + \dots$）</strong>。它保证了第 1 轮专家只把补充增量写进工作草稿本，原始问题条件和上下文特征依然完整保留在 $h^{(c-1)}$ 里，第 2 轮专家既能看到题目原貌，也能接着第 1 轮算出的半成品继续往下改。</p>
+
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">数值验证</span>
+  <p><strong>手算小例：“买 3 个苹果，每个 5 元，总价打八折”为什么并行 Top-2 做不到、CoE 两轮接力却能做到？</strong></p>
+  <p>把词元隐状态压缩成只有两个通道的玩具向量 $x = [3,\, 5]$（第 1 维 $h_1$ 记录数量 <code>3</code>，第 2 维 $h_2$ 暂存单价 <code>5</code>），并在共享专家池里定义两类专家：</p>
+  <ul>
+    <li><strong>乘法专家 $E_{\text{mul}}$</strong>：当 $h_2 &lt; 10$ 时根据数量坐标 $h_1$ 计算总价增量 $\Delta = [0,\, (h_1 - 1) h_2]$（把 $h_2$ 从 <code>5</code> 抬到 <code>3 × 5 = 15</code>）；若 $h_2 \ge 10$ 则输出 <code>[0, 0]</code>；</li>
+    <li><strong>打折专家 $E_{\text{disc}}$</strong>：只有在“总价已经算出且 $h_2 &gt; 10$”时才触发打八折，输出 $\Delta = [0,\, -0.2\,h_2]$；面对低值 $h_2 \le 10$ 时输出 <code>[0, 0]</code>。</li>
+  </ul>
+  <p>对比同一笔活跃 FLOPs 下两种模式：</p>
+  <ol>
+    <li><strong>传统并行 <code>Top-2</code>（<code>{E_mul, E_disc}</code> 同时盲跑）</strong>：两者同时读取 $h^{(0)} = [3,\, 5]$。$E_{\text{mul}}$ 算出 <code>[0, 10]</code>，但此刻 $E_{\text{disc}}$ 看到 $h_2 = 5 \le 10$ 于是输出 <code>[0, 0]</code>，结果停在 $[3,\, \mathbf{15}]$，且 <code>{E_mul, E_disc}</code> 与 <code>{E_disc, E_mul}</code> 失去因果顺序；</li>
+    <li><strong><code>CoE</code> 串行 <code>2×Top-1</code>（接力跑两步）</strong>：第 1 轮只启用 $E_{\text{mul}}$ 得到 $h^{(1)} = [3,\, 15]$；第 2 轮根据 $h^{(1)}$ 切给 $E_{\text{disc}}$（<code>15 &gt; 10</code>），叠加 <code>[0, -3]</code> 后精准落回 $[3,\, \mathbf{12}]$！</li>
+  </ol>
+  <p>从组合数学看也是同一道理：从 <code>E = 8</code> 个专家里一次并行挑 <code>Top-4</code>，无序组合数只有 $\binom{8}{4} = \mathbf{70}$ 种；改成 <code>C = 2</code> 轮接力、每轮挑 <code>Top-2</code>，有序两步组合数扩大至 $\binom{8}{2}^2 = \mathbf{784}$ 种（<code>11.2×</code>）。而在原论文 §4 的实际对照实验（对比 <strong>并行 <code>Top-8</code> 与两轮接力 <code>2×Top-4</code></strong>）中，CoE 在相同活跃 FLOPs 下把数学推理验证损失从 <code>1.20</code> 压到了 <code>1.12</code>。</p>
+</div>
+
+<p>下方极简 Python 代码直接验证该二维乘法-打折玩具例子下，并行 <code>Top-2</code> 与串行 <code>2×Top-1</code> 的差异（<code>[3.0, 15.0]</code> vs <code>[3.0, 12.0]</code>）：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+<span class="tok-com"># 2D CoE toy: h[0] = count (3), h[1] = unit price / subtotal (5)</span>
+x = <span class="tok-bi">np</span>.array([<span class="tok-num">3.0</span>, <span class="tok-num">5.0</span>])
+<span class="tok-kw">def</span> <span class="tok-fn">mul_exp</span>(h):
+    <span class="tok-kw">if</span> h[<span class="tok-num">1</span>] &lt; <span class="tok-num">10</span>:
+        <span class="tok-kw">return</span> <span class="tok-bi">np</span>.array([<span class="tok-num">0.0</span>, (h[<span class="tok-num">0</span>] - <span class="tok-num">1.0</span>) * h[<span class="tok-num">1</span>]])
+    <span class="tok-kw">return</span> <span class="tok-bi">np</span>.zeros(<span class="tok-num">2</span>)
+
+<span class="tok-kw">def</span> <span class="tok-fn">disc_exp</span>(h):
+    <span class="tok-kw">if</span> h[<span class="tok-num">1</span>] &gt; <span class="tok-num">10</span>:
+        <span class="tok-kw">return</span> <span class="tok-bi">np</span>.array([<span class="tok-num">0.0</span>, -<span class="tok-num">0.2</span> * h[<span class="tok-num">1</span>]])
+    <span class="tok-kw">return</span> <span class="tok-bi">np</span>.zeros(<span class="tok-num">2</span>)
+
+h_par = x + mul_exp(x) + disc_exp(x)
+h_1 = x + mul_exp(x)
+h_coe = h_1 + disc_exp(h_1)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;CoE 2D: par={h_par.tolist()} vs coe={h_coe.tolist()}&quot;</span>)</code></pre>
+</div>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/gao2026-loopie-arch.png" alt="原论文图（Gao et al., 2026, Fig. 1）：Layer-Loop (aabbcc) 与 Model-Loop (abcabc) 两种循环展开拓扑及 Loopie 的残差连接对比（arXiv:2607.16051）。" width="1400" height="531" style="aspect-ratio: 1400 / 531;" loading="eager" decoding="async">
+    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/wang2025-coe-relay.png" alt="原论文图（Wang et al., 2025, Fig. 1）：左侧标准并行 MoE 一次选出多个专家独立相加（无序、互不可见），右侧 Chain-of-Experts 在单层内部由各步独立路由器连续接力专家计算（arXiv:2506.18945）。" width="1400" height="634" style="aspect-ratio: 1400 / 634;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
   </div>
-  <figcaption><strong>图 2</strong>：Layer-Loop (aabbcc) 与 Model-Loop (abcabc) 两种循环展开拓扑及 Loopie 的残差连接对比（<a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a>）。（原论文 Gao et al., 2026, Fig. 1）</figcaption>
+  <figcaption><strong>图 1</strong>：左侧标准并行 MoE 一次选出多个专家独立相加（无序、互不可见），右侧 Chain-of-Experts 在单层内部由各步独立路由器连续接力专家计算（<a href="https://arxiv.org/abs/2506.18945" target="_blank" rel="noopener">arXiv:2506.18945</a>）。（原论文 Wang et al., 2025, Fig. 1）</figcaption>
 </figure>
 
-<p>尽管拓扑各有胜负，当人们继续追问 <strong>“那既然循环 2 轮赚了，循环 3 轮、4 轮、8 轮行不行？”</strong> 时，2026 年两条完全独立的研究线与大厂实测却撞到了同一个天花板——<strong><code>Loop 不过 2</code></strong>。</p>
+<p>结合原论文图 1 可以看出两者差异：左侧所有高亮专家并行把输出汇入汇总加法器；右侧同一个专家池上方被拆成 <code>Router 1 -&gt; Router 2 -&gt; ...</code>，信号绕行送回池底进入下一轮选择。由于不增加物理 Attention 层，长上下文 KV Cache 依然严守 <code>1×</code> 基线。</p>
+
+<p>相比标准并行 MoE，<code>CoE</code> 会引入 $C$ 轮串行分发/聚合（Dispatch/Combine）同步，主要受限于以下四重工程约束：</p>
 
 <ol>
-  <li><strong>三层及以上为何稳步滑坡（<code>LOOM</code> 的两项诊断）</strong>：He 等人（2026）在 <em><strong>Looping Beyond Twice</strong></em>（<code>arXiv:2610.01153</code>）中把传统 Looped MoE 止步于 2 轮的原因归结为两件事——<strong>深度诅咒导致的残差方差累加漂移</strong>，以及<strong>路由器在多轮之间不断选中同一批专家（Expert Selection Collapse）</strong>，使得第 3、第 4 轮花了双倍计算却几乎没有带来新的专家组合多样性。<code>LOOM</code> 通过残差缩放、embedding 重注入、<strong>逐轮独立路由器</strong>、Looping Residual 与分段反传，在 <code>329M</code> 与 <code>1.7B</code> MoE 上才勉强稳住了更深步数的收益。</li>
+  <li><strong>拆成 $C$ 轮串行分发/聚合（Dispatch/Combine）同步</strong>：原本一层只进一次专家并行（EP）<code>All-to-All</code> 通信屏障，现在被切碎成 $C$ 轮串行屏障。按最简固定字节线性通信模型估算，通信总开销从 $\alpha + \beta S$ 变为 $C\alpha + \beta S$（总通信字节不变时将固定延迟项放大为 $C\alpha$），在 Batch 较小的实时解码或跨机互联较慢的节点上会明显拖累吞吐。</li>
+  <li><strong>省了静态显存容量，却没有省下 Decode 的 HBM 带宽</strong>：端侧或小并发场景下，解码延迟卡在每生成 1 个词元要从 HBM 搬动多少权重的“带宽墙”。CoE 每一轮激活 <code>K/C</code> 个专家，连续跑 $C$ 轮往往仍要读取同等数量的异质专家矩阵，单 token 访存次数和总字节数并未减少。</li>
+  <li><strong>单次送入专家的 batch 减半，触发 <code>WGMMA</code> 瘦矩阵坍塌</strong>：把原本一次性送进单卡的 <code>Top-8</code> 拆成两轮 <code>Top-4</code>，每个专家分到的 token 数减半，极易跌破 Hopper GPU Tensor Core 高利用率（<code>WGMMA</code>，Warp-Group Matrix Multiply-Accumulate）所需的最小 tile 阈值（具体算术详见<a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh">《细粒度 MoE 的吞吐悬崖：DeepEP 跨节点分发、EPLB 均衡与 SOL 屋顶线》</a>）。</li>
+  <li><strong>最致命的认知瓶颈——“关在没有 Attention 的黑屋子里闭门造车”</strong>：FFN 层只对当前单个 token 的特征向量做变换，token 与 token 之间完全无法交流；让单个词元在 FFN 的黑屋子里连算 <code>4</code> 轮，它一旦需要回查前文第 12 个词的条件，也<strong>没有任何机制能发起新的 Attention 去重读历史上下文</strong>。相比之下，把 Attention 和 FFN 捆在一起循环的整块模型，每一轮思考完毕都可以顺手重新扫描一遍上下文。</li>
 </ol>
 
-<figure class="tb-figure tb-paper-fig">
-  <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/he2026-loom-routing.png" alt="原论文图（He et al., 2026, Fig. 4）：9 轮循环 MoE 在独立路由（Independent Routing）与共享路由（Shared Routing）下各轮余弦相似度及专家路由标准差对比，共享路由导致严重的专家选中塌缩（arXiv:2610.01153）。" width="1400" height="399" style="aspect-ratio: 1400 / 399;" loading="lazy" decoding="async">
-    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
-  </div>
-  <figcaption><strong>图 3</strong>：9 轮循环 MoE 在独立路由（Independent Routing）与共享路由（Shared Routing）下各轮余弦相似度及专家路由标准差对比，共享路由导致严重的专家选中塌缩（<a href="https://arxiv.org/abs/2610.01153" target="_blank" rel="noopener">arXiv:2610.01153</a>）。（原论文 He et al., 2026, Fig. 4）</figcaption>
-</figure>
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>维度</th><th>传统并行 MoE</th><th>层内接力 <code>CoE</code>（单层 <code>C</code> 轮）</th><th>整块循环 Whole-Block Loop（<code>Loopie / Inkling</code>）</th></tr></thead>
+    <tbody>
+      <tr><td><strong>接力过程是否包含 Attention</strong></td><td>单轮有 1 次 Attention</td><td><strong>无（纯 FFN 黑屋子接力）</strong></td><td><strong>每轮都重新执行 Attention 重读上下文</strong></td></tr>
+      <tr><td><strong>静态专家权重体积</strong></td><td>$1\times$（要深就得加物理层）</td><td><strong>不加层直接换深度</strong></td><td>靠物理层复用压缩为 $1/K$</td></tr>
+      <tr><td><strong>长上下文 KV Cache 开销</strong></td><td>随物理层数线性增加</td><td><strong>完全保持 $1\times$ 不膨胀</strong></td><td>朴素实现随循环核/全网轮次膨胀（需配合分享优化）</td></tr>
+      <tr><td><strong>EP 通信与单步延迟</strong></td><td>1 次同步屏障</td><td>拆成 $C$ 轮串行，每专家 token 减半</td><td>整块串行，各层通信结构保持完整</td></tr>
+      <tr><td><strong>一线团队实战定位</strong></td><td><strong>大规模预训练主流基线</strong></td><td>小参数受限验证有效（受限于 $C$ 轮串行分发）</td><td>中段浅折（<code>K=2</code>）及端侧内存受限主力路线</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="zh-s2">2. 折叠方向之争：<code>ABCABC</code> vs. <code>AABBCC</code> 与 <code>Loopie-20B</code> 对标 <code>Qwen3-30B</code> 的 600B 交叉<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>一旦确认循环必须包含 Attention——即升级成<strong>整块循环（Whole-Block Loop）</strong>——最先摆在桌面上的结构选择题就是展开方向：</p>
+
+<ul>
+  <li><strong>Model-Loop（<code>ABCABC</code>）</strong>：把一段连续的层 <code>A -&gt; B -&gt; C</code> 看作整个计算核心，跑完一遍再从 <code>A</code> 回到 <code>C</code> 跑第二遍（如 Universal Transformer、<code>Huginn</code>、<code>Ouro</code>、<code>OrbitLM</code>）。</li>
+  <li><strong>Layer-Loop（<code>AABBCC</code>）</strong>：不再绕大圈，让物理层 <code>A</code> 连续就地执行两次，算完再进层 <code>B</code> 连续执行两次（如 <code>Loopie</code>）。</li>
+</ul>
+
+<h3 id="zh-s2-1">2.1 一场汽车工厂排程：为什么 <code>ABCABC</code> 难倒流水线并行、<code>AABBCC</code> 却能砍半 HBM 访存？<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>在早期几十亿参数或 <code>10B</code> tokens 的短预算实验里，工程界普遍认为 <code>AABBCC</code> 是糟糕设计：刚训几步时，层 <code>A</code> 的输出分布与输入分布相差甚远，第 2 遍立刻塞回层 <code>A</code> 自己手里容易产生剧烈分布冲击，初期表现稳输给先经由 <code>B</code>、<code>C</code> 消化后再回环的 <code>ABCABC</code>。</p>
+
+<p>但搬上百卡级集群后，两者的系统效率与硬件缓存落差就完全反转了。用一座只有 <code>3</code> 台机器的汽车工厂（<code>1号机=A 底盘</code>, <code>2号机=B 发动机</code>, <code>3号机=C 喷漆</code>）手算排程表与硬件访存：</p>
+
+<ol>
+  <li><strong>流水线并行（<code>PP</code>）冲突拆解</strong>：当 <code>A, B, C</code> 分别放在第 <code>1, 2, 3</code> 台机器上，两者的通信调度完全不同：</li>
+</ol>
+
+<ul>
+  <li><strong>双向碰撞（<code>ABCABC</code>）</strong>：Batch 1 沿着 <code>1 -&gt; 2 -&gt; 3</code> 刚跑完第一遍，下一拍回传 <code>1 号机</code> 重算第 2 遍时，恰逢 <code>1 号机</code> 正接收 Batch 2 或处理反向梯度，极易引发前反向塞车与气泡；</li>
+  <li><strong>跨机跳转翻倍（<code>ABCABC</code>）</strong>：原本单程 <code>1 -&gt; 2 -&gt; 3</code> 只要 <code>2</code> 次跨机跳转，跑 <code>ABCABC</code> 需要经过 <code>1-&gt;2-&gt;3-&gt;1-&gt;2-&gt;3</code> 共 <strong><code>5</code> 次跨机通信</strong>（<code>3 -&gt; 1</code> 横跨全集群最远机柜）；若展开成 <code>6</code> 台机器又会让静态权重退回 <code>2×</code> 并逼出跨卡梯度同步 <code>All-Reduce</code>；</li>
+  <li><strong>单向清流（<code>AABBCC</code>）</strong>：<code>1 号机</code> 原地把 <code>A</code> 连算两遍再送往 <code>2 号机</code>，全程严格单向 <strong><code>1 -&gt; 2 -&gt; 3</code> 只跨机 <code>2</code> 次</strong>，零修改兼容标准的 <strong><code>1F1B</code>（一前向一反向，one-forward-one-backward）</strong> 流水线调度。</li>
+</ul>
 
 <ol start="2">
-  <li><strong>实践尺度的冷算术与门控塌缩修正</strong>：无论是在 <code>7B</code> 代码模型 <code>LoopCoder-v2</code>（18T token 训练中同样结论：只循环一次、总计 <code>K=2</code> 遍最优，<code>&gt;=3</code> 遍被位置偏移成本吞噬）、<code>Loopie</code> 第 2.8 节的“$N$ 倍参数 vs. $N$ 倍循环”，还是 400B 级闭源底座消融，结论都在 <strong><code>K = 2</code> 收敛</strong>；只有当未来模型大到靠单纯加参数已经明显遭遇数据或显存回报萎缩时，<code>K = 3</code> 才会具备经济性。而在训练配方上，Marchenko 等人（2026）在 <em><strong>Closing the Loop</strong></em>（<code>arXiv:2610.00673</code>，<code>OrbitLM</code>）证明，只要把 Learning Rate Warmup 与更强的 exit-gate 正则化配合起来，就能彻底压住门控在初期直接塌缩进“第 1 轮早退”的病态（见下图），把 <code>Ouro</code> 动辄 <code>7.7T</code> token 的多阶段重训练压进仅 <code>310B</code> token 的两阶段从头配方（并在 <code>1.48T</code> 尺度上验证稳定），<code>1.4B LoopLM</code> 在推理与阅读理解上逼近 <code>3.9B</code> 稠密基线（只用 <code>37%</code> 参数，尽管 <code>3.9B</code> 稠密版训起来仍便宜 <code>1.4×</code>）。</li>
+  <li><strong>Decode 期的 <code>80 GB</code> 大仓库 vs. <code>50 MB</code> 片上 <code>L2 Cache</code> 砧板</strong>：再看单卡解码（每吐 1 个新字）时的显存带宽算术，假设经过张量并行（<code>TP</code>）切分与量化压缩后，单层 MoE 活跃工作集约 <strong><code>30 MB</code></strong>，而芯片高速 <code>L2 Cache</code> 只有 <strong><code>50 MB</code></strong>、HBM 则是 <code>80 GB</code> 大仓库：</li>
 </ol>
+
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">数值验证</span>
+  <p><strong>手算对比：读取 <code>A -&gt; B -&gt; C</code> 各两遍（每层 <code>30 MB</code>，<code>L2 = 50 MB</code>）的假设与字节账</strong> 下述示踪建立在四条明确前提上：① 每层活跃切片 <code>30 MB</code> 小于 <code>50 MB</code> L2 容量；② 连续两次访问同一层时读取的活跃权重地址完全相同；③ 在 <code>AABBCC</code> 下第 2 遍直接命中温热 L2；④ 在 <code>ABCABC</code> 下中间插入的 <code>B</code>、<code>C</code> 权重（<code>30 + 30 &gt; 50 MB</code>）会把刚用完的 <code>A</code> 从 L2 驱逐：</p>
+  <ul>
+    <li><strong><code>ABCABC</code> 模式</strong>：每次切换层都因容量溢出把前一层挤出缓存，第二遍回访时 L2 命中率 <strong><code>0%</code></strong>，总 HBM 搬运量：<code>6 × 30 MB =</code> <strong><code>180 MB</code></strong>。</li>
+    <li><strong><code>AABBCC</code> 模式</strong>：<code>A</code> 搬入 L2 算完第 1 遍后，第 2 遍原地命中 L2；算完再换 <code>B</code>、<code>C</code>。总 HBM 搬运量直接减半为：<code>3 × 30 MB =</code> <strong><code>90 MB</code></strong>。</li>
+    <li><strong>适用前提</strong>：若单卡单层活跃切片超过 L2 容量（如 <code>&gt; 100 MB</code>），两种布局都会在 L2 频繁换出，<code>AABBCC</code> 的缓存红利会随之归零。</li>
+  </ul>
+</div>
+
+<p>下面这段短脚本核算上述 <code>50 MB L2</code> 容量边界下的 HBM 读取字节账（<code>180 MB</code> vs <code>90 MB</code>）：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python">layer_mb, l2_mb = <span class="tok-num">30.0</span>, <span class="tok-num">50.0</span>
+hbm_abc = <span class="tok-num">6</span> * layer_mb
+hbm_aab = <span class="tok-num">3</span> * (layer_mb <span class="tok-kw">if</span> layer_mb &lt;= l2_mb <span class="tok-kw">else</span> <span class="tok-num">2</span> * layer_mb)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;HBM: ABCABC={hbm_abc:.0f}MB vs AABBCC={hbm_aab:.0f}MB&quot;</span>)</code></pre>
+</div>
+
+<h3 id="zh-s2-2">2.2 <code>Loopie</code> (<code>arXiv:2607.16051</code>) 的 <code>600B</code> 相变：为什么长跑下层内循环能反超非循环基线？<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>既然 <code>AABBCC</code> 在硬件上便宜得多，那训练效果的劣势究竟是不是永久性的？Gao 等人（2026）在 <em><strong>Loop the Loopies!</strong></em> 中把训练预算推向更大词元尺度后，给出了出人意料的对比结果：</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/closingloop2026-gate-collapse.png" alt="原论文图（Marchenko et al., 2026, Fig. 3）：缺乏恰当学习率预热与门控正则化时，LoopLM 的出口门控会在训练早期迅速塌缩到单一 Loop 1，引入 LR Warmup 与正交/正则约束后恢复跨轮分配（arXiv:2610.00673）。" width="1217" height="424" style="aspect-ratio: 1217 / 424;" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/gao2026-loopie-arch.png" alt="原论文图（Gao et al., 2026, Fig. 1）：对比 Layer-Loop（aabbcc 就地连续重复）与 Model-Loop（abcabc 整网绕圈）的展开拓扑差异（arXiv:2607.16051）。" width="1400" height="531" style="aspect-ratio: 1400 / 531;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
   </div>
-  <figcaption><strong>图 4</strong>：缺乏恰当学习率预热与门控正则化时，LoopLM 的出口门控会在训练早期迅速塌缩到单一 Loop 1，引入 LR Warmup 与正交/正则约束后恢复跨轮分配（<a href="https://arxiv.org/abs/2610.00673" target="_blank" rel="noopener">arXiv:2610.00673</a>）。（原论文 Marchenko et al., 2026, Fig. 3）</figcaption>
+  <figcaption><strong>图 2</strong>：对比 Layer-Loop（aabbcc 就地连续重复）与 Model-Loop（abcabc 整网绕圈）的展开拓扑差异（<a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a>）。（原论文 Gao et al., 2026, Fig. 1）</figcaption>
 </figure>
+
+<p>观察上方原论文 Fig. 1：<code>Layer-loop</code>（<code>aabbcc</code>）让每层就地重复后再进入下一层，而 <code>Model-loop</code>（<code>abcabc</code>）则是先走通整段再从尾部绕回起点循环。在此基础上，下方拓扑演进图进一步对比了四种循环 MoE 路线如何化解朴素全栈循环的缓存膨胀：</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -216,11 +321,11 @@
       <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Loop MoE 家族四种拓扑演化：固定整块循环、CoE、MoLT-KV 与 Final-Loop 分支</text>
 
       <rect class="tz-inner" x="22" y="48" width="182" height="146" rx="10"/>
-      <text class="tz-label" x="113" y="68" text-anchor="middle" font-size="10.2" font-weight="600">① Inkling / Loopie</text>
+      <text class="tz-label" x="113" y="68" text-anchor="middle" font-size="10.2" font-weight="600">① 整块循环 (Inkling-2)</text>
       <rect class="tz-node" x="34" y="80" width="158" height="36" rx="7"/>
       <text class="tz-mono" x="113" y="102" text-anchor="middle" font-size="9">L6..L17 (×3 passes)</text>
       <path class="tz-edge-op" d="M 192 98 L 198 98 L 198 130 L 30 130 L 30 98 L 34 98" marker-end="url(#e1f1-zh-arr-op)"/>
-      <text class="tz-sub" x="113" y="150" text-anchor="middle" font-size="9">6 + 12×3 + 6 | KV 3×</text>
+      <text class="tz-sub" x="113" y="150" text-anchor="middle" font-size="9">6 + 12×3 + 6 | 3× 核心 KV (2× 全栈)</text>
       <text class="tz-op-text" x="113" y="176" text-anchor="middle" font-size="9.2">同权重复用</text>
 
       <rect class="tz-inner" x="212" y="48" width="182" height="146" rx="10"/>
@@ -236,7 +341,7 @@
       <rect class="tz-inner" x="402" y="48" width="182" height="146" rx="10"/>
       <text class="tz-label" x="493" y="68" text-anchor="middle" font-size="10.2" font-weight="600">③ MoLT-KV 解耦</text>
       <rect class="tz-op" x="414" y="80" width="158" height="36" rx="7"/>
-      <text class="tz-op-text" x="493" y="102" text-anchor="middle" font-size="9">Attn(Q_t, KV_t-1^(l-1))</text>
+      <text class="tz-op-text" x="493" y="102" text-anchor="middle" font-size="9">Attn(Q_t, KV_&lt;t^(k-1))</text>
       <text class="tz-sub" x="493" y="150" text-anchor="middle" font-size="8.8">重读上轮前缀 KV | 单遍 Decode</text>
       <text class="tz-op-text" x="493" y="176" text-anchor="middle" font-size="9.2">Prefill 深 + Decode 浅</text>
 
@@ -246,179 +351,302 @@
       <text class="tz-mono" x="641" y="102" text-anchor="middle" font-size="9">Branch A</text>
       <rect class="tz-op" x="692" y="80" width="74" height="36" rx="7"/>
       <text class="tz-op-text" x="729" y="102" text-anchor="middle" font-size="9">Branch B</text>
-      <text class="tz-sub" x="685" y="150" text-anchor="middle" font-size="8.8">末轮双流加宽 (-29% 延迟)</text>
-      <text class="tz-label" x="685" y="176" text-anchor="middle" font-size="9.2">单轮末段扩宽度</text>
+      <text class="tz-sub" x="685" y="150" text-anchor="middle" font-size="8.8">B=1 同 KV 比 plain L+1 轮 (-29%)</text>
+      <text class="tz-label" x="685" y="176" text-anchor="middle" font-size="9.2">末轮加宽 (vs plain L+1 轮)</text>
     </svg>
   </div>
-  <figcaption><strong>图 5</strong>：Loop MoE 家族四种拓扑演化：固定整块循环、CoE 单层接力、MoLT-KV 与 Final-Loop 末轮分支。</figcaption>
+  <figcaption><strong>图 3</strong>：Loop MoE 家族四种拓扑演化：固定整块循环（3× 核心 KV / 2× 全栈）、CoE 单层接力、MoLT-KV (KV_&lt;t^(k-1)) 与 B=1 同 KV 对比 plain L+1 轮的 Final-Loop 分支。</figcaption>
 </figure>
 
-<hr>
+<p>沿着上方四种拓扑看各自的工程账：① <strong><code>Inkling-2</code> 与 <code>Loopie</code></strong> 的物理折叠粒度不同——<code>Inkling-2</code> 重复整段 <code>12</code> 层核心（<code>6 + 12×3 + 6</code> 拓扑下，若各层独立保存每轮 KV，核心部分为 <code>3×</code> KV，而<strong>按每层等 KV 算整网总槽位为 <code>(6 + 36 + 6)/24 = 48/24 = 2×</code></strong>），<code>Loopie</code> 则让每一层就地重复；② <strong><code>CoE</code></strong> 仅折叠单层内部 FFN；③ <strong><code>MoLT</code>（Mixture-of-Loops Transformer, <code>arXiv:2611.34923</code>）</strong> 通过读取上一轮严格前序记忆 $KV_{&lt;t}^{(k-1)}$ 实现跨轮解耦；④ <strong><code>Final-Loop</code></strong> 仅在末轮并行两路分支（在 <code>Final-Loop</code> Appendix C 的 <strong>batch 1、等 KV 预算对比中，相比普通 $L+1$ 轮串行循环基线实测降低了 <code>14%–29%</code> 解码延迟</strong>）。</p>
 
-<h2 id="zh-s3">3. 工业界折中样本：<code>GLM-5.4</code> 的中段折叠与一线实测反差<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+<p>在 <strong><code>Loopie</code> (<code>arXiv:2607.16051</code>) 的 <code>800B</code> token 对比实验</strong>中，作者将 <strong><code>Loopie-20B-A2B</code>（<code>AABBCC</code>, <code>K=2</code>）对标非循环常规基线 <code>Qwen3-30B-A3B</code></strong>（<strong>注意该 <code>600B</code> 交叉线属于 <code>Loopie</code> 与非循环 <code>Qwen3</code> 基线的对比，并不代表 <code>AABBCC</code> 对 <code>ABCABC</code> 的通用门槛</strong>；此外作者在另一组实验里报告 <strong><code>4 epochs × 570B ≈ 2.28T</code> Nemotron-CC 重复高质量数据比 1-epoch 等平均质量数据控制组高出超过 1 个百分点</strong>，两者各自对应不同基线）。在 <code>AdamW</code>、固定重计算策略下，<code>Loopie-20B-A2B</code> 的同微批激活估算（same-microbatch activation estimate）降至 <strong><code>0.633×</code></strong>，由此省出的显存余量支撑微批翻倍与梯度累积步数减半，并把资源投向更宽隐状态 <code>d=2304</code> 与 <code>54</code> 有效层（同系列 <code>Loopie-6B-A0.6B</code> 则借助监督预训练 <code>SPT</code> 验证）：</p>
 
-<p>在前沿超大规模开放权重探索中，<code>GLM-5.4</code> 提供了一套非常典型的“不从头训、靠 CPT 低成本上 Loop”的工业样本。根据公开披露与架构拆解，团队没有采用全栈循环，也没有重写一套小众线性底座，而是退回大约 <code>750B</code> 规模、<code>78</code> 层的常规 <strong><code>GLM-5</code> 基座</strong>，切出 <strong><code>26 + 28 + 24</code></strong> 三段，仅对中段 <strong><code>28</code> 层</strong> 折叠做 <strong>2 轮循环</strong>，在零增加静态模型权重的前提下，把有效逻辑深度推高至 <strong><code>26 + 28×2 + 24 = 106</code> 层</strong>：</p>
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>对比维度</th><th>非循环基线：<code>Qwen3-30B-A3B</code></th><th>实验：<code>Loopie-20B-A2B</code>（<code>AABBCC</code>, <code>K=2</code>）</th></tr></thead>
+    <tbody>
+      <tr><td><strong>总参数 / 活跃参数</strong></td><td><code>30B</code> / <code>~3B</code></td><td><strong><code>20B</code> / <code>~2B</code></strong>（省出约 1/3 静态权重）</td></tr>
+      <tr><td><strong>物理层 × 重复 = 有效深度</strong></td><td><code>48L × 1 = 48L</code></td><td><code>27L × 2 =</code> <strong><code>54L</code></strong>（每层就地连跑 2 遍）</td></tr>
+      <tr><td><strong>隐藏层宽度 $d_{\text{model}}$</strong></td><td><code>2048</code></td><td><strong><code>2304</code></strong>（以显存余量换取更宽隐藏表征）</td></tr>
+      <tr><td><strong>同微批激活显存估算</strong></td><td><code>1.00×</code></td><td><strong><code>0.633×</code></strong>（支撑微批翻倍、梯度累积减半）</td></tr>
+      <tr><td><strong>相对非循环基线表现</strong></td><td><code>800B</code> 前段占优</td><td><strong><code>&gt; 600B</code> 后追平反超 <code>Qwen3-30B-A3B</code>（另组 <code>4×570B</code> 对比 1-epoch 控组高 <code>+1pt+</code>）</strong></td></tr>
+    </tbody>
+  </table>
+</div>
 
-<ul>
-  <li><strong>门控渐进注入（Progressive Gating）</strong>：为了不冲击原本已经训好的 <code>GLM-5</code> 隐空间流形，CPT 初期通过接近零初始化的门控把第二遍循环的输出极温和地并入主干，沿着 <code>1B -&gt; 4B -&gt; 30B -&gt; 750B</code> 逐级验证扩展律一致后再平滑拉高权重。</li>
-  <li><strong>跨轮共享 Sparse KV + 复用稀疏索引</strong>：为了不让中间 <code>28</code> 层跑两轮就把推理显存与选路开销同时翻倍，<code>GLM-5.4</code> 在第二轮循环期间跨轮复用稀疏注意力的索引路由表与全局稀疏 KV，同时保留每轮各自的滑窗 KV 来承接局部精炼状态。</li>
-</ul>
-
-<p>但实际放到复杂开发场景里，“深度翻倍”并没有自动兑现成一致的好口碑：一方面，<code>Vibe Research</code> 社区用 <code>200+</code> GPU 小时、超过 <code>14B</code> token 做小规模平行比拼时，<code>GLM-5.4</code> 式三明治折叠在长链条推理密度上与 <code>Inkling-2-Mini</code> 各有胜负；另一方面，尽管官方实测展示过长程 Blender 建模与多 Agent 协作闭环，外部在同题 <strong>Android APK 逆向任务</strong> 的对比测评中，却记录到 <strong><code>GLM-5.4</code> 耗时 85 分钟持续发散分析却迟迟不肯动手改补丁</strong>，反被上一代 <code>GLM-5.3</code> 与其它 Flash 模型率先交付——<strong>隐式深度变厚、思考惯性变长，若没有严格的收敛停止信号与工具反馈纪律，极易在代码工程里演化成“雷霆大思考”式拖延。</strong></p>
-
-<hr>
-
-<h2 id="zh-s4">4. 最大隐性税单：KV Cache 翻倍与 <code>Terminal KV</code> / <code>LoopKV</code> 破局<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
-
-<p>哪怕只循环 $K = 2$ 或 $3$ 次，所有权重共享的 LoopLM 在<strong>解码长文本</strong>时都躲不开一笔最刺眼的显存税：静态参数确实降为 $1 / K$ 了，可如果每轮循环独立写一份 Key/Value，总 KV Cache 体积反而等于逻辑总深度 <code>L_eff × d_kv</code>——跟没折过一样大，甚至因为重复读写相同权重而直接拖垮批量并发上限。</p>
-
-<p>围绕“如何打掉这笔 $K\times$ KV 膨胀税”，2026 年底集中落地的技术收敛成五把刀：</p>
+<p>结合消融与社区实践，可以把背后的边界拆成三条：</p>
 
 <ol>
-  <li><strong>免重训 <code>Terminal KV Sharing</code>（<code>Inkling-2-Mini</code> 实测 <code>2.19×</code> 纯解码提速）</strong>：既然 <code>varloop</code>（随机循环步数）训练下模型在训练期就已经见过“前缀处于已收敛深层状态”的混合样本，那么<strong>完全不改权重</strong>，让 Prefill 照旧跑满 $K = 3$ 轮攒足上下文深度，进入 Decode 前直接把第 3 轮的整套层间缓存（含 KV 与短卷积状态）覆盖搬进第 1 轮槽位、删掉剩余轮次缓存，后续每个新词元只跑 <code>1</code> 轮（单遍 <code>Single-Traversal</code>）。社区在 <code>Inkling-2-Mini</code> 上的零重训实测录得 <strong><code>2.19×</code> 解码提速与缓存减半</strong>，测试集准确率不降反稳——本质上是以轻微的“Prefill 深、Decode 浅”训推步数错位（TIM），换取巨额在线吞吐。</li>
-  <li><strong><code>Done Right Part II</code>（<code>arXiv:2610.06833</code>）：用收敛不动点打通全链路</strong>：Huang 等人从固定点动力学给出更本质的解释——<strong>只要通过学习到的深度先验和正交输入注入（orthogonal injection，剔除状态沿输入方向的共线投影避免反复放大或抵消）把中间状态逼近不动点，路径长短就不重要了</strong>。于是一切加速瞬间贯通：训练端可用截断反传（TBPTT）、解码端可开启 <code>Terminal KV Sharing</code> 几乎零损、蒸馏出的学生模型 Prefill 提速达 <strong><code>1.79×</code></strong>、RL 更新直接复用保存的 rollout 隐态（无需沿全部循环路径重放反向），速度翻了 <strong><code>2.02×</code></strong>。</li>
-  <li><strong>跨轮低秩与敏感度量化：<code>LLA</code> (<code>2607.15456</code>) 与 <code>LoopKV</code> (<code>2611.04137</code>)</strong>：</li>
+  <li><strong>短跑靠记忆容量，长跑靠“有效宽度 + 深度”上限</strong>：前几百 B tokens 时，非循环 <code>30B</code> 靠多出 <code>50%</code> 的物理独立权重快速记忆；进入 <code>600B+</code> 充分训练区间后，<code>2304</code> 维宽度与 <code>54</code> 有效层释放出更高表达上限。</li>
+  <li><strong><code>128</code> 专家 MoE 解开了 Dense 的“自己踩自己”互斥</strong>：在稠密模型里，<code>A -&gt; A</code> 只能硬扛同一张矩阵；而在 MoE 里，同属 Layer <code>A</code> 拥有 <code>128</code> 个不同专家，第 1 遍路由 <code>{12, 45}</code> 写出特征后，第 2 遍重进 Layer <code>A</code> 时路由器可以立刻切向互补专家 <code>{89, 102}</code>。</li>
+  <li><strong>系统收益来源与一线控制组共识</strong>：<code>Loopie</code> §§2.4–2.5 的加速来自 <code>0.633×</code> 同微批激活估算支撑的 <code>2×</code> microbatch / <code>0.5×</code> 梯度累积，而非改用 <code>Muon</code> 或关闭 33% 重计算。同时 <code>20B–400B</code> 实践者强调两点：① 只要算力和新鲜数据允许加参数，直接增独立权重仍常胜过循环；② <code>Parallel Loop</code> 的表面增益经对照实测几乎全来自搭配的 <code>SWA</code>。因此大厂在万亿词元主战场几乎均停在 <strong><code>K = 2</code></strong>（原因见<a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh">《为什么循环几乎都停在两轮：LOOM、变长停机的 KV 空洞与数据墙 Slowrun》</a>）。</li>
 </ol>
 
-<ul>
-  <li><strong>Looped Latent Attention（<code>LLA</code>）</strong>实测证明：固定 <code>(token, layer, head)</code> 时，KV 向量沿循环步 $t = 1 \dots K$ 走出一条高度低秩的短轨迹；由此用 SVD 初始化加上注意力输出蒸馏建构编解码器，把多轮 KV 压进同一潜向量，按需解压读取，在 <code>Ouro-2.6B</code> 与 <code>Huginn-3.5B</code> 上最高推至接近无损的 <strong><code>32×</code> 跨轮缓存压缩</strong>。</li>
-  <li><strong>LoopKV</strong> 则针对“不同 <code>(loop, layer)</code> 单元对量化与共享极度不均”的特性，用离线一次 profiling 决定每格采用 <code>4-bit</code>、<code>2-bit</code> 还是直接复用终轮 KV，并把高低 <code>2-bit</code> 拆读融进单一 <code>vLLM</code> CUDA Graph 融合算子——在 RTX PRO 6000 上运行 <code>Ouro-1.4B</code> 时比统一 <code>KIVI-4</code> 再省 <strong><code>35%</code></strong> KV 显存，实测支撑 <strong><code>1.7×–2.2×</code></strong> 端到端吞吐提升。</li>
-</ul>
+<hr>
 
-<ol start="4">
-  <li><strong>滑动窗口门控缓存（<code>MELT</code> <code>2605.07721</code>）与随机深度广播（<code>BeNice!</code>）</strong>：<code>MELT</code> 只为最近几轮小窗口保留逐轮 KV，早期远轮合并进带可学习门控的共享层缓存并用分块训练对齐；<code>BeNice!</code> 在预训练期加随机深度压紧残差流、后训练期把终轮 KV 广播覆盖首轮，配合 MLA/KDA 与量化达成最高 <strong><code>23.6%</code></strong> 吞吐增益并把 <code>p90 TTFT</code> 打降 <strong><code>83.6%</code></strong>。</li>
-  <li><strong>动态早停、渐进剪枝、对比解码与生态衍生（<code>MoR</code> / <code>TaH</code> / <code>SGT</code> / <code>LoopCD</code> / <code>OperLoop</code>）</strong>：<strong>Mixture-of-Recursions</strong>（<code>MoR</code>, <code>arXiv:2507.10524</code>）按 token 动态分派递归深度、只为仍活跃的深层词元保留注意力计算与 KV 缓存；<strong>Think-at-Hard</strong>（<code>TaH</code>, <code>arXiv:2511.08577</code>）指出许多 token 第 1 轮已答对却在后续“潜空间想太多改错（latent overthinking）”，Oracle 动态跳步策略最高可拔高 <strong><code>+7.3%</code></strong> 准确率；训练侧 <strong>Sparse Growing Transformer</strong>（<code>SGT</code>）只对高信息量注意力头渐进开启循环，把循环额外训练 FLOPs 从 <strong><code>16%–20%</code></strong> 砍到 <strong><code>1%–3%</code></strong>；解码侧 <strong>LoopCD</strong>（<code>arXiv:2610.02185</code>）直接对比最后一轮与早期浅层轮次的 logits 做零训练对比解码；与此同时，<strong>ConceptMoE</strong>（<code>2601.21420</code>）与 <strong>DLCM</strong>（<code>2512.24617</code>）以非均匀概念分块重分配算力，<strong>SphereLab</strong>（<code>2609.36636</code>）划清“超训练步数提升推理却可能损及纯知识记忆”的外推边界，而把循环推进快权重/并行流与多模态方向的代表作还包括 <strong><code>LT2</code></strong>（<code>2605.20670</code>）、<strong><code>OperLoop</code></strong>（<code>2609.37379</code>，将隐态更新导出为 Delta 局部优化步，在 5B/10B MoE 上以半数参数对齐 FLOPs 胜过非循环基线）、<strong><code>EqR</code></strong>（<code>2605.21488</code>）、<strong><code>LOTUS</code></strong>、<strong><code>Looped-DiT</code></strong>（<code>2609.40305</code>）/ <strong><code>LoopViT</code></strong>（<code>2602.02156</code>）及开源端侧代表 <strong><code>Nanbeige4.2-3B</code></strong>（28T token）与 <strong><code>SenseNova-Loop-9B</code></strong>（9B 双流 mHC 开源多模态循环模型）。</li>
-</ol>
+<h2 id="zh-s3">3. 工业级折中样本：<code>GLM-5.4</code> 的中段折叠、进入 Layer 55 算例与大思考假设<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>如果不想冒“从头训练纯循环到底能不能翻盘”的试错风险，智谱 <strong><code>GLM-5.4</code></strong> 给出的是一套中段延续预训练（<strong><code>CPT</code></strong>, Continual Pre-Training）折叠样本：退回约 <code>750B</code> 参数、<code>78</code> 层的常规旗舰 <strong><code>GLM-5</code></strong> 检查点（并移除早期的 <code>KDA</code> [Kimi Delta Attention] 变体），将全网切为三段——<strong>前段（Prelude）<code>26</code> 层（<code>L1–L26</code>）不循环 + 中段 <code>28</code> 层（<code>L27–L54</code>）折叠跑 <code>2</code> 轮 + 尾段（Coda）<code>24</code> 层（<code>L55–L78</code>）不循环</strong>，零新增参数把逻辑深度推升至 <strong><code>26 + 28×2 + 24 = 106</code> 层</strong>。注意当前官方尚未开源完整权重，也未给出严格等总计算量的不循环对照组。</p>
+
+<h3 id="zh-s3-1">3.1 渐进门控冷启动：进入第 55 层（<code>L54 -&gt; L55</code> 接口）数值演练<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<p>由于前 <code>26</code> 层加中段 <code>28</code> 层到 <strong>第 54 层</strong> 为止，<strong>第 55 层是尾段 Coda 的第一层</strong>。如果粗暴在 CPT 第一步把中段第 2 遍的更新直接加回残差流，送入第 55 层的特征幅值会骤增。为此团队引入带可学习偏置的 Sigmoid 阀门（官方博客确认了门控、跨轮稀疏缓存复用与独立滑窗机制，而下方 <code>-5</code> 偏置、<code>0.25/0.65</code> 与 <code>W = 4,096</code> 均为<strong>依据公开原理构造的假设教学算例</strong>，非官方实测遥测）：</p>
+
+<p>$$g^{(t)}(x) = \sigma\!\left(W_g^{(t)} \cdot \mathrm{Norm}(h) + b_g^{(t)}\right), \qquad h_{\text{new}}^{(t)} = h_{\text{old}}^{(t)} + g^{(t)}(x) \odot \Delta h^{(t)}$$</p>
 
 <div class="tb-callout is-note">
   <span class="tb-callout-label">注记</span>
-  <p><strong>选型落地小结</strong>：</p>
+  <p><strong>假设算例：进入第 <code>55</code> 层接口处如何从“标量平方幅值比 <code>2.25×</code>”被门控驯化成 <code>6.25 -&gt; 10.0</code></strong></p>
+  <p>假设 <code>GLM-5</code> 原版模型离开第 54 层、<strong>进入第 55 层</strong>时的标量特征幅值约为 <strong><code>10.0</code></strong>（前 26 层贡献 <code>5.0</code> + 中段 28 层算 1 遍贡献 <code>5.0</code>）：</p>
   <ol>
-    <li>想要在<strong>固定参数预算下省 KV、拉逻辑深度</strong>，优先选择 <code>GLM-5.4</code> 式中段 <code>K=2</code> 折叠或 <code>MoR</code> / <code>CoE</code> 式单层 FFN 接力，避开全栈超过 3 轮硬循环；</li>
-    <li>面对已训好的 <code>varloop</code> 或收敛良好的循环权重，上线首选 <strong>Prefill 满轮 + <code>Terminal KV Sharing</code>（或 <code>LoopKV</code> 4/2-bit 混合算子）</strong>，以几乎零参数改动的成本把单并发或高并发内存压力压回 <code>1×</code> 层级；</li>
-    <li>如果目标是<strong>无限步外推或免退化训练</strong>，必须用 <code>Done Right Part II</code> 的正交输入注入、LR Warmup + Exit-Gate 正则，从机制上先收敛到不动点，再谈加速。</li>
+    <li><strong>无门控直接跑两遍</strong>：Pass 1 到达第 55 层入口为 <code>10.0</code>；直接加第二遍同量级更新 <code>5.0</code>，幅值升至 <strong><code>15.0</code></strong>——仅就这条标量示踪而言，其平方幅值比达 $15^2 / 10^2 = \mathbf{2.25\times}$（注意这是单个标量追踪的平方比，并非整网激活方差估计）。</li>
+    <li><strong>CPT 冷启动（设 $b_g^{(2)} = -5$）</strong>：$\sigma(-5) \approx \mathbf{0.0067}$，第 2 遍仅放行 <code>0.03</code> 微调量，到达第 55 层入口为 <strong><code>10.03</code></strong>，并可在从 <code>1B</code> 到 <code>4B</code>、<code>30B</code>、<code>750B</code> 的不同规模模型上平滑放开阀门。</li>
+    <li><strong>训成后的难度分化</strong>：简单词元可压低 Pass 1 为 $g^{(1)} = 0.25$（<code>6.25</code>）再用 $g^{(2)} = 0.75$ 补回 <strong><code>10.0</code></strong>；高难词元可开到 $g^{(1)} = 0.65$（<code>8.25</code>）配 $g^{(2)} = 1.0$ 叠加阻尼增量 <code>+3.15</code> 抬至 <strong><code>11.40</code></strong>。</li>
   </ol>
 </div>
 
-<p>下面这段短 Python 验证脚本直接定量核算四种折叠拓扑的常驻参数占比、有效推理深度与解码 KV 槽位开销对比：</p>
+<h3 id="zh-s3-2">3.2 <code>1,000,000</code> 上下文混合 KV：区分假设 <code>W=4,096</code> 与公开架构图 <code>W=128</code><a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
 
-<div class="code-wrap">
-  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
-  <pre><code class="language-python"><span class="tok-kw">def</span> <span class="tok-fn">loop_budget</span>(pre, mid, post, loops, kv_share=<span class="tok-kw">False</span>):
-    resident = pre + mid + post
-    effective = pre + mid * loops + post
-    kv_slots = resident <span class="tok-kw">if</span> kv_share <span class="tok-kw">else</span> effective
-    <span class="tok-kw">return</span> resident, effective, kv_slots
+<p>中段 <code>28</code> 层跑两遍最大的拦路虎是缓存体积——整网逻辑深度从 <code>78</code> 升至 <code>106</code>（<code>1.36×</code>），难道要把 <code>100 万</code> tokens 的长文本 KV 在第 2 遍全部重存一份？<code>GLM-5.4</code> 借用了“全局稀疏复用 + 局部滑窗 <strong>SWA</strong>（Sliding Window Attention）”双轨道策略：</p>
 
-configs = [
-    (<span class="tok-str">&quot;Dense-106L baseline&quot;</span>, <span class="tok-num">26</span>, <span class="tok-num">56</span>, <span class="tok-num">24</span>, <span class="tok-num">1</span>, <span class="tok-kw">False</span>),
-    (<span class="tok-str">&quot;GLM-5.4 (26+28x2+24)&quot;</span>, <span class="tok-num">26</span>, <span class="tok-num">28</span>, <span class="tok-num">24</span>, <span class="tok-num">2</span>, <span class="tok-kw">True</span>),
-    (<span class="tok-str">&quot;Ouro/Inkling Full K=3&quot;</span>, <span class="tok-num">6</span>, <span class="tok-num">12</span>, <span class="tok-num">6</span>, <span class="tok-num">3</span>, <span class="tok-kw">False</span>),
-    (<span class="tok-str">&quot;Inkling Terminal KV&quot;</span>, <span class="tok-num">6</span>, <span class="tok-num">12</span>, <span class="tok-num">6</span>, <span class="tok-num">3</span>, <span class="tok-kw">True</span>),
-]
-<span class="tok-kw">for</span> name, p, m, o, k, sh <span class="tok-kw">in</span> configs:
-    res, eff, kv = loop_budget(p, m, o, k, sh)
-    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{name:22s}: param={res:3d}L eff={eff:3d}L kv={kv:3d}L&quot;</span>)</code></pre>
-</div>
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/glm54-folding-and-hybrid-kv.png" alt="GLM-5.4 中段 CPT 折叠机制教学算例：进入 Layer 55 的渐进门控幅度收敛示意（左）与假设 W=4,096 滑窗下 1M 上下文跨轮稀疏复用中段槽位增量对比（右，注：右图纵轴统计的是假设中段额外 KV 槽位占 1M 基准槽位比例 +0.4096%，而非整模型总 KV 显存；公开架构图 W=128 对应 +0.0128%）。" width="2760" height="980" style="aspect-ratio: 2760 / 980;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 4</strong>：GLM-5.4 中段 CPT 折叠机制教学算例：进入 Layer 55 的渐进门控幅度收敛示意（左）与假设 W=4,096 滑窗下 1M 上下文跨轮稀疏复用中段槽位增量对比（右，注：右图纵轴统计的是假设中段额外 KV 槽位占 1M 基准槽位比例 +0.4096%，而非整模型总 KV 显存；公开架构图 W=128 对应 +0.0128%）。</figcaption>
+</figure>
 
-<p>从单层 <code>CoE</code> 接力到 <code>GLM-5.4</code> 式中段两轮折叠，真正的分界线其实很清晰：<strong>在推理并发不受极度限制的大部分场景里，<code>K=2</code> 中段折叠配 <code>Terminal KV Sharing</code> 已经是性价比拐点</strong>；强行把整栈推到三轮以上，不仅要靠 <code>LOOM</code> 独立路由器与 <code>OrbitLM</code> 门控正则死撑训练稳定，还更容易在代码与推理部署中诱发“过度思考却迟迟不交补丁”的延时退化。</p>
+<p>这里务必把<strong>教学假设滑窗、公开架构图实标滑窗以及全模型总开销</strong>三本账严格分开：</p>
+
+<ul>
+  <li><strong>朴素全存</strong>：Pass 2 完整重存全量 <code>1,000,000</code> tokens 的 KV，中段槽位多出 <strong><code>+100.0%</code></strong>。</li>
+  <li><strong>跨轮复用稀疏全局 KV + 假设 <code>W = 4,096</code> 滑窗（对应图 4 右柱教学示意）</strong>：Pass 2 复用 Pass 1 的稀疏全局 KV 与索引，仅按<strong>假设</strong>滑窗宽度 <code>W = 4,096</code> 分配 Pass-2 SWA 槽位，对应百万上下文中段槽位增量为 <code>4,096 / 1,000,000 =</code> <strong><code>+0.4096%</code></strong>（约 <code>+0.41%</code>）。</li>
+  <li><strong>公开架构图标注的实际第二遍滑窗 <code>W = 128</code></strong>：根据社区复现的 <code>GLM-5.4</code> 公开架构图，其第 2 遍 SWA 窗口实标为 <strong><code>W = 128</code></strong>——在同一 <code>1,000,000</code> 位置中段槽位分母下，额外槽位比例仅 <strong><code>128 / 1,000,000 = +0.0128%</code></strong>（整模型实际显存税率还取决于稀疏全局层比例、页表元数据与测得内存）。</li>
+</ul>
+
+<p>这一思路融合了 <code>YOCO / Universal YOCO</code>（单份全局基底）、<code>CLA / Gemma 2/3/4</code>（跨层缓存共享）与 <code>DSA / TidalDecode / Quest</code>（动态稀疏索引重用）。</p>
+
+<h3 id="zh-s3-3">3.3 一线实测反差：85 分钟“大思考”现象与候选假说<a class="heading-anchor" href="#zh-s3-3" aria-label="复制小节链接">#</a></h3>
+
+<p>在多轮探索（<code>Vibe Research</code> 约 <code>200+</code> GPU 小时、<code>14B+</code> token 平行对比的科研代理实验）与 Blender 长程任务中，中段折叠展现出了高密度推演能力；但在一项外部 <strong>Android APK 逆向工程</strong> 实测对比中，<code>GLM-5.4</code> 连续分析 <strong>85 分钟</strong> 仍未交出第一行补丁，反被 <code>GLM-5.3</code> 与紧凑模型抢先交付。</p>
+
+<p>注意：<strong>单靠这起 <code>85</code> 分钟个案本身，无法直接归因出到底哪个因素是主因</strong>。工程复盘将其拆成几条<strong>待验证的候选假说</strong>：① <strong>可验证奖励强化学习（<code>RLVR</code>）</strong> 训练偏好可能诱导过度核验而不愿交卷；② 轻重任务的<strong>停机/难度校准失灵</strong>；③ <code>106</code> 有效层发现更多边界疑点叠加每字计算变厚（<code>78L -&gt; 106L</code>）带来的延迟放大。正如一线工程师的判断——仅仅拉深模型并不自动管好后训练里的交卷纪律。</p>
 
 <hr>
 
-<h2 id="zh-s5">参考资料<a class="heading-anchor" href="#zh-s5" aria-label="复制小节链接">#</a></h2>
+<h2 id="zh-s4">4. 解码压舱石：<code>Terminal KV Sharing</code>、<code>LLA</code> 与 <code>LoopKV</code> 的精确边界<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>最后看部署推理侧的真实瓶颈。只要权重复用的模型在 Decode 阶段必须逐轮写入不同的 KV Cache，高并发长上下文就会被卡在 <code>L_eff × d_kv</code> 上。目前真正落地的主要有三类方案：</p>
 
 <ol>
+  <li><strong>零重训 <code>Terminal KV Sharing</code></strong>：在经过 <code>varloop</code> 训练的模型上直接免重训推理——Prefill 照旧跑满三轮中段循环；进入 Decode 前把末轮算出的终态缓存（KV 与短卷积状态）直接覆盖搬进浅轮槽位，<strong>在 <code>TML-d24-varloop-research</code>（从 <code>6 + 12×3 + 6 = 48</code> 个预填充有效层覆盖压缩为 <code>6 + 12 + 6 = 24</code> 个单遍解码槽位）上转入 <code>1</code> 遍单遍解码</strong>。在<strong>四项任务汇总评测</strong>上取得 <strong><code>2.19×</code> 纯解码提速（<code>613 -&gt; 280 ms/token</code>）与 <code>1.89×</code> 端到端提速</strong>；而在知识密集的 <strong>HotpotQA 单项上则为 <code>1.41×</code> 端到端提速</strong>，精确匹配（EM）从 <strong><code>65.8</code> 微降至 <code>65.0</code></strong>，清楚标出了质量换速度的边界。</li>
+  <li><strong>固定点低秩压缩：<code>LLA</code> (<code>arXiv:2607.15456</code>)</strong>：O'Neill &amp; Reid 观察到固定 <code>(token, layer, head)</code> 时，KV 向量沿循环步 $t = 1 \dots K$ 落在低秩光滑轨道上。仅用纯 SVD 投影（未做蒸馏，<code>distillation = n/a</code>）即可在 <strong><code>Huginn-3.5B</code> 的解码器独立评测设定（decoder-independent evaluation）</strong> 下实现 <strong><code>32×</code></strong> 跨轮缓存折叠；进一步配合注意力输出蒸馏微调则面向更高压缩率（如 <code>128×–256×</code> 及 <code>Ouro-2.6B</code>）配置。</li>
+  <li><strong>非均匀格点感知与 CUDA Graph 融合：<code>LoopKV</code> (<code>arXiv:2611.04137</code>)</strong>：对各 <code>(loop, layer)</code> 格子离线测敏，稳态核心压至 <code>2-bit</code> 或复用终轮 KV，敏感入口保留 <code>4-bit</code> 并写入融合 CUDA Graph——<code>Ouro-1.4B</code> 在 RTX PRO 6000 上比统一 <strong><code>KIVI-4</code></strong> 再省 <strong><code>35%</code></strong> KV 显存，在 <strong><code>16K</code> 延迟约束 goodput</strong> 下测得 <strong><code>1.7×–2.2×</code></strong> 吞吐抬升。</li>
+</ol>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>解码压缩方案</th><th>是否需要重训/微调</th><th>核心压缩手法</th><th>实测缓存 / 吞吐收益（附口径）</th><th>最佳适配场景</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>Terminal KV Sharing</code></strong></td><td><strong>零重训（直接推理）</strong></td><td>Full Prefill；末轮覆盖槽位（<code>6+12×3+6=48 -&gt; 6+12+6=24</code>）</td><td>4 任务套 <strong><code>2.19×</code> 解码 / <code>1.89×</code> E2E</strong>；HotpotQA <strong><code>1.41×</code> E2E</strong>（EM <code>65.8-&gt;65.0</code>）</td><td>已含 <code>varloop</code> 训练、优先压低解码延迟</td></tr>
+      <tr><td><strong><code>LLA</code></strong></td><td><code>32×</code> 仅用 SVD（更高压缩需蒸馏）</td><td>沿循环步数提取低秩潜轨迹投影并按需还原</td><td><code>Huginn-3.5B</code> <strong>解码器独立评测下 <code>32×</code></strong>（无蒸馏）</td><td>多轮（<code>K &gt;= 3</code>）全轮解码需保持深度不减</td></tr>
+      <tr><td><strong><code>LoopKV</code></strong></td><td>离线扫描 + 融合内核</td><td>入口保留 <code>4-bit</code>、核心压 <code>2-bit</code> 或复用终轮、写入 CUDA Graph</td><td>比 <code>KIVI-4</code> 再省 <strong><code>35%</code></strong>、<code>16K</code> 受限 goodput <strong><code>1.7×–2.2×</code></strong></td><td>显存紧绷的长上下文推理与消费级大卡</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>下方可运行 Python 片段在<strong>样本内合成“秩 2 + 噪声”轨迹矩阵</strong>上校验 <code>LLA</code> 的低秩压缩算术（在 $r=4$ 时压缩率 <strong><code>21.3x</code></strong>、重构相对误差 <strong><code>0.0611</code></strong>；注意该合成矩阵分解仅演示代数压缩比，不代表真实长文生成的端到端保真度）：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+<span class="tok-com"># In-sample synthetic rank-2-plus-noise LLA trajectory check</span>
+rng = <span class="tok-bi">np</span>.random.default_rng(<span class="tok-num">7</span>)
+T_tok, K_pass, d_kv = <span class="tok-num">128</span>, <span class="tok-num">4</span>, <span class="tok-num">64</span>
+u = rng.normal(<span class="tok-num">0.0</span>, <span class="tok-num">0.25</span>, size=(T_tok, <span class="tok-num">2</span>))
+v = rng.normal(<span class="tok-num">0.0</span>, <span class="tok-num">0.25</span>, size=(<span class="tok-num">2</span>, K_pass * d_kv))
+noise = rng.normal(<span class="tok-num">0.0</span>, <span class="tok-num">0.005</span>, size=(T_tok, K_pass * d_kv))
+kv_traj = <span class="tok-bi">np</span>.einsum(<span class="tok-str">&quot;ik,kj-&gt;ij&quot;</span>, u, v) + noise
+U, S, Vt = <span class="tok-bi">np</span>.linalg.svd(kv_traj, full_matrices=<span class="tok-kw">False</span>)
+r = <span class="tok-num">4</span>
+recon = <span class="tok-bi">np</span>.einsum(<span class="tok-str">&quot;ik,k,kj-&gt;ij&quot;</span>, U[:, :r], S[:r], Vt[:r, :])
+err = <span class="tok-bi">np</span>.linalg.norm(kv_traj - recon) / <span class="tok-bi">np</span>.linalg.norm(kv_traj)
+ratio = (T_tok * K_pass * d_kv) / (r * (T_tok + K_pass * d_kv))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;LLA r={r}: rel_err={err:.4f}, compress={ratio:.1f}x&quot;</span>)</code></pre>
+</div>
+
+<p>把层内 <code>CoE</code> 接力、<code>Loopie</code> 的 <code>AABBCC</code> 演进以及 <code>GLM-5.4</code> 的中段折叠放在一起对比，取舍已经十分清晰：纯 FFN 黑屋接力的 <code>CoE</code> 受限于无法重读上下文与瘦矩阵通信惩罚，在大规模预训练中逐步让位于包含 Attention 的整块折叠；而保留两遍中段折叠（<code>K = 2</code>）、配合 <code>Terminal KV Sharing</code> 或混合稀疏滑窗缓存，是目前兼顾逻辑深度与显存带宽的最稳交汇点。</p>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
   <li>Zihan Wang et al., <em>Chain-of-Experts: Unlocking the Communication Power of Mixture-of-Experts Models</em>, <a href="https://arxiv.org/abs/2506.18945" target="_blank" rel="noopener">arXiv:2506.18945</a> (2025).</li>
-  <li>Zitian Gao et al., <em>Loop the Loopies!</em>, <a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a> (2026).</li>
-  <li>Di He et al., <em>Looping Beyond Twice: A Scalable Recipe for Looped Mixture-of-Experts</em>, <a href="https://arxiv.org/abs/2610.01153" target="_blank" rel="noopener">arXiv:2610.01153</a> (2026).</li>
-  <li>Andrei Marchenko et al., <em>Closing the Loop: Practical Training Recipes for Looped Language Models</em>, <a href="https://arxiv.org/abs/2610.00673" target="_blank" rel="noopener">arXiv:2610.00673</a> (2026).</li>
-  <li>Benhao Huang et al., <em>Towards Looped Models Done Right Part II: Rethinking at Fixed Points</em>, <a href="https://arxiv.org/abs/2610.06833" target="_blank" rel="noopener">arXiv:2610.06833</a> (2026).</li>
-  <li>Sangmin Bae et al., <em>Mixture-of-Recursions: Learning Dynamic Recursive Depths for Adaptive Token-Level Computation</em>, <a href="https://arxiv.org/abs/2507.10524" target="_blank" rel="noopener">arXiv:2507.10524</a> (2025).</li>
-  <li>Tianyu Fu et al., <em>Think-at-Hard: Dynamic Looped Transformers for Improved Reasoning</em>, <a href="https://arxiv.org/abs/2511.08577" target="_blank" rel="noopener">arXiv:2511.08577</a> (2025).</li>
-  <li>Victor Conchello Vendrell et al., <em>Memory-Efficient Looped Transformer: Decoupling Compute from Memory in Looped Language Models</em>, <a href="https://arxiv.org/abs/2605.07721" target="_blank" rel="noopener">arXiv:2605.07721</a> (2026).</li>
+  <li>Zitian Gao et al., <em>Loop the Loopies!</em>, <a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a> (2026) · HUSTVL &amp; ByteDance Seed, <em>Mixture-of-Loops Transformer</em> (<code>MoLT</code>), <a href="https://arxiv.org/abs/2611.34923" target="_blank" rel="noopener">arXiv:2611.34923</a> (2026) · Jonathan Williams et al., <em>Final-Loop Mixtures</em> (Appendix C), <a href="https://arxiv.org/abs/2612.04683" target="_blank" rel="noopener">arXiv:2612.04683</a> (2026).</li>
   <li>James O'Neill and Fergal Reid, <em>Looped Latent Attention: Cross-Loop KV Compression for Looped Transformers</em>, <a href="https://arxiv.org/abs/2607.15456" target="_blank" rel="noopener">arXiv:2607.15456</a> (2026).</li>
   <li>Tianle Zhou et al., <em>LoopKV: Loop-Aware KV Cache Compression for Serving Looped Transformers</em>, <a href="https://arxiv.org/abs/2611.04137" target="_blank" rel="noopener">arXiv:2611.04137</a> (2026).</li>
-  <li>Xinlin Zhuang et al., <em>What Makes Recurrence Effective in Looped Language Models?</em>, <a href="https://arxiv.org/abs/2609.36636" target="_blank" rel="noopener">arXiv:2609.36636</a> (2026).</li>
-  <li><em>Decoding Looped Transformers Better for (Almost) Free (LoopCD)</em>, <a href="https://arxiv.org/abs/2610.02185" target="_blank" rel="noopener">arXiv:2610.02185</a> (2026).</li>
-  <li><em>Mixture-of-Loops Transformer (MoLT)</em>, <a href="https://arxiv.org/abs/2611.34923" target="_blank" rel="noopener">arXiv:2611.34923</a> (2026); <em>Dynamic Large Concept Models (DLCM)</em>, <a href="https://arxiv.org/abs/2512.24617" target="_blank" rel="noopener">arXiv:2512.24617</a> (2025); <em>ConceptMoE</em>, <a href="https://arxiv.org/abs/2601.21420" target="_blank" rel="noopener">arXiv:2601.21420</a> (2026).</li>
-  <li>Jie (@callmejie6), <em>Zero-Retrain 2.19x Decoding via Terminal Cache Sharing on Inkling 2 Mini</em>, X Technical Post &amp; Zhipu AI GLM-5.4 Loop Transformer Engineering Release Notes (2026).</li>
+  <li>Jie (@callmejie6), <a href="https://github.com/callmejie6/inkling-mol-hybrid#experimental-results" target="_blank" rel="noopener"><em>Zero-Retrain 2.19x Decoding via Terminal Cache Sharing on TML-d24-varloop-research</em></a> &amp; Zhipu AI <a href="https://z.ai/blog/glm-5.4?lang=en" target="_blank" rel="noopener"><em>GLM-5.4 Technical Account</em></a>（架构示意参考 CodingPlan 技术拆解）(2026).</li>
 </ol>
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>Once recurrence moves inside Mixture-of-Experts (MoE) backbones at frontier token budgets, abstract depth discussions collapse into two concrete engineering tradeoffs: <strong>first, how should weights be folded—cycling sequentially through a stack (<code>ABCABC</code>) or repeating individual layers in place (<code>AABBCC</code>)? Second, once effective depth doubles or triples, how do you stop KV cache memory and per-token latency from exploding alongside it?</strong></p>
+<p>At first glance, pairing weight looping with sparse Mixture-of-Experts (MoE) sounds like a free lunch: if <code>48</code> or <code>78</code> physical layers overflow GPU memory, why not loop the middle stack <code>2</code> or <code>3</code> times and double logical depth for zero extra weights? The moment teams run those designs on frontier clusters, however, two immediate engineering problems collide.</p>
 
-<p>Across Chain-of-Experts (<code>CoE</code>), the <code>600B</code>-token phase transition in <code>Loopie</code>, the empirical <code>Loop &lt;= 2</code> ceiling, <code>GLM-5.4</code>'s middle-segment folding, and decoding compressors like <code>Terminal KV Sharing</code> and <code>LoopKV</code>, recent work maps out the full balance sheet.</p>
+<p><strong>First, which direction should you fold?</strong> Do you pass tokens sequentially between experts inside a single FFN (<code>CoE</code>), cycle through a whole block stack (<code>ABCABC</code>), or repeat individual layers back-to-back in place (<code>AABBCC</code>)? <strong>Second, how do you stop the hidden tax?</strong> Static weights in the repeated core drop by $K\times$—giving a full-stack ratio of $(U + KC)/(U + C)$ when untied Prelude/Coda layers hold weight $U$ and the core holds $C$ relative to an unrolled equivalent—yet naive unrolled KV caches, HBM weight traffic, and slower per-token decode still scale right alongside effective depth.</p>
 
-<hr>
-
-<h2 id="en-s1">1. Why CoE Saves VRAM: In-Layer Relay vs. Stacking Physical Layers<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
-
-<p>Standard MoE layers invoke top-$K$ parallel experts independently: none sees what the others computed. Buying $C\times$ deeper combinatorial expert composition the conventional way requires stacking $C\times$ more physical Transformer layers, multiplying both static expert parameters and long-context attention KV slots.</p>
-
-<p>Wang et al. (2025) move sequential iteration inside the FFN block with <strong>Chain-of-Experts</strong> (<code>CoE</code>, <code>arXiv:2506.18945</code>). Instead of executing $K$ experts in parallel once, each token takes $C$ sequential steps within the same layer, selecting only $K / C$ experts per step via step-specific routers over the shared resident pool:</p>
-
-<p>$$h^{(c)} = h^{(c-1)} + \sum_{e \in \text{Top-}(K/C)\!\left(r^{(c)}(h^{(c-1)})\right)} g_e^{(c)}\!\left(h^{(c-1)}\right) \mathrm{FFN}_e\!\left(h^{(c-1)}\right)$$</p>
-
-<figure class="tb-figure tb-paper-fig">
-  <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/wang2025-coe-relay.png" alt="Original paper figure (Wang et al., 2025, Fig. 1): Standard parallel MoE routing versus Chain-of-Experts iterating tokens across step-dedicated routers inside one layer (arXiv:2506.18945)." width="1400" height="634" style="aspect-ratio: 1400 / 634;" loading="eager" decoding="async">
-    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
-  </div>
-  <figcaption><strong>Figure 1</strong>: Original paper figure (Wang et al., 2025, Fig. 1): Standard parallel MoE routing versus Chain-of-Experts iterating tokens across step-dedicated routers inside one layer (<a href="https://arxiv.org/abs/2506.18945" target="_blank" rel="noopener">arXiv:2506.18945</a>).</figcaption>
-</figure>
-
-<p><strong>This directly explains how CoE saves memory:</strong></p>
-
-<ol>
-  <li><strong>Exponential routing combinations without duplicating weight banks</strong>: Replacing parallel <code>K=4</code> with two sequential <code>K=2</code> passes holds active per-token FLOPs constant while unlocking deeper multi-step routing compositions from the same resident matrix pool (lowering math validation loss from <code>1.20</code> to <code>1.12</code> at matched compute), removing the extra physical layers you would otherwise keep in HBM.</li>
-  <li><strong>Zero KV cache multiplication</strong>: Because iteration stays inside the FFN, attention depth and KV footprint remain <code>1x</code>, avoiding the linear KV growth of full-block looping.</li>
-  <li><strong>The hidden communication tax</strong>: That single MoE layer now pays $C$ sequential Expert Parallelism <code>All-to-All</code> synchronization barriers instead of one, raising tail latency at low batch size or across slow interconnects.</li>
-</ol>
+<p>Tracing Chain-of-Experts (<code>CoE</code>), <code>Loopie-20B</code>'s <code>600B</code>-token crossover against non-looped <code>Qwen3-30B</code>, <code>GLM-5.4</code>'s middle-segment CPT folding, and decode compressors (<code>Terminal KV Sharing</code>, <code>LLA</code>, <code>LoopKV</code>) separates true depth leverage from hidden serving debt.</p>
 
 <hr>
 
-<h2 id="en-s2">2. Folding Direction: <code>ABCABC</code> vs. <code>AABBCC</code> and the Two-Loop Ceiling<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+<h2 id="en-s1">1. Why <code>CoE</code> Saves VRAM: In-Layer Relay vs. FFN Without Attention<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
 
-<p>Scaling out from single FFN blocks to Transformer blocks creates two distinct loop patterns: <strong>Model-Loop (<code>ABCABC</code>)</strong>, popularized by Universal Transformers, <code>Huginn</code>, <code>OrbitLM</code>, and <code>Ouro</code>, versus <strong>Layer-Loop (<code>AABBCC</code>)</strong>, which repeats each block back-to-back.</p>
+<p>In a standard MoE (Mixture-of-Experts) layer, a router chooses Top-$K$ experts in parallel and sums their outputs:</p>
 
-<p>At small dense scales or short <code>10B</code>-token runs, <code>AABBCC</code> looks broken: layer <code>A</code>'s output distribution poorly matches its own input distribution, so immediate reuse causes severe distribution shift and loses reliably to interleaved <code>ABCABC</code>.</p>
+<p>$$y = x + \sum_{e \in \text{Top-}K(r(x))} g_e(x)\,\mathrm{FFN}_e(x)$$</p>
 
-<p>Yet Gao et al. (2026) in <em><strong>Loop the Loopies!</strong></em> (<code>arXiv:2607.16051</code>, <code>20B-A2B</code> and <code>6B-A0.6B</code>) uncovered a stark scale crossover: <strong>before ~<code>600B</code> tokens <code>AABBCC</code> slightly trails, but past the <code>600B</code> threshold its loss slope steepens and overtakes compute-matched <code>Qwen3-30B-A3B</code>-style baselines.</strong> Trained for 4 epochs over a <code>570B</code> high-quality subset (<code>Nemotron-CC v2</code>), <code>Loopie</code> sustains near-linear improvements and finishes over <code>1</code> point above single-epoch matched-compute baselines. On hardware, calling block <code>A</code> twice consecutively also keeps weights and local KV states hot in on-chip caches instead of bouncing across pipeline stages.</p>
+<p>One subtle limitation sits right inside that sum: <strong>all $K$ chosen experts execute blind to one another.</strong> If both a syntax expert and an arithmetic expert fire on the same token, neither can read the other's intermediate output until the next physical layer. Buying $C\times$ deeper expert composition conventionally requires stacking $C\times$ more layers—multiplying both static MoE weights and long-context attention KV caches.</p>
+
+<p>Wang et al. (2025) move sequential dependency inside a single FFN via <strong>Chain-of-Experts</strong> (<code>CoE</code>, <code>arXiv:2506.18945</code>). Instead of running <code>Top-K</code> in parallel once, a token takes $C$ sequential steps through the same physical expert bank, picking <code>Top-(K/C)</code> experts per step via step-specific routers $r^{(c)}$ and weights $g^{(c)}$:</p>
+
+<p>$$h^{(c)} = h^{(c-1)} + \sum_{e \in \text{Top-}(K/C)\!\left(r^{(c)}(h^{(c-1)})\right)} g_e^{(c)}\!\left(h^{(c-1)}\right)\,\mathrm{FFN}_e\!\left(h^{(c-1)}\right), \qquad c = 1, \dots, C$$</p>
+
+<p>Notice the <strong>Inner Residual <span class="math-paren">($h^{(c-1)} + \dots$)</span></strong>: step 1 writes its partial scratchpad delta back onto the original prompt representation so step 2 experts see both the raw problem state and step 1's output simultaneously.</p>
+
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">Calculation</span>
+  <p><strong>Worked Toy Problem: "3 apples at <span class="no-katex">&#36;</span>5 each, then 20% off" — Why Parallel Top-2 Fails Where <code>CoE</code> Succeeds</strong></p>
+  <p>Encode the token state in 2D as $x = [3,\, 5]$ (<code>coord 0</code> = count $h_0 = 3$, <code>coord 1</code> = price/subtotal $h_1 = 5$), and define two pool experts:</p>
+  <ul>
+    <li><strong>Subtotal Expert $E_{\text{mul}}$</strong>: fires when $h_1 &lt; 10$, returning $\Delta = [0,\, (h_0 - 1) h_1]$ so <code>coord 1</code> advances from <code>5</code> to <code>3 × 5 = 15</code>; otherwise outputs <code>[0, 0]</code>.</li>
+    <li><strong>Discount Expert $E_{\text{disc}}$</strong>: fires only once a subtotal $&gt; 10$ is visible, returning $\Delta = [0,\, -0.2\,h_1]$; when $h_1 \le 10$, outputs <code>[0, 0]</code>.</li>
+  </ul>
+  <p>Compare identical active FLOPs:</p>
+  <ol>
+    <li><strong>Parallel <code>Top-2</code> (<code>{E_mul, E_disc}</code> run blindly)</strong>: both read $h^{(0)} = [3,\, 5]$. $E_{\text{mul}}$ emits <code>[0, 10]</code>, while $E_{\text{disc}}$ sees <code>5 &lt;= 10</code> and emits <code>[0, 0]</code>! Their sum stops at $[3,\, \mathbf{15}]$ without discounting—and unordered sets <code>{E_mul, E_disc}</code> and <code>{E_disc, E_mul}</code> are indistinguishable.</li>
+    <li><strong>Sequential <code>CoE</code> (<code>2 × Top-1</code> relay)</strong>: Pass 1 activates $E_{\text{mul}}$, advancing state to $h^{(1)} = [3,\, 15]$. Pass 2 routes on $h^{(1)}$, sees <code>15 &gt; 10</code>, triggers $E_{\text{disc}}$ (<code>[0, -3]</code>), and lands at $[3,\, \mathbf{12}]$.</li>
+  </ol>
+  <p>Combinatorially, with $E = 8$ experts, parallel <code>Top-4</code> offers $\binom{8}{4} = \mathbf{70}$ unordered subsets, whereas <code>C = 2</code> rounds of <code>Top-2</code> expand to $\binom{8}{2}^2 = 28^2 = \mathbf{784}$ ordered compositions (<code>11.2x</code> more paths). Separately, in CoE §4's measured benchmark comparing <strong>parallel <code>Top-8</code> against two rounds of <code>Top-4</code></strong> at matched active FLOPs, math validation loss dropped from <code>1.20</code> to <code>1.12</code>.</p>
+</div>
+
+<p>The minimal Python check below verifies the <code>2D</code> sequential relay outcome directly (<code>[3.0, 15.0]</code> vs. <code>[3.0, 12.0]</code>):</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+<span class="tok-com"># 2D CoE toy: h[0] = count (3), h[1] = unit price / subtotal (5)</span>
+x = <span class="tok-bi">np</span>.array([<span class="tok-num">3.0</span>, <span class="tok-num">5.0</span>])
+<span class="tok-kw">def</span> <span class="tok-fn">mul_exp</span>(h):
+    <span class="tok-kw">if</span> h[<span class="tok-num">1</span>] &lt; <span class="tok-num">10</span>:
+        <span class="tok-kw">return</span> <span class="tok-bi">np</span>.array([<span class="tok-num">0.0</span>, (h[<span class="tok-num">0</span>] - <span class="tok-num">1.0</span>) * h[<span class="tok-num">1</span>]])
+    <span class="tok-kw">return</span> <span class="tok-bi">np</span>.zeros(<span class="tok-num">2</span>)
+
+<span class="tok-kw">def</span> <span class="tok-fn">disc_exp</span>(h):
+    <span class="tok-kw">if</span> h[<span class="tok-num">1</span>] &gt; <span class="tok-num">10</span>:
+        <span class="tok-kw">return</span> <span class="tok-bi">np</span>.array([<span class="tok-num">0.0</span>, -<span class="tok-num">0.2</span> * h[<span class="tok-num">1</span>]])
+    <span class="tok-kw">return</span> <span class="tok-bi">np</span>.zeros(<span class="tok-num">2</span>)
+
+h_par = x + mul_exp(x) + disc_exp(x)
+h_1 = x + mul_exp(x)
+h_coe = h_1 + disc_exp(h_1)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;CoE 2D: par={h_par.tolist()} vs coe={h_coe.tolist()}&quot;</span>)</code></pre>
+</div>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/gao2026-loopie-arch.png" alt="Original paper figure (Gao et al., 2026, Fig. 1): Structural comparison between layer-loop (aabbcc) and model-loop (abcabc) unrolling in Loopie (arXiv:2607.16051)." width="1400" height="531" style="aspect-ratio: 1400 / 531;" loading="eager" decoding="async">
+    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/wang2025-coe-relay.png" alt="Original paper figure (Wang et al., 2025, Fig. 1): Standard parallel MoE routing sums independent experts blindly (left), whereas Chain-of-Experts loops tokens through step-specific routers inside the same expert pool (arXiv:2506.18945)." width="1400" height="634" style="aspect-ratio: 1400 / 634;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
   </div>
-  <figcaption><strong>Figure 2</strong>: Original paper figure (Gao et al., 2026, Fig. 1): Structural comparison between layer-loop (aabbcc) and model-loop (abcabc) unrolling in Loopie (<a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a>).</figcaption>
+  <figcaption><strong>Figure 1</strong>: Standard parallel MoE routing sums independent experts blindly (left), whereas Chain-of-Experts loops tokens through step-specific routers inside the same expert pool (<a href="https://arxiv.org/abs/2506.18945" target="_blank" rel="noopener">arXiv:2506.18945</a>). (Source: Wang et al., 2025, Fig. 1)</figcaption>
 </figure>
 
-<p>Even with clean topologies, almost every large-scale team hits the same empirical ceiling when pushing beyond two passes—the <strong><code>Loop &lt;= 2</code> rule</strong>:</p>
+<p>In the figure above, parallel MoE (left) routes every active expert horizontally into one blind adder, whereas <code>CoE</code> (right) loops the output vector back beneath dedicated step routers <code>Router 1 -&gt; Router 2</code> over the same resident expert pool. Because no extra Attention layers are added, KV footprint stays strictly <code>1x</code>.</p>
+
+<p>Compared with standard parallel MoE once cluster parameter budgets expand, <code>CoE</code> incurs $C$ serial dispatch/combine rounds and faces four engineering constraints:</p>
 
 <ol>
-  <li><strong>Why passes 3+ stall (<code>LOOM</code> diagnostics)</strong>: He et al. (2026) in <em><strong>Looping Beyond Twice</strong></em> (<code>arXiv:2610.01153</code>) pinpoint two failure modes: <strong>accumulating residual variance across loops (curse of depth)</strong> and <strong>expert selection collapse</strong>, where shared routers repeatedly route tokens to identical experts so extra passes compute without specialization diversity. Adding residual scaling, embedding re-injection, <strong>per-loop independent routers</strong>, looping residuals, and segmented backpropagation stabilized <code>329M</code> and <code>1.7B</code> runs.</li>
+  <li><strong>$C$ serial Expert Parallelism (<code>EP</code>) dispatch/combine rounds</strong>: Splitting one <code>All-to-All</code> barrier into $C$ serialized rounds changes a simple fixed-byte communication cost model from $\alpha + \beta S$ to $C\alpha + \beta S$, magnifying latency overhead $\alpha$ on low-batch inference and slower inter-node fabrics.</li>
+  <li><strong>Capacity saved, Decode High Bandwidth Memory (<code>HBM</code>) traffic unchanged</strong>: Small-batch decoding is bound by how many expert weight bytes stream from HBM per token; calling <code>K/C</code> different experts $C$ times reads just as many scattered weight matrices with worse cache reuse.</li>
+  <li><strong>Halving tokens-per-expert triggers skinny GEMM collapse</strong>: Splitting <code>Top-8</code> into <code>2 × Top-4</code> cuts tokens arriving at each expert in half, dropping GEMMs below Tensor Core <strong><code>WGMMA</code></strong> (Hopper Warp-Group Matrix Multiply-Accumulate) minimum tile sizes and wasting FLOPs on zero padding (detailed in <a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><em>Fine-Grained MoE Throughput Cliffs: DeepEP Dispatch, EPLB Rebalancing, and Speed-of-Light Limits</em></a>).</li>
+  <li><strong>Thinking inside an isolated "dark room" without Attention</strong>: FFN layers never mix information across tokens. Looping <code>4</code> times inside an FFN leaves a token blind to the rest of the sequence—if intermediate reasoning reveals a need to re-check token #12 in the prompt, an FFN loop has no Attention head to look back. Full-block looping bundles Attention into every iteration so queries re-scan history after each thought step.</li>
 </ol>
 
-<figure class="tb-figure tb-paper-fig">
-  <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/he2026-loom-routing.png" alt="Original paper figure (He et al., 2026, Fig. 4): Across 9 loops, shared routing collapses cosine similarity and expert selection diversity, whereas per-loop independent routing restores specialization (arXiv:2610.01153)." width="1400" height="399" style="aspect-ratio: 1400 / 399;" loading="lazy" decoding="async">
-    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
-  </div>
-  <figcaption><strong>Figure 3</strong>: Original paper figure (He et al., 2026, Fig. 4): Across 9 loops, shared routing collapses cosine similarity and expert selection diversity, whereas per-loop independent routing restores specialization (<a href="https://arxiv.org/abs/2610.01153" target="_blank" rel="noopener">arXiv:2610.01153</a>).</figcaption>
-</figure>
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Axis</th><th>Standard Parallel MoE</th><th>In-Layer <code>CoE</code> (<code>C</code> FFN rounds)</th><th>Whole-Block Loop (<code>Loopie / Inkling</code>)</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Attention inside each loop step</strong></td><td>1x Attention pass</td><td><strong>None (FFN dark-room relay)</strong></td><td><strong>Every pass re-attends across sequence</strong></td></tr>
+      <tr><td><strong>Static expert weights</strong></td><td>$1\times$ per physical layer</td><td>Deep composition at constant FFN pool</td><td>$1/K$ via weight reuse</td></tr>
+      <tr><td><strong>Long-context KV cache</strong></td><td>Linear in physical depth</td><td><strong>Strictly <code>1x</code> (zero KV growth)</strong></td><td>Expands across repeated layers unless shared</td></tr>
+      <tr><td><strong>EP serving &amp; tile efficiency</strong></td><td>1 barrier, full tokens/expert</td><td>$C$ barriers, halved batch per expert</td><td>Sequential blocks, full tokens/expert per step</td></tr>
+      <tr><td><strong>Practical status (2026)</strong></td><td>Mainstream flagship baseline</td><td>Tight param budgets ($C$ serial rounds)</td><td>Dominant loop template at <code>K=2</code> &amp; edge scale</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="en-s2">2. Folding Direction: <code>ABCABC</code> vs. <code>AABBCC</code> and <code>Loopie-20B</code>'s <code>600B</code> Crossover vs. <code>Qwen3-30B</code><a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Moving recurrence to full Transformer blocks leaves one immediate structural fork: <strong>Model-Loop (<code>ABCABC</code>)</strong>, cycling through a multi-layer core end-to-end (<code>Universal Transformer</code>, <code>Huginn</code>, <code>Ouro</code>, <code>OrbitLM</code>), versus <strong>Layer-Loop (<code>AABBCC</code>)</strong>, repeating each physical block back-to-back (<code>Loopie</code>).</p>
+
+<h3 id="en-s2-1">2.1 Car-Factory Scheduling &amp; <code>80 GB</code> Warehouse vs. <code>50 MB L2</code> Cutting Board<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>At small dense scales or <code>10B</code>-token experiments, <code>AABBCC</code> performs poorly: layer <code>A</code>'s output distribution mismatches its own input distribution, causing harsh distribution shock on back-to-back reuse relative to interleaved <code>ABCABC</code>.</p>
+
+<p>At cluster scale, however, system mechanics reverse the preference. Picture a 3-machine car assembly line (<code>Machine 1 = A chassis</code>, <code>Machine 2 = B engine</code>, <code>Machine 3 = C paint</code>):</p>
+
+<ol>
+  <li><strong>Pipeline Parallelism (<code>PP</code>) runs without collisions under <code>AABBCC</code></strong>: When <code>A, B, C</code> live on Machines <code>1, 2, 3</code>, <code>ABCABC</code> fails three ways:</li>
+</ol>
+
+<ul>
+  <li><strong>Traffic collisions</strong>: Batch 1 finishing <code>1-&gt;2-&gt;3</code> loops back onto Machine 1 just as new microbatches or backward passes arrive.</li>
+  <li><strong>Hop explosion (<code>2 -&gt; 5</code> jumps)</strong>: Cycling <code>1-&gt;2-&gt;3-&gt;1-&gt;2-&gt;3</code> sends traffic over five inter-node hops including the longest rack-spanning <code>3-&gt;1</code> link (whereas unrolling onto <code>6</code> machines reverts weights to <code>2x</code> and adds sync <code>All-Reduce</code>).</li>
+  <li><strong>Unidirectional <code>AABBCC</code></strong>: Machine 1 runs <code>A</code> twice locally before stepping <strong><code>1-&gt;2-&gt;3</code> (<code>2</code> hops total)</strong>—all traffic stays unidirectional under <code>AABBCC</code> with standard <strong><code>1F1B</code></strong> (one-forward-one-backward) schedules.</li>
+</ul>
 
 <ol start="2">
-  <li><strong>Training economics and exit-gate collapse (<code>OrbitLM</code>)</strong>: From <code>7B</code> coding models (<code>LoopCoder-v2</code>, finding <code>K=2</code> optimal before positional-shift overhead wins at <code>K&gt;=3</code>) to Section 2.8 of <code>Loopie</code> ($N\times$ parameters still outperforms $N\times$ loops) and <code>400B</code> industrial tests, <strong><code>K=2</code> remains the practical sweet spot</strong> unless memory or unique tokens strictly cap parameter growth. Meanwhile, Marchenko et al. (2026) in <em><strong>Closing the Loop</strong></em> (<code>arXiv:2610.00673</code>) show that <strong>learning-rate warmup plus stronger exit-gate regularization prevents early collapse onto loop 1</strong>, compressing <code>Ouro</code>'s <code>7.7T</code>-token staged pipeline into a two-stage <code>310B</code>-token recipe (verified up to <code>1.48T</code> tokens) where a <code>1.4B</code> LoopLM gains <code>+14</code> on GSM8K, <code>+10</code> on MATH, and <code>+22</code> on DROP over matched dense baselines and approaches a <code>3.9B</code> dense model at <code>37%</code> of its parameters (though <code>3.9B</code> dense remains <code>1.4x</code> cheaper to train).</li>
+  <li><strong>Decode HBM bandwidth (<code>80 GB</code> warehouse vs. <code>50 MB L2</code> cutting board)</strong>: Take a <strong>Tensor Parallel (<code>TP</code>)</strong> + quantized slice where each MoE layer's active weights occupy <strong><code>30 MB</code></strong> and on-chip <code>L2 Cache</code> holds <strong><code>50 MB</code></strong>:</li>
 </ol>
+
+<div class="tb-callout is-calc">
+  <span class="tb-callout-label">Calculation</span>
+  <p><strong>Worked Cache Trace: Assumptions Behind <code>180 MB</code> vs. <code>90 MB</code> (<code>30 MB</code> active weights/layer)</strong> This illustrative trace assumes four conditions: (1) each layer's <code>30 MB</code> active slice fits inside the <code>50 MB</code> L2 cache; (2) the same active addresses repeat identically on the second consecutive visit; (3) the second visit hits in L2 under <code>AABBCC</code>; and (4) intervening <code>B</code> and <code>C</code> weights (<code>30 + 30 = 60 MB &gt; 50 MB</code>) evict <code>A</code> under <code>ABCABC</code>:</p>
+  <ul>
+    <li><strong><code>ABCABC</code></strong>: Every layer switch evicts the prior layer (<code>0%</code> L2 weight hit rate on Pass 2), giving <code>6 × 30 MB =</code> <strong><code>180 MB</code></strong> total HBM reads.</li>
+    <li><strong><code>AABBCC</code></strong>: Load <code>A (30 MB)</code> once into L2, compute Pass 1, hit warm L2 immediately for Pass 2, then repeat for <code>B</code> and <code>C</code>, cutting total HBM reads in half to <code>3 × 30 MB =</code> <strong><code>90 MB</code></strong>.</li>
+    <li><strong>Critical caveat</strong>: If per-GPU layer slices exceed L2 capacity (<code>&gt;100 MB/layer</code>), L2 thrashes in both layouts.</li>
+  </ul>
+</div>
+
+<p>The two-line trace check below computes this <code>50 MB L2</code> byte balance (<code>180 MB</code> vs. <code>90 MB</code>):</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python">layer_mb, l2_mb = <span class="tok-num">30.0</span>, <span class="tok-num">50.0</span>
+hbm_abc = <span class="tok-num">6</span> * layer_mb
+hbm_aab = <span class="tok-num">3</span> * (layer_mb <span class="tok-kw">if</span> layer_mb &lt;= l2_mb <span class="tok-kw">else</span> <span class="tok-num">2</span> * layer_mb)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;HBM: ABCABC={hbm_abc:.0f}MB vs AABBCC={hbm_aab:.0f}MB&quot;</span>)</code></pre>
+</div>
+
+<h3 id="en-s2-2">2.2 Why <code>Loopie</code> (<code>arXiv:2607.16051</code>) Flips Past <code>600B</code> Tokens<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Because <code>AABBCC</code> is markedly cheaper in hardware traffic, teams tested whether its early training deficit eventually disappears at large token horizons. In <em><strong>Loop the Loopies!</strong></em>, Gao et al. (2026) pushed training budgets toward trillion-token regimes and documented a crossover against a larger non-looped baseline:</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
-    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/closingloop2026-gate-collapse.png" alt="Original paper figure (Marchenko et al., 2026, Fig. 3): Without LR warmup and exit-gate regularization, gates collapse entirely onto loop 1; the OrbitLM recipe preserves balanced loop utilization (arXiv:2610.00673)." width="1217" height="424" style="aspect-ratio: 1217 / 424;" loading="lazy" decoding="async">
+    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/gao2026-loopie-arch.png" alt="Original paper figure (Gao et al., 2026, Fig. 1): Structural contrast between Layer-Loop (aabbcc repeated in place) and Model-Loop (abcabc cycling) across physical layers (arXiv:2607.16051)." width="1400" height="531" style="aspect-ratio: 1400 / 531;" loading="eager" decoding="async">
     <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
   </div>
-  <figcaption><strong>Figure 4</strong>: Original paper figure (Marchenko et al., 2026, Fig. 3): Without LR warmup and exit-gate regularization, gates collapse entirely onto loop 1; the OrbitLM recipe preserves balanced loop utilization (<a href="https://arxiv.org/abs/2610.00673" target="_blank" rel="noopener">arXiv:2610.00673</a>).</figcaption>
+  <figcaption><strong>Figure 2</strong>: Structural contrast between Layer-Loop (aabbcc repeated in place) and Model-Loop (abcabc cycling) across physical layers (<a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a>). (Source: Gao et al., 2026, Fig. 1)</figcaption>
 </figure>
+
+<p>In the paper's Fig. 1 above, the <strong>top panel (<code>Layer-loop / aabbcc</code>)</strong> repeats each physical layer in place before advancing, whereas the <strong>bottom panel (<code>Model-loop / abcabc</code>)</strong> cycles round-trip through the whole sub-stack. Building on this layout split, the four-topology diagram below contrasts strategies for taming recurrent KV expansion:</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -444,11 +672,11 @@ configs = [
       <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Four Looped MoE Topologies: Fixed Block Loop, CoE, MoLT-KV &amp; Final-Loop Branches</text>
 
       <rect class="tz-inner" x="22" y="48" width="182" height="146" rx="10"/>
-      <text class="tz-label" x="113" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. Inkling / Loopie</text>
+      <text class="tz-label" x="113" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. Block Loop (Inkling-2)</text>
       <rect class="tz-node" x="34" y="80" width="158" height="36" rx="7"/>
       <text class="tz-mono" x="113" y="102" text-anchor="middle" font-size="9">L6..L17 (×3 passes)</text>
       <path class="tz-edge-op" d="M 192 98 L 198 98 L 198 130 L 30 130 L 30 98 L 34 98" marker-end="url(#e1f1-en-arr-op)"/>
-      <text class="tz-sub" x="113" y="150" text-anchor="middle" font-size="9">6 + 12×3 + 6 | 3× KV</text>
+      <text class="tz-sub" x="113" y="150" text-anchor="middle" font-size="9">6 + 12×3 + 6 | 3× core (2× stack KV)</text>
       <text class="tz-op-text" x="113" y="176" text-anchor="middle" font-size="9.2">Depth reuse (full KV)</text>
 
       <rect class="tz-inner" x="212" y="48" width="182" height="146" rx="10"/>
@@ -464,7 +692,7 @@ configs = [
       <rect class="tz-inner" x="402" y="48" width="182" height="146" rx="10"/>
       <text class="tz-label" x="493" y="68" text-anchor="middle" font-size="10.2" font-weight="600">3. MoLT-KV Decoupled</text>
       <rect class="tz-op" x="414" y="80" width="158" height="36" rx="7"/>
-      <text class="tz-op-text" x="493" y="102" text-anchor="middle" font-size="9">Attn(Q_t, KV_t-1^(l-1))</text>
+      <text class="tz-op-text" x="493" y="102" text-anchor="middle" font-size="9">Attn(Q_t, KV_&lt;t^(k-1))</text>
       <text class="tz-sub" x="493" y="150" text-anchor="middle" font-size="8.8">Reads prev KV | 1-pass decode</text>
       <text class="tz-op-text" x="493" y="176" text-anchor="middle" font-size="9.2">Deep prefill / shallow dec</text>
 
@@ -474,80 +702,133 @@ configs = [
       <text class="tz-mono" x="641" y="102" text-anchor="middle" font-size="9">Branch A</text>
       <rect class="tz-op" x="692" y="80" width="74" height="36" rx="7"/>
       <text class="tz-op-text" x="729" y="102" text-anchor="middle" font-size="9">Branch B</text>
-      <text class="tz-sub" x="685" y="150" text-anchor="middle" font-size="8.8">2× final branch (-29% lat)</text>
-      <text class="tz-label" x="685" y="176" text-anchor="middle" font-size="9.2">Width on last loop</text>
+      <text class="tz-sub" x="685" y="150" text-anchor="middle" font-size="8.8">B=1 eq-KV vs plain L+1 (-29%)</text>
+      <text class="tz-label" x="685" y="176" text-anchor="middle" font-size="9.2">Last-loop width (vs plain L+1)</text>
     </svg>
   </div>
-  <figcaption><strong>Figure 5</strong>: Four Looped MoE topologies: fixed-block loops, CoE in-layer relay, MoLT-KV decoupling, and Final-Loop branching.</figcaption>
+  <figcaption><strong>Figure 3</strong>: Four Looped MoE topologies: fixed-block loops (3× core / 2× stack KV), CoE in-layer relay, MoLT-KV (KV_&lt;t^(k-1)), and Final-Loop equal-KV batch-1 branch vs. plain L+1 loops.</figcaption>
 </figure>
 
-<hr>
+<p>Reading across those four branches: (1) <strong><code>Inkling-2</code></strong> repeats a <code>12</code>-layer block (<code>6 + 12×3 + 6</code>, giving <code>3×</code> KV for the core and <strong><code>48/24 = 2×</code> for the whole stack</strong> under equal KV per layer if visits do not share caches), whereas <strong><code>Loopie</code></strong> repeats each layer in place; (2) <strong><code>CoE</code></strong> relays only inside a single FFN; (3) <strong><code>MoLT</code> (Mixture-of-Loops Transformer, <code>arXiv:2611.34923</code>)</strong> reads strictly earlier-token memory $KV_{&lt;t}^{(k-1)}$ from the previous loop; and (4) <strong><code>Final-Loop</code></strong> widens only the last pass (<code>14%–29%</code> lower latency in a <strong>batch 1, equal-KV comparison versus plain $L+1$ loops</strong>, <code>Final-Loop</code> Appendix C).</p>
 
-<h2 id="en-s3">3. Industrial Field Report: <code>GLM-5.4</code> CPT Folding vs. Real Coding Tasks<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+<p>In the <strong><code>800B</code>-token comparison</strong>, Gao et al. benchmarked <strong><code>Loopie-20B-A2B</code> (<code>AABBCC</code>, <code>K=2</code>, <code>AdamW</code>, fixed checkpointing)</strong> against a <strong>non-looped <code>Qwen3-30B-A3B</code> baseline</strong>—note that the <code>600B</code> crossover belongs to this named Loopie vs. non-looped Qwen comparison rather than an <code>AABBCC</code> vs. <code>ABCABC</code> head-to-head. Separately, a <strong><code>4 × 570B</code> (~<code>2.28T</code>) Nemotron-CC</strong> run outperformed a <strong>1-epoch data control</strong> by over <code>1</code> point. Under <code>Loopie</code>'s <strong><code>0.633x</code> same-microbatch activation estimate</strong>, saved memory doubled microbatch size and halved gradient accumulation, reinvesting into <code>d=2304</code> width and <code>54</code> effective layers (alongside <code>Loopie-6B-A0.6B</code> under Supervised Pre-Training <code>SPT</code>):</p>
 
-<p>At frontier scale, <strong><code>GLM-5.4</code></strong> exemplifies low-risk continual pretraining (CPT) retrofitting. Rather than training a purely exotic recurrent model from scratch, Zhipu reverted to a <code>~750B</code>, <code>78</code>-layer <strong><code>GLM-5</code></strong> checkpoint structured as <code>26 + 28 + 24</code>, folding only the middle <strong><code>28</code> layers</strong> into <strong>2 loops</strong> to reach <code>26 + 28×2 + 24 = 106</code> effective layers at constant parameter count:</p>
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Comparison Metric</th><th>Non-Looped Baseline (<code>Qwen3-30B-A3B</code>)</th><th><code>Loopie-20B-A2B</code> (<code>AABBCC</code>, <code>K=2</code>)</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Total / Active Params</strong></td><td><code>30B</code> / <code>~3B</code></td><td><strong><code>20B</code> / <code>~2B</code></strong></td></tr>
+      <tr><td><strong>Physical × Loop = Effective Depth</strong></td><td><code>48L × 1 = 48L</code></td><td><code>27L × 2 =</code> <strong><code>54L</code></strong></td></tr>
+      <tr><td><strong>Hidden Width $d_{\text{model}}$</strong></td><td><code>2048</code></td><td><strong><code>2304</code></strong></td></tr>
+      <tr><td><strong>Same-Microbatch Activation Est.</strong></td><td><code>1.00x</code></td><td><strong><code>0.633x</code></strong> (enables <code>2x</code> microbatch / <code>0.5x</code> grad-accum)</td></tr>
+      <tr><td><strong>Relative Standing</strong></td><td>Leads <code>&lt; 600B</code> vs. Loopie-20B</td><td><strong>Overtakes <code>Qwen3-30B-A3B</code> past <code>600B</code>; <code>+1pt+</code> on separate <code>4×570B</code> vs. 1-epoch control</strong></td></tr>
+    </tbody>
+  </table>
+</div>
 
-<ul>
-  <li><strong>Progressive gating</strong>: Near-zero-initialized gates gradually blend the second-pass updates into the pretrained residual manifold across a <code>1B -&gt; 4B -&gt; 30B -&gt; 750B</code> scaling ladder without destabilizing initial representations.</li>
-  <li><strong>Cross-loop sparse KV and index reuse</strong>: During the second pass, sparse global KV caches and sparse attention index tables are shared across passes while lightweight sliding-window KV remains independent to capture pass-local refinements.</li>
-</ul>
-
-<p>Field reports expose a nuanced contrast between capability depth and agent execution. While <code>Vibe Research</code> runs (<code>200+</code> GPU-hours, <code>&gt;14B</code> tokens) compared <code>GLM-5.4</code>-style sandwiched folding closely against <code>Inkling-2-Mini</code> and long-horizon Blender demos proved compelling, head-to-head <strong>Android APK reverse-engineering evaluations</strong> caught <code>GLM-5.4</code> expanding analysis scope for <strong>85 minutes without starting any patch edit</strong>, losing to <code>GLM-5.3</code> and Flash models. Deeper latent computation without calibrated halting discipline can stall practical engineering convergence.</p>
-
-<hr>
-
-<h2 id="en-s4">4. The Hidden Memory Bill: Halting KV Bloat via <code>Terminal KV</code> and <code>LoopKV</code><a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
-
-<p>Even at <code>K=2</code> or <code>3</code>, weight-tied LoopLMs hit an immediate serving bottleneck on long contexts: <strong>parameters shrink by $K\times$, yet naive per-pass KV caches still scale with full unrolled depth <code>L_eff × d_kv</code></strong>, starving concurrency batches needed to amortize repeated weight reads. Five techniques now bound that cost:</p>
+<p>Three engineering boundaries explain this result accurately:</p>
 
 <ol>
-  <li><strong>Zero-Retrain <code>Terminal KV Sharing</code> (<code>2.19x</code> decoding speedup on <code>Inkling-2-Mini</code>)</strong>: Under <code>varloop</code> randomized-depth training, prefix tokens naturally appear in mixed convergence states during training. Consequently, at serving time you can keep weights untouched: prefill across all <code>K=3</code> loops, move Layer-by-Layer Pass-3 states (both KV and short-conv states) into Pass-1 slots and evict remaining caches before decoding, then run single-pass (<code>1</code>-loop) decoding thereafter—halving cached layers and accelerating decode <strong><code>2.19x</code></strong> without degrading accuracy, trading a minor train-inference pass mismatch for major throughput.</li>
-  <li><strong><code>Done Right Part II</code> (<code>arXiv:2610.06833</code>) via fixed-point attraction</strong>: Huang et al. show that once a learned depth prior and <strong>orthogonal input injection</strong> (projecting out the component collinear with the hidden state so injections never amplify or cancel unpredictably) drive states close to a fixed point, the exact trajectory becomes interchangeable. That unlocks truncated backpropagation in training, nearly lossless <code>Terminal KV Sharing</code> in decoding, <strong><code>1.79x</code></strong> faster distilled prefill, and <strong><code>2.02x</code></strong> faster RL rollouts using cached final hidden states instead of unrolling full backprop through loops.</li>
-  <li><strong>Structured compression (<code>LLA</code> &amp; <code>LoopKV</code>)</strong>:</li>
+  <li><strong>Representational ceiling</strong>: Extra width (<code>2304</code>) and effective depth (<code>54L</code>) beat early parameter memorization once training tokens pass <code>600B</code>.</li>
+  <li><strong>MoE in-place expert relay</strong>: Unlike rigid dense <code>A -&gt; A</code> matrices, Layer <code>A</code> hosts <code>128</code> distinct experts so Pass 2 routes tokens to fresh complementary experts rather than colliding with Pass 1 weights.</li>
+  <li><strong>Systems recipe &amp; community controls</strong>: <code>Loopie</code> §§2.4–2.5 trained with <code>AdamW</code>, <code>2</code> passes, and fixed checkpointing—the speedup came from doubling microbatch and halving grad-accumulation rather than <code>Muon</code> or disabling 33% recompute. Furthermore, <code>20B–400B</code> practitioners consistently emphasize two controls: adding independent parameters still beats adding loops when budget/fresh data permit, and <strong><code>Parallel Loop</code> has been refuted as a trap</strong> whose apparent gains vanished once <code>SWA</code> baselines were matched. Practically, frontier teams cap loops at <strong><code>K = 2</code></strong>—why <code>K &gt;= 3</code> stalls is examined in <a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><em>Why Most Looped Models Stop at Two Passes: LOOM, Varloop KV Holes, and Data-Bound Slowrun</em></a>.</li>
 </ol>
 
-<ul>
-  <li><strong>Looped Latent Attention</strong> (<code>LLA</code>, <code>arXiv:2607.15456</code>) demonstrates that for any fixed <code>(token, layer, head)</code>, KV vectors trace a tight low-rank curve across loops; initializing a latent codec via SVD plus attention-output distillation compresses <code>Ouro-2.6B</code> and <code>Huginn-3.5B</code> cross-loop KV up to <strong><code>32x</code></strong> near-losslessly.</li>
-  <li><strong>LoopKV</strong> (<code>arXiv:2611.04137</code>) profiles per-<code>(loop, layer)</code> sensitivity offline, assigning <code>4-bit</code>, <code>2-bit</code>, or terminal-loop reuse per cell with a split high/low-<code>2-bit</code> fused <code>vLLM</code> CUDA Graph kernel—cutting KV footprint <strong><code>35%</code></strong> below uniform <code>KIVI-4</code> on <code>Ouro-1.4B</code> and sustaining <strong><code>1.7x–2.2x</code></strong> throughput on RTX PRO 6000.</li>
-</ul>
+<hr>
 
-<ol start="4">
-  <li><strong>Sliding-window hybrid caching (<code>MELT</code> &amp; <code>BeNice!</code>)</strong>: <code>MELT</code> (<code>arXiv:2605.07721</code>) retains per-loop KV only inside a small sliding window while folding older tokens into a gated layer-shared cache via chunked training; <code>BeNice!</code> pairs stochastic-depth pretraining with post-training terminal-KV broadcast, yielding up to <strong><code>23.6%</code></strong> higher throughput and <strong><code>83.6%</code></strong> lower <code>p90 TTFT</code> atop MLA/KDA and low-bit quantization.</li>
-  <li><strong>Selective compute, contrastive decoding, and broader derivatives (<code>MoR</code>, <code>TaH</code>, <code>SGT</code>, <code>LoopCD</code>, <code>OperLoop</code>)</strong>: <code>Mixture-of-Recursions</code> (<code>2507.10524</code>) routes per-token recursion depth and caches KV only for active deeper tokens; <code>Think-at-Hard</code> (<code>2511.08577</code>) shows an oracle skip policy avoiding "latent overthinking" lifts accuracy up to <strong><code>+7.3%</code></strong>; <code>Sparse Growing Transformer</code> (<code>SGT</code>) restricts training-time looping to high-information attention heads, shrinking loop FLOPs from <code>16%–20%</code> to <code>1%–3%</code>; <code>LoopCD</code> (<code>2610.02185</code>) contrasts final-loop logits against early-pass logits with zero extra training; conceptual block compression variants <code>ConceptMoE</code> (<code>2601.21420</code>) and <code>DLCM</code> (<code>2512.24617</code>) reallocate compute unevenly across merged chunks; <code>SphereLab</code> (<code>2609.36636</code>) cautions that beyond-horizon unrolling can hurt factual recall unless buffered by non-recurrent output heads and channel-wise history injection; and parallel fast-weight/multimodal extensions span <code>LT2</code> (<code>2605.20670</code>), <code>OperLoop</code> (<code>2609.37379</code>), <code>EqR</code> (<code>2605.21488</code>), <code>LOTUS</code>, <code>Looped-DiT</code> (<code>2609.40305</code>), <code>LoopViT</code> (<code>2602.02156</code>), plus open compact deployments like <code>Nanbeige4.2-3B</code> (<code>28T</code> tokens) and <code>SenseNova-Loop-9B</code>.</li>
-</ol>
+<h2 id="en-s3">3. Industrial Field Case: <code>GLM-5.4</code> Middle Folding, Layer-55 Interface, and "Marathon Thinking"<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Rather than betting a frontier run on from-scratch pure recurrence, <strong><code>GLM-5.4</code></strong> exemplifies low-risk Continual Pre-Training (<code>CPT</code>) retrofitting: reverting to the <code>~750B</code>, <code>78</code>-layer <strong><code>GLM-5</code></strong> checkpoint, dropping earlier <strong><code>KDA</code></strong> (Kimi Delta Attention) variants, splitting the stack into <strong><code>26</code> Prelude layers (<code>L1–L26</code>) + <code>28</code> middle layers (<code>L27–L54</code>) + <code>24</code> Coda layers (<code>L55–L78</code>)</strong>, and folding only the middle <code>28</code> layers into <code>2</code> loops—pushing effective depth from <code>78</code> to <strong><code>26 + 28×2 + 24 = 106</code> layers</strong> at zero extra weights. Note two scope boundaries: public releases have not published open weights or an iso-compute unlooped control baseline.</p>
+
+<h3 id="en-s3-1">3.1 Progressive Gating at the Interface Entering Layer 55 (Illustrative Trace)<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<p>Because the 26-layer <code>Prelude</code> plus 28-layer middle stack ends at one-based <strong>Layer 54</strong>, <strong>Layer 55 is the first Coda layer</strong>. To prevent Pass-2 updates from shocking Coda weights trained for single-pass magnitudes, progressive gating weights $\Delta h^{(t)}$ by a learned Sigmoid valve (public disclosures confirm gating, sparse global reuse, and separate sliding windows; numerical values below such as <code>-5</code> bias, <code>0.25/0.65</code>, and <code>W = 4,096</code> are <strong>illustrative teaching assumptions</strong>, not measured GLM-5.4 telemetry):</p>
+
+<p>$$g^{(t)}(x) = \sigma\!\left(W_g^{(t)} \cdot \mathrm{Norm}(h) + b_g^{(t)}\right), \qquad h_{\text{new}}^{(t)} = h_{\text{old}}^{(t)} + g^{(t)}(x) \odot \Delta h^{(t)}$$</p>
 
 <div class="tb-callout is-note">
   <span class="tb-callout-label">Note</span>
-  <p><strong>Practical Selection Checklist</strong>:</p>
+  <p><strong>Illustrative Trace Entering Layer 55 (<code>L54 -&gt; L55</code>): From <code>15.0</code> Shock to <code>6.25 -&gt; 10.0</code> Calibration</strong></p>
+  <p>Suppose <code>GLM-5</code> expects scalar hidden magnitude <strong><code>10.0</code></strong> exiting Layer 54 / entering Layer 55 (<code>5.0</code> from Prelude + <code>5.0</code> from one middle pass):</p>
   <ol>
-    <li>When targeting lower resident VRAM under realistic budgets, favor middle-segment <code>K=2</code> folding (<code>GLM-5.4</code> style) or single-layer <code>CoE</code> relay rather than deep <code>K&gt;=3</code> whole-stack unrolling.</li>
-    <li>On converged <code>varloop</code> checkpoints, enable prefill full-pass + <strong><code>Terminal KV Sharing</code></strong> (or <strong><code>LoopKV</code></strong>) first to reclaim <code>1x</code> serving memory without retraining.</li>
-    <li>Whenever unrolling past <code>K=2</code> is non-negotiable, enforce fixed-point hygiene: LR warmup, exit-gate regularization, and orthogonal input injection.</li>
+    <li><strong>Ungated naive Pass 2</strong>: Adding a second <code>5.0</code> update pushes magnitude to <strong><code>15.0</code></strong>, giving a squared-amplitude ratio of $15^2 / 10^2 = \mathbf{2.25\times}$ for that scalar trace (note this is a scalar trace ratio, not an activation-variance estimate).</li>
+    <li><strong>Cold start example <span class="math-paren">($b_g^{(2)} = -5$)</span></strong>: Since $\sigma(-5) \approx \mathbf{0.0067}$, Pass 2 leaks only <code>0.0067 × 5.0 ≈ 0.03</code>, yielding <strong><code>10.03</code></strong>—allowing smooth calibration across model scales from <code>1B</code> to <code>4B</code>, <code>30B</code>, and <code>750B</code>.</li>
+    <li><strong>Learned token differentiation</strong>: Easy tokens can dial Pass 1 down to $g^{(1)} = 0.25$ (<code>6.25</code>) and finish with $g^{(2)} = 0.75$ (<strong><code>10.0</code></strong>); hard tokens open Pass 1 to $g^{(1)} = 0.65$ (<code>8.25</code>) and Pass 2 to $g^{(2)} = 1.0$, adding <code>+3.15</code> to reach <strong><code>11.40</code></strong>.</li>
   </ol>
 </div>
 
-<p>The short Python script below reconciles resident parameter depth, effective unrolled depth, and decoding KV slot footprints across these folding designs:</p>
+<h3 id="en-s3-2">3.2 <code>1,000,000</code>-Context Hybrid KV: Hypothetical <code>W=4,096</code> vs. Released <code>W=128</code><a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/looped-moe-topologies-coe-loopie-glm54/glm54-folding-and-hybrid-kv.png" alt="Illustrative mechanism plot for GLM-5.4 middle-stack CPT folding: Layer-55-entry progressive gating under a synthetic -5 bias trace (a) and hypothetical extra middle-stack KV slots (% of 1M baseline slots) at W=4,096 SWA window (+0.4096%, compared with +0.0128% at W=128 in the released diagram; panel b plots middle-stack slots rather than total KV memory) (b)." width="2760" height="980" style="aspect-ratio: 2760 / 980;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 4</strong>: Illustrative mechanism plot for GLM-5.4 middle-stack CPT folding: Layer-55-entry progressive gating under a synthetic -5 bias trace (a) and hypothetical extra middle-stack KV slots (% of 1M baseline slots) at W=4,096 SWA window (+0.4096%, compared with +0.0128% at W=128 in the released diagram; panel b plots middle-stack slots rather than total KV memory) (b).</figcaption>
+</figure>
+
+<p>While whole-model logical depth increases <code>78 -&gt; 106</code> (<strong><code>1.36x</code></strong>), combining sparse global KV reuse with a per-pass Sliding Window Attention (<strong><code>SWA</code></strong>) keeps middle-stack cache overhead bounded—keeping <strong>per-layer slot ratio, whole-model overhead, and measured memory strictly separate</strong>:</p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>Middle-Stack Slot Ratio (<code>1,000,000</code> Context): Hypothetical <code>W=4,096</code> vs. Released <code>W=128</code></strong> Recomputing full Pass-2 KV adds <strong><code>+100.0%</code></strong> extra middle-stack cache. Instead, Pass 2 <strong>reuses Pass-1's Sparse Global KV and sparse selection indices</strong> and allocates fresh per-pass SWA slots <em>only</em> inside a local sliding window:</p>
+  <ul>
+    <li>Under the <strong>hypothetical</strong> <code>W = 4,096</code> teaching window in panel (b) above, extra <strong>middle-stack slots</strong> equal <code>4,096 / 1,000,000 =</code> <strong><code>+0.4096%</code></strong>.</li>
+    <li>In the <strong>released GLM-5.4 architecture diagram</strong>, the second-pass SWA window is labeled <strong><code>W = 128</code></strong>, giving <strong><code>128 / 1,000,000 = +0.0128%</code></strong> under the same one-million-position middle-stack slot denominator (while whole-model VRAM overhead depends on global-layer share and measured serving memory).</li>
+  </ul>
+</div>
+
+<p>Conceptually, this hybrid design unifies three prior cache lineages: <strong><code>YOCO / Universal YOCO</code></strong> (You Only Cache Once single shared global substrate), <strong><code>CLA / Gemma 2/3/4</code></strong> (Cross-Layer Attention cache merging), and <strong><code>DSA / TidalDecode / Quest</code></strong> (DeepSeek Sparse Attention dynamic index reuse).</p>
+
+<h3 id="en-s3-3">3.3 Field Contrast: The 85-Minute Run and Possible Explanations<a class="heading-anchor" href="#en-s3-3" aria-label="Copy section link">#</a></h3>
+
+<p>Even with <code>Vibe Research</code> (agentic research experiments spanning <code>200+</code> GPU-hours and <code>&gt;14B</code> tokens) showing strong parity with <code>Inkling-2-Mini</code> and compelling long-horizon demos, external head-to-head <strong>Android APK reverse-engineering tests</strong> caught <code>GLM-5.4</code> spending <strong>85 minutes</strong> generating sprawling audit logs without emitting a single code patch, losing to <code>GLM-5.3</code> and Flash peers. Crucially, <strong>that single 85-minute field anecdote cannot isolate which factor caused the stall</strong>; practitioners list <strong>Reinforcement Learning with Verifiable Rewards (<code>RLVR</code>)</strong> outcome pressure, miscalibrated difficulty halting, and deeper <code>106L</code> layers noticing edge cases (<code>more doubt tokens × heavier 106L step</code>) as <strong>candidate hypotheses</strong> rather than established causes. As field engineers summarized bluntly: <em>"Behavior is all that matters—a sharper brain alone will not cure submission procrastination."</em></p>
+
+<hr>
+
+<h2 id="en-s4">4. Decoding Compressors: <code>Terminal KV Sharing</code>, <code>LLA</code>, and <code>LoopKV</code><a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>Whenever multi-pass models must serve long sequences at realistic concurrency, duplicating KV slots across loops remains the primary ceiling. Three production-ready mechanisms flatten that cache bill:</p>
+
+<ol>
+  <li><strong>Zero-Retrain <code>Terminal KV Sharing</code></strong>: Under <code>varloop</code> training, prefix tokens naturally appear at mixed depths. Keeping weights unchanged, prefill runs three middle-core passes (<code>6 + 12×3 + 6 = 48</code> effective layers), overwrites persistent cache slots down to <strong><code>6 + 12 + 6 = 24</code></strong> slots on <strong><code>TML-d24-varloop-research</code></strong>, and runs <strong><code>1</code>-pass single-traversal decode</strong> thereafter. Across the <strong>four-task suite</strong>, it cuts pure decode latency from <strong><code>613</code> down to <code>280 ms/token</code> (<code>2.19x</code> pure decode / <code>1.89x</code> end-to-end speedup)</strong>; on <strong>HotpotQA alone</strong>, it delivers <strong><code>1.41x</code> end-to-end speedup</strong> with exact match shifting from <strong><code>65.8 -&gt; 65.0</code></strong>.</li>
+  <li><strong>Low-Rank Trajectory Codecs (<code>LLA</code>, <code>arXiv:2607.15456</code>)</strong>: Fixed at <code>(token, layer, head)</code>, KV vectors trace a low-rank curve across passes $t = 1 \dots K$. Using SVD projection alone (<code>distillation = n/a</code>), <code>LLA</code> folds <strong><code>Huginn-3.5B</code></strong> cross-loop KV by <strong><code>32x</code></strong> under <strong>decoder-independent evaluation</strong>; higher-compression configurations (<code>128x–256x</code>, alongside <code>Ouro-2.6B</code>) add attention-output distillation.</li>
+  <li><strong>Mixed-Sensitivity Fused Kernels (<code>LoopKV</code>, <code>arXiv:2611.04137</code>)</strong>: Profiling every <code>(loop, layer)</code> cell offline assigns <code>4-bit</code>, <code>2-bit</code>, or terminal-reuse policies per cell inside fused CUDA Graph kernels, shrinking <code>Ouro-1.4B</code> KV <strong><code>35%</code></strong> past uniform <strong><code>KIVI-4</code></strong> for <strong><code>1.7x–2.2x</code></strong> <strong><code>16K</code> latency-constrained goodput</strong>.</li>
+</ol>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Decode Compressor</th><th>Retraining Needed</th><th>Compression Mechanism</th><th>Measured Gain &amp; Scope</th><th>Best Workload Fit</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>Terminal KV Sharing</code></strong></td><td><strong>Zero-retrain (inference only)</strong></td><td>Full prefill (<code>6+12×3+6=48</code>); overwrite to <code>6+12+6=24</code> slots; 1-pass decode</td><td>4-task <strong><code>2.19x</code> dec / <code>1.89x</code> E2E</strong>; HotpotQA <strong><code>1.41x</code> E2E</strong> (<code>65.8-&gt;65.0</code>)</td><td><code>varloop</code> models bottlenecked by decode latency</td></tr>
+      <tr><td><strong><code>LLA</code></strong></td><td><code>32x</code> via SVD alone (distillation for higher compression)</td><td>Factorize cross-loop KV curve into shared latent subspace</td><td><strong><code>32x</code></strong> under <code>Huginn-3.5B</code> <strong>decoder-independent eval</strong> (no distillation)</td><td>Deep multi-pass (<code>K &gt;= 3</code>) decode fidelity</td></tr>
+      <tr><td><strong><code>LoopKV</code></strong></td><td>Offline profiling + CUDA Graph</td><td>Sensitivity-aware <code>4/2-bit</code> &amp; terminal reuse per cell</td><td><strong><code>-35%</code></strong> vs. <code>KIVI-4</code>, <strong><code>1.7x–2.2x</code></strong> <code>16K</code> constrained goodput</td><td>Memory-bound long-context high-concurrency serving</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>The runnable double-precision Python check below exercises <code>LLA</code>'s low-rank SVD ratio (<code>compress=21.3x</code>, <code>rel_err=0.0611</code> at $r=4$) on an <strong>in-sample synthetic rank-2-plus-noise matrix</strong> (illustrating the algebraic compression formula only, without establishing held-out generation fidelity):</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
-  <pre><code class="language-python"><span class="tok-kw">def</span> <span class="tok-fn">loop_budget</span>(pre, mid, post, loops, kv_share=<span class="tok-kw">False</span>):
-    resident = pre + mid + post
-    effective = pre + mid * loops + post
-    kv_slots = resident <span class="tok-kw">if</span> kv_share <span class="tok-kw">else</span> effective
-    <span class="tok-kw">return</span> resident, effective, kv_slots
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
 
-configs = [
-    (<span class="tok-str">&quot;Dense-106L baseline&quot;</span>, <span class="tok-num">26</span>, <span class="tok-num">56</span>, <span class="tok-num">24</span>, <span class="tok-num">1</span>, <span class="tok-kw">False</span>),
-    (<span class="tok-str">&quot;GLM-5.4 (26+28x2+24)&quot;</span>, <span class="tok-num">26</span>, <span class="tok-num">28</span>, <span class="tok-num">24</span>, <span class="tok-num">2</span>, <span class="tok-kw">True</span>),
-    (<span class="tok-str">&quot;Ouro/Inkling Full K=3&quot;</span>, <span class="tok-num">6</span>, <span class="tok-num">12</span>, <span class="tok-num">6</span>, <span class="tok-num">3</span>, <span class="tok-kw">False</span>),
-    (<span class="tok-str">&quot;Inkling Terminal KV&quot;</span>, <span class="tok-num">6</span>, <span class="tok-num">12</span>, <span class="tok-num">6</span>, <span class="tok-num">3</span>, <span class="tok-kw">True</span>),
-]
-<span class="tok-kw">for</span> name, p, m, o, k, sh <span class="tok-kw">in</span> configs:
-    res, eff, kv = loop_budget(p, m, o, k, sh)
-    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{name:22s}: param={res:3d}L eff={eff:3d}L kv={kv:3d}L&quot;</span>)</code></pre>
+<span class="tok-com"># In-sample synthetic rank-2-plus-noise LLA trajectory check</span>
+rng = <span class="tok-bi">np</span>.random.default_rng(<span class="tok-num">7</span>)
+T_tok, K_pass, d_kv = <span class="tok-num">128</span>, <span class="tok-num">4</span>, <span class="tok-num">64</span>
+u = rng.normal(<span class="tok-num">0.0</span>, <span class="tok-num">0.25</span>, size=(T_tok, <span class="tok-num">2</span>))
+v = rng.normal(<span class="tok-num">0.0</span>, <span class="tok-num">0.25</span>, size=(<span class="tok-num">2</span>, K_pass * d_kv))
+noise = rng.normal(<span class="tok-num">0.0</span>, <span class="tok-num">0.005</span>, size=(T_tok, K_pass * d_kv))
+kv_traj = <span class="tok-bi">np</span>.einsum(<span class="tok-str">&quot;ik,kj-&gt;ij&quot;</span>, u, v) + noise
+U, S, Vt = <span class="tok-bi">np</span>.linalg.svd(kv_traj, full_matrices=<span class="tok-kw">False</span>)
+r = <span class="tok-num">4</span>
+recon = <span class="tok-bi">np</span>.einsum(<span class="tok-str">&quot;ik,k,kj-&gt;ij&quot;</span>, U[:, :r], S[:r], Vt[:r, :])
+err = <span class="tok-bi">np</span>.linalg.norm(kv_traj - recon) / <span class="tok-bi">np</span>.linalg.norm(kv_traj)
+ratio = (T_tok * K_pass * d_kv) / (r * (T_tok + K_pass * d_kv))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;LLA r={r}: rel_err={err:.4f}, compress={ratio:.1f}x&quot;</span>)</code></pre>
 </div>
 
-<p>Across in-layer <code>CoE</code> relay, <code>Loopie</code>, and <code>GLM-5.4</code>'s middle-stack fold, the practical knee is sharp: <strong>shallow <code>K=2</code> middle-stack folding paired with <code>Terminal KV Sharing</code> captures nearly all realistic depth leverage.</strong> Pushing recurrence past two full passes requires <code>LOOM</code>-style independent routers and <code>OrbitLM</code> warmup regularization just to survive training, while risking sluggish overthinking at inference time.</p>
+<p>Across in-layer <code>CoE</code>, <code>Loopie</code>, and <code>GLM-5.4</code>, the deployment boundary is concrete: pure-FFN <code>CoE</code> hits the dark-room Attention gap and skinny-GEMM penalties at scale, whereas <strong>two-pass whole-block folding paired with <code>Terminal KV Sharing</code> or hybrid sparse-plus-SWA caches</strong> delivers doubled effective depth without crippling memory or batch throughput.</p>
 
 <hr>
 
@@ -555,19 +836,10 @@ configs = [
 
 <ol class="tb-refs">
   <li>Zihan Wang et al., <em>Chain-of-Experts: Unlocking the Communication Power of Mixture-of-Experts Models</em>, <a href="https://arxiv.org/abs/2506.18945" target="_blank" rel="noopener">arXiv:2506.18945</a> (2025).</li>
-  <li>Zitian Gao et al., <em>Loop the Loopies!</em>, <a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a> (2026).</li>
-  <li>Di He et al., <em>Looping Beyond Twice: A Scalable Recipe for Looped Mixture-of-Experts</em>, <a href="https://arxiv.org/abs/2610.01153" target="_blank" rel="noopener">arXiv:2610.01153</a> (2026).</li>
-  <li>Andrei Marchenko et al., <em>Closing the Loop: Practical Training Recipes for Looped Language Models</em>, <a href="https://arxiv.org/abs/2610.00673" target="_blank" rel="noopener">arXiv:2610.00673</a> (2026).</li>
-  <li>Benhao Huang et al., <em>Towards Looped Models Done Right Part II: Rethinking at Fixed Points</em>, <a href="https://arxiv.org/abs/2610.06833" target="_blank" rel="noopener">arXiv:2610.06833</a> (2026).</li>
-  <li>Sangmin Bae et al., <em>Mixture-of-Recursions: Learning Dynamic Recursive Depths for Adaptive Token-Level Computation</em>, <a href="https://arxiv.org/abs/2507.10524" target="_blank" rel="noopener">arXiv:2507.10524</a> (2025).</li>
-  <li>Tianyu Fu et al., <em>Think-at-Hard: Dynamic Looped Transformers for Improved Reasoning</em>, <a href="https://arxiv.org/abs/2511.08577" target="_blank" rel="noopener">arXiv:2511.08577</a> (2025).</li>
-  <li>Victor Conchello Vendrell et al., <em>Memory-Efficient Looped Transformer: Decoupling Compute from Memory in Looped Language Models</em>, <a href="https://arxiv.org/abs/2605.07721" target="_blank" rel="noopener">arXiv:2605.07721</a> (2026).</li>
+  <li>Zitian Gao et al., <em>Loop the Loopies!</em>, <a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a> (2026) · HUSTVL &amp; ByteDance Seed, <em>Mixture-of-Loops Transformer</em> (<code>MoLT</code>), <a href="https://arxiv.org/abs/2611.34923" target="_blank" rel="noopener">arXiv:2611.34923</a> (2026) · Jonathan Williams et al., <em>Final-Loop Mixtures</em> (Appendix C), <a href="https://arxiv.org/abs/2612.04683" target="_blank" rel="noopener">arXiv:2612.04683</a> (2026).</li>
   <li>James O'Neill and Fergal Reid, <em>Looped Latent Attention: Cross-Loop KV Compression for Looped Transformers</em>, <a href="https://arxiv.org/abs/2607.15456" target="_blank" rel="noopener">arXiv:2607.15456</a> (2026).</li>
   <li>Tianle Zhou et al., <em>LoopKV: Loop-Aware KV Cache Compression for Serving Looped Transformers</em>, <a href="https://arxiv.org/abs/2611.04137" target="_blank" rel="noopener">arXiv:2611.04137</a> (2026).</li>
-  <li>Xinlin Zhuang et al., <em>What Makes Recurrence Effective in Looped Language Models?</em>, <a href="https://arxiv.org/abs/2609.36636" target="_blank" rel="noopener">arXiv:2609.36636</a> (2026).</li>
-  <li><em>Decoding Looped Transformers Better for (Almost) Free (LoopCD)</em>, <a href="https://arxiv.org/abs/2610.02185" target="_blank" rel="noopener">arXiv:2610.02185</a> (2026).</li>
-  <li><em>Mixture-of-Loops Transformer (MoLT)</em>, <a href="https://arxiv.org/abs/2611.34923" target="_blank" rel="noopener">arXiv:2611.34923</a> (2026); <em>Dynamic Large Concept Models (DLCM)</em>, <a href="https://arxiv.org/abs/2512.24617" target="_blank" rel="noopener">arXiv:2512.24617</a> (2025); <em>ConceptMoE</em>, <a href="https://arxiv.org/abs/2601.21420" target="_blank" rel="noopener">arXiv:2601.21420</a> (2026).</li>
-  <li>Jie (@callmejie6), Zero-Retrain 2.19x Decoding via Terminal Cache Sharing on Inkling 2 Mini &amp; Zhipu AI GLM-5.4 Loop Transformer Engineering Release Notes (2026).</li>
+  <li>Jie (@callmejie6), <a href="https://github.com/callmejie6/inkling-mol-hybrid#experimental-results" target="_blank" rel="noopener"><em>Zero-Retrain 2.19x Decoding via Terminal Cache Sharing on TML-d24-varloop-research</em></a> &amp; Zhipu AI <a href="https://z.ai/blog/glm-5.4?lang=en" target="_blank" rel="noopener"><em>GLM-5.4 Technical Account</em></a> (architecture schematic via CodingPlan GLM-5.4 breakdown) (2026).</li>
 </ol>
   </article>
 

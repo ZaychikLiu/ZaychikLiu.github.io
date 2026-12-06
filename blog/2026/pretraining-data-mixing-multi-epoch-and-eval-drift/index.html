@@ -1,0 +1,891 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261206g" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261206g" defer></script>
+  <title>Pretraining Data Mixing, Multi-Epoch Regimes, and Loss-Benchmark Divergence · Feiyang Liu</title>
+  <meta name="description" content="Data-constrained effective token decay, Nemotron-CC vs DCLM horizon tradeoffs, source-grounded vs recursive collapse, multi-epoch dropout, and CE-vs-benchmark inversions.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Pretraining Data Mixing, Multi-Epoch Regimes, and Loss-Benchmark Divergence">
+  <meta property="og:description" content="Data-constrained effective token decay, Nemotron-CC vs DCLM horizon tradeoffs, source-grounded vs recursive collapse, multi-epoch dropout, and CE-vs-benchmark inversions.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/pretraining-data-mixing-multi-epoch-and-eval-drift/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/pretraining-data-mixing-multi-epoch-and-eval-drift.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:tag" content="Pretraining Data">
+  <meta property="article:tag" content="Scaling Laws">
+  <meta property="article:tag" content="Multi-Epoch">
+  <meta property="article:tag" content="Synthetic Data">
+  <meta property="article:tag" content="Evaluation">
+  <meta property="article:tag" content="Training &amp; RL">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Pretraining Data Mixing, Multi-Epoch Regimes, and Loss-Benchmark Divergence">
+  <meta name="twitter:description" content="Data-constrained effective token decay, Nemotron-CC vs DCLM horizon tradeoffs, source-grounded vs recursive collapse, multi-epoch dropout, and CE-vs-benchmark inversions.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/pretraining-data-mixing-multi-epoch-and-eval-drift.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/pretraining-data-mixing-multi-epoch-and-eval-drift/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261206g">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Pretraining Data Mixing, Multi-Epoch Regimes, and Loss-Benchmark Divergence", "alternativeHeadline": "预训练数据撞墙后怎么混配与评测：有效 Token 衰减、多 Epoch 正则与 Loss-基准背离", "description": "How effective token decay separates average from marginal value in repeated and derived pretraining data, why filtering yield trades off against horizon in Nemotron-CC versus DCLM, where multi-epoch regularization helps without extrapolating unverified size boundaries, and four mechanisms that invert held-out cross-entropy and downstream benchmark rankings.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-06T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/pretraining-data-mixing-multi-epoch-and-eval-drift/"}, "image": ["https://zaychikliu.github.io/assets/img/og/pretraining-data-mixing-multi-epoch-and-eval-drift.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Pretraining Data", "Scaling Laws", "Multi-Epoch", "Synthetic Data", "Evaluation"]}</script>
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Training%20%26%20RL">Training &amp; RL</a>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Pretraining Data Mixing, Multi-Epoch Regimes, and Loss-Benchmark Divergence</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="" data-updated-zh="" data-read-en="14 min read" data-read-zh="约 17 分钟"><time datetime="2026-12-06">6 December 2026</time> · 14 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Pretraining%20Data" data-tag="Pretraining Data">#Pretraining Data</a> <a class="post-tag-pill" href="../../?tag=Scaling%20Laws" data-tag="Scaling Laws">#Scaling Laws</a> <a class="post-tag-pill" href="../../?tag=Multi-Epoch" data-tag="Multi-Epoch">#Multi-Epoch</a> <a class="post-tag-pill" href="../../?tag=Synthetic%20Data" data-tag="Synthetic Data">#Synthetic Data</a> <a class="post-tag-pill" href="../../?tag=Evaluation" data-tag="Evaluation">#Evaluation</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Under Muennighoff scaling <span class="math-paren">($R_D^*=15.4$)</span>, 4 epochs deliver $3.72588$ effective data units; derived mixing must track marginal return $e^{-r/R^*}$ rather than cumulative average $\eta$, though Qin et al. confirm monotonic BPB-task tracking within strictly controlled sweeps.</li>
+      <li>Nemotron-CC HQ scores 59.0 MMLU vs. DCLM's 53.4 at 8B/1T while the full 6.3T corpus preserves 4x unique real tokens for 15T runs; retaining originals via accumulation prevents $(1-p)^n$ recursive tail collapse.</li>
+      <li>Over 120 epochs on 3B tokens, 0.1 MLP dropout lifts 6-task average from 46.83 to 51.30 (scattered 30B/3B/7B runs do not establish a universal size cutoff); Loss-vs-benchmark inversions stem from schedule lag, CE averaging overriding critical tokens (-24.7% CE, 0% accuracy), Liu et al.'s curvature association &amp; Nexus's cross-source gradient alignment, and contamination/BPB drift.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>数据受限缩放<span class="math-paren">（$R_D^*=15.4$）</span>下 4 轮消耗仅折算 $3.72588$ 有效单位；派生语料需盯边际价值 $e^{-r/R^*}$ 而非累积均值 $\eta$，且秦等人在受控扫描内验证了 BPB 与下游单调性。</li>
+      <li>Nemotron-CC HQ 在 8B/1T 达 59.0 MMLU（领先 DCLM 5.6 分），全集以 53.0 保留 4 倍唯一原生词元以支撑 15T 长程；保留原文档的累积合成可避免递归替换下的 $(1-p)^n$ 尾部归零塌缩。</li>
+      <li>120 轮 3B 控制组中 0.1 MLP Dropout 将六项均分自 46.83 拉升至 51.30（三组散点不足以划出尺寸门槛）；Loss 与基准排位倒挂由调度滞后、CE 均权淹没关键二选一（CE 降 25% 准确率反归零）、Liu 等人曲率关联与 Nexus 跨源梯度对齐及污染/BPB 四因驱动。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 重复 Token 与派生语料：平均收益与边际收益的错觉</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 数据受限缩放：为什么 4 轮消耗只折算成 3.73 份新数据</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 从简单重复到派生数据：平均折算效率与下一 token 的边际价值</a></li>
+      <li><a href="#zh-s2">2. 过滤良率、合成血统与多 Epoch 正则边界</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Nemotron-CC vs DCLM：为什么“最挑剔的过滤器”会在长周期挨饿</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 合成数据一定导致模型塌缩吗？关键在“覆盖替换”还是“带源累积”</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 小模型 1,000 轮都能靠 Dropout 续命，大模型 4 轮就饱和？别急着划“尺寸分界线”</a></li>
+      <li class="toc-sub"><a href="#zh-s2-4">2.4 一份不掺水的受控混配实验怎么设计</a></li>
+      <li><a href="#zh-s3">3. 为什么验证集 Loss 降了，下游基准排名却能直接倒挂？</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 一个直接反例：平均 CE 降 24.7%，关键准确率 Crit-Acc 从 100% 跌到 0%</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 同 Loss 不同几何：Sharpness 与 Nexus 跨源极小值对齐</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 跨分词器与跨版本：统一用 BPB 消掉分词粒度作弊</a></li>
+      <li><a href="#zh-s4">4. 可执行数值核验：参数上限截断、CE-Crit-Acc 反转与尾事件丢失</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Repeated Tokens vs. Derived Data: Average Return vs. Marginal Worth</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Data-Constrained Scaling: Why Four Passes Equal 3.73 Effective Units</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Repetition vs. Derived Data: Average Efficiency vs. Next-Token Marginal Worth</a></li>
+      <li><a href="#en-s2">2. Filtering Yield, Lineage, and Multi-Epoch Regularization</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Nemotron-CC vs. DCLM: Aggressive Filters Win Short Runs and Starve Long Horizons</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Source-Grounded Synthesis vs. Recursive Collapse</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Multi-Epoch Saturation and Regularization: Three Anecdotes vs. One Controlled Benchmark</a></li>
+      <li class="toc-sub"><a href="#en-s2-4">2.4 Minimal Hygiene for a Controlled Mixing Experiment</a></li>
+      <li><a href="#en-s3">3. Four Mechanisms Behind Loss-vs-Benchmark Rank Reversals</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 A Worked Exact Reversal: Mean CE Drops ~25%, Crit-Acc Drops 100% -&gt; 0%</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Same-Loss Geometry: Local Sharpness and Nexus Minima Alignment</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Cross-Tokenizer Comparison and Snapshot Drift via BPB</a></li>
+      <li><a href="#en-s4">4. Executable Check: Parameter Cap, CE-Crit-Acc Reversal, and Tail Omission</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 重复 Token 与派生语料：平均收益与边际收益的错觉</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 数据受限缩放：为什么 4 轮消耗只折算成 3.73 份新数据</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 从简单重复到派生数据：平均折算效率与下一 token 的边际价值</a></li>
+      <li><a href="#zh-s2">2. 过滤良率、合成血统与多 Epoch 正则边界</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Nemotron-CC vs DCLM：为什么“最挑剔的过滤器”会在长周期挨饿</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 合成数据一定导致模型塌缩吗？关键在“覆盖替换”还是“带源累积”</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 小模型 1,000 轮都能靠 Dropout 续命，大模型 4 轮就饱和？别急着划“尺寸分界线”</a></li>
+      <li class="toc-sub"><a href="#zh-s2-4">2.4 一份不掺水的受控混配实验怎么设计</a></li>
+      <li><a href="#zh-s3">3. 为什么验证集 Loss 降了，下游基准排名却能直接倒挂？</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 一个直接反例：平均 CE 降 24.7%，关键准确率 Crit-Acc 从 100% 跌到 0%</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 同 Loss 不同几何：Sharpness 与 Nexus 跨源极小值对齐</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 跨分词器与跨版本：统一用 BPB 消掉分词粒度作弊</a></li>
+      <li><a href="#zh-s4">4. 可执行数值核验：参数上限截断、CE-Crit-Acc 反转与尾事件丢失</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Repeated Tokens vs. Derived Data: Average Return vs. Marginal Worth</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Data-Constrained Scaling: Why Four Passes Equal 3.73 Effective Units</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Repetition vs. Derived Data: Average Efficiency vs. Next-Token Marginal Worth</a></li>
+      <li><a href="#en-s2">2. Filtering Yield, Lineage, and Multi-Epoch Regularization</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Nemotron-CC vs. DCLM: Aggressive Filters Win Short Runs and Starve Long Horizons</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Source-Grounded Synthesis vs. Recursive Collapse</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Multi-Epoch Saturation and Regularization: Three Anecdotes vs. One Controlled Benchmark</a></li>
+      <li class="toc-sub"><a href="#en-s2-4">2.4 Minimal Hygiene for a Controlled Mixing Experiment</a></li>
+      <li><a href="#en-s3">3. Four Mechanisms Behind Loss-vs-Benchmark Rank Reversals</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 A Worked Exact Reversal: Mean CE Drops ~25%, Crit-Acc Drops 100% -&gt; 0%</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Same-Loss Geometry: Local Sharpness and Nexus Minima Alignment</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Cross-Tokenizer Comparison and Snapshot Drift via BPB</a></li>
+      <li><a href="#en-s4">4. Executable Check: Parameter Cap, CE-Crit-Acc Reversal, and Tail Omission</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>当预训练语料触及高质量网页文本的存量上限时，研究和工程团队几乎会同时撞上两道彼此纠缠的困惑。第一道与<strong>配比与复用</strong>有关：“既然原生好数据不够用，我是把最干净的 10% 语料多跑几轮，还是先拿模型改写扩增成合成数据？如果都有效，到底在第几轮会突然失效？”第二道与<strong>评测信号</strong>有关：“实验日志里验证集 Loss 稳步降了几个百分之一，为什么下游基准（甚至后训练效果）却不动、或者直接和 Loss 排名倒挂？”</p>
+
+<p>把这两类问题放到同一张台面上看，它们其实指向同一个底层事实：<strong>预训练优化器唯一直接看见的标量是全序列平均交叉熵（CE），而真实能力取决于语料里究竟还剩多少未曾见过的有效信息，以及验证 Loss 是否把算术权重压在了那些真正决定答案的位置上。</strong></p>
+
+<p>下面沿四条主线拆解清楚边界：第一，重复旧 Token 与生成派生 Token 的边际价值如何按指数衰减；第二，严格过滤为什么会在短周期赢、长周期缺粮，以及“有源文档锚定的合成”与“无源递归替换”为何完全不是一回事；第三，多 Epoch 训练何时靠正则救得回来、为什么不能拿小模型规律盲猜大模型；第四，为什么同一条验证集上 Loss 越低、下游得分反而可能越差，以及配比实验必须守住哪些计量底线。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 重复 Token 与派生语料：平均收益与边际收益的错觉<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>很多人看到数据受限缩放（Data-Constrained Scaling）的经典结论，第一反应是“反正前 4 个 Epoch 几乎不亏”，于是放心地把固定语料反复喂进训练集群。真实机制比这句话细腻得多，也更容易在边际上产生错判。</p>
+
+<h3 id="zh-s1-1">1.1 数据受限缩放：为什么 4 轮消耗只折算成 3.73 份新数据<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p>Muennighoff 等人（2023）在数据受限语言模型缩放律（<code>arXiv:2305.16264</code>）中，用“有效数据量”和“有效参数量”改写了标准的 Chinchilla 幂律。设语料库包含 $U_D$ 个唯一 Token，总训练消耗 $D$ 个 Token，则额外重复轮数为 $r = D/U_D - 1$；同理，设在唯一数据下算力最优的参数上限为 $N_{\mathrm{opt}}(U_D)$，定义受限基准参数量 <strong>$U_N = \min\!\big(N,\, N_{\mathrm{opt}}(U_D)\big)$</strong>，超出该配额的额外参数倍数为 $r_N = N/U_N - 1$（当模型本身小于最优规模即 $N \le N_{\mathrm{opt}}(U_D)$ 时，$U_N = N$，直接给出 $r_N = 0$ 与 $N_{\rm eff} = N$，不会出现负的超额倍数）。模型拟合出的有效 Token 数 $D_{\rm eff}$、有效参数量 $N_{\rm eff}$ 与最终测试 Loss 为：</p>
+
+<p>$$D_{\rm eff} = U_D\!\left[1 + R_D^*\!\left(1 - e^{-r / R_D^*}\right)\right], \qquad N_{\rm eff} = U_N\!\left[1 + R_N^*\!\left(1 - e^{-r_N / R_N^*}\right)\right]$$</p>
+
+<p>$$L(N, D) = E + \frac{A}{N_{\rm eff}^{\alpha}} + \frac{B}{D_{\rm eff}^{\beta}}$$</p>
+
+<p>作者拟合出的经验衰减常数为 $R_D^* = 15.4$ 与 $R_N^* = 5.3$。在这个公式里，<strong>每多重复一轮，新贡献的有效数据量都在按指数下滑</strong>，绝不是先平推 4 轮再突然撞墙。比如在 $U_D = 1$ 单位唯一数据上硬跑 4 轮（即总计消耗 4 个单位、额外重复 $r = 3$ 轮），代入公式：</p>
+
+<p>$$D_{\rm eff}(4\text{ epochs}) = 1 + 15.4\!\left(1 - e^{-3/15.4}\right) \approx 3.72588$$</p>
+
+<p>这解释了图 1（原论文 Fig. 1）左图里那段极具迷惑性的过渡区：在第 4 轮以内，实心橙线与“假设重复等同于新数据”的橙色虚线贴得很近，Loss 差异微乎其微；可一旦跨过这个窗口继续加轮次，收益迅速坍缩，到了约 40 轮时每多跑一轮几乎不再带来可观的 Loss 下降。而右图更给出了算力分配的直接推论——图中标注为约 $10^{22}$ FLOPs 的预算曲线对应原论文附录 A 报告的 <strong>$9.3 \times 10^{21}$ FLOPs、25B 唯一 Token 实验</strong>：在该预算下，传统假设会把最优配置指向 8.67B 参数 / 178B Token（7.1 轮，Loss 2.376）；把重复衰减算进去后，最优前沿反而会<strong>把参数略微缩小到 6.34B、把预算让给 242B Token（9.7 轮）</strong>，把 Loss 压到更低的 2.359。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/pretraining-data-mixing-multi-epoch-and-eval-drift/muennighoff2023-data-constrained.png" alt="原论文图（Muennighoff et al., 2023, Fig. 1）：左图展示固定唯一数据时随重复轮数增加的测试 Loss 边际衰减，约 4 轮以内接近新鲜数据，40 轮左右收益趋零；右图展示在约 10^22 FLOPs（附录报告 9.3×10^21 FLOPs、25B 唯一 Token）预算下，计入重复衰减会把最优分配从 8.67B 参数推向 6.34B 参数与更多 Token（arXiv:2305.16264）。" width="1139" height="563" style="aspect-ratio: 1139 / 563;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：左图展示固定唯一数据时随重复轮数增加的测试 Loss 边际衰减，约 4 轮以内接近新鲜数据，40 轮左右收益趋零；右图展示在约 10^22 FLOPs（附录报告 9.3×10^21 FLOPs、25B 唯一 Token）预算下，计入重复衰减会把最优分配从 8.67B 参数推向 6.34B 参数与更多 Token（<a href="https://arxiv.org/abs/2305.16264" target="_blank" rel="noopener">arXiv:2305.16264</a>）。（原论文 Muennighoff et al., 2023, Fig. 1）</figcaption>
+</figure>
+
+<h3 id="zh-s1-2">1.2 从简单重复到派生数据：平均折算效率与下一 token 的边际价值<a class="heading-anchor" href="#zh-s1-2" aria-label="复制小节链接">#</a></h3>
+
+<p>把数据扩增手段从“原样多跑几遍（Repetition）”升级成“改写或合成派生语料（Derived Data）”，数学结构并没有脱离这套饱和机制。Qin 等人（2026，<code>arXiv:2607.25271</code>）在 14M 到 600M 模型上建立了一套统一的计算—数据（Compute-Data）缩放律：设原生新鲜数据量为 $D$，派生数据量为 $D'$，派生倍率 $r = D'/D$，则有效数据量写为：</p>
+
+<p>$$D_{\rm eff} = D + \eta D', \qquad \eta = \frac{R^*}{r}\left(1 - e^{-r/R^*}\right), \qquad R^* = K\left(\frac{D}{N}\right)^{\rho} N^{\sigma}$$</p>
+
+<p>其中 $\eta = (R^*/r)(1 - e^{-r/R^*})$ 适用于 $r &gt; 0$，并在纯原生基线 $D'=0,\ r=0$ 处按连续性取 $\eta(0) = 1$。这里最容易看混两个截然不同的量：</p>
+
+<ul>
+  <li><strong>$\eta$ 是“已经吃进去的派生数据”的平均折算效率</strong>。当 $r$ 还没大到夸张时，哪怕最新一批改写数据的含金量已经跌穿地板，历史积累下来的平均值 $\eta$ 看上去依然挺体面（例如在 $R^*=5, r=10$ 时，累计 $\eta \approx 0.432$ 看着还不算差，但下一批新增数据的边际价值已跌到 $e^{-10/5} \approx 0.135$——下文图 4 左图专门画出这条平均与边际的背离）。</li>
+  <li><strong>固定 $D$ 和 $N$ 时，往锅里再多倒 1 个派生 Token 的边际价值</strong>，则是对 $D_{\rm eff}$ 求导得到的 $e^{-r/R^*}$。这才是决策“要不要继续花推理算力改写下一批数据”时该盯的数字。</li>
+</ul>
+
+<p>同样值得看清正面控制结果：在 Qin 等人的 14M–600M 受控扫描实验里，<strong>他们观测到下游任务得分随验证集每字节比特数（BPB）单调变化</strong>。这说明“Loss 能预测下游”并非幻觉，前提是模型家族、调度节奏、Eval 分布和 Tokenizer 都被牢牢锁死；一旦现实训练打破这些前提，单调性就会像第 3 节的“平均 CE 幻觉”一样彻底失灵。</p>
+
+<hr>
+
+<h2 id="zh-s2">2. 过滤良率、合成血统与多 Epoch 正则边界<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>如果有效数据公式决定“再复用多少轮值不值”，工程团队马上就会面临两个实操选择题：第一，清洗网页语料时到底该把门槛卡得多死；第二，同一批高质语料到底能不能靠加 Dropout 强行多训几十上百轮。</p>
+
+<h3 id="zh-s2-1">2.1 <code>Nemotron-CC</code> vs <code>DCLM</code>：为什么“最挑剔的过滤器”会在长周期挨饿<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>在中等训练长度（例如 1T–2.6T Token）下，激进的模型分类器过滤几乎百试百灵——把 90% 看着像噪声的网页直接丢掉，只留最像教科书和百科的 10%，<code>MMLU</code> 分数立竿见影。可一旦训练视野拉长到 15T 以上，这种“洁癖”立刻反噬为原料短缺。</p>
+
+<p><code>Nemotron-CC</code>（Su et al., 2025，<code>arXiv:2412.02595</code>, Table 5）把这个问题摆在了明面上。原始 <code>Nemotron-CC</code> 一共包含 <strong>4.4T 全局去重原生 Token 加上 1.9T 合成改写 Token，合计 6.3T Token</strong>。在完全对齐的 <strong>8B 参数、1T 训练 Token</strong> 控制对比中，各组固定了相同的 <strong>27% 混合配比（代码、数学等非网页来源）</strong>，仅替换其中 <strong>73% 的 Common Crawl 网页子集</strong>——并且 <code>Nemotron-CC-HQ</code> 配方中<strong>还混入了合成问答（Synthetic QA）数据</strong>（结果整理在下表与图 2 中）：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>73% CC 网页子集配置（其余 27% 混合固定）</th><th>模型规模与训练长度</th><th><code>MMLU</code> 得分</th><th>核心对照含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>Nemotron-CC-HQ</code>（含合成 QA 的精选子集）</td><td>8B / 1T</td><td><strong>59.0</strong></td><td>同混合配方下比 <code>DCLM</code> 高出 <strong>5.6</strong> 个百分点</td></tr>
+      <tr><td><code>DCLM</code> 基线（同口径）</td><td>8B / 1T</td><td>53.4</td><td>过滤严苛、单 Token 密度高，但唯一存量受限</td></tr>
+      <tr><td><code>Nemotron-CC</code> 全集</td><td>8B / 1T</td><td>53.0</td><td>分数持平 <code>DCLM</code>，但保留了约 <strong>4x</strong> 的唯一真实 Token</td></tr>
+      <tr><td><code>FineWeb-Edu</code> / <code>FineWeb-Edu-2</code></td><td>8B / 1T</td><td>42.9 / 42.4</td><td>偏重特定教育/常识风格，长周期综合覆盖受限</td></tr>
+      <tr><td><code>DCLM</code> 单独基线运行（<code>arXiv:2406.11794</code>）</td><td>7B / 2.6T</td><td>64%（5-shot）</td><td><strong>不同训练配置与长度</strong>，必须独立建行、不可与 8B/1T 混排</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/pretraining-data-mixing-multi-epoch-and-eval-drift/su2025-nemotron-cc-mmlu.png" alt="原论文图（Su et al., 2025, Fig. 1）：在 8B 模型、1T Token（固定 27% 非 CC 配比、仅切换 73% CC 网页部分且 HQ 含合成 QA）的控制对比下，Nemotron-CC-HQ 的 MMLU 达到 59.0（领先 DCLM 5.6 分），而完整的 Nemotron-CC 全集以接近的 53.0 分数保留了约 4 倍的唯一真实数据量（arXiv:2412.02595）。" width="496" height="576" style="aspect-ratio: 496 / 576;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：在 8B 模型、1T Token（固定 27% 非 CC 配比、仅切换 73% CC 网页部分且 HQ 含合成 QA）的控制对比下，Nemotron-CC-HQ 的 MMLU 达到 59.0（领先 DCLM 5.6 分），而完整的 Nemotron-CC 全集以接近的 53.0 分数保留了约 4 倍的唯一真实数据量（<a href="https://arxiv.org/abs/2412.02595" target="_blank" rel="noopener">arXiv:2412.02595</a>）。（原论文 Su et al., 2025, Fig. 1）</figcaption>
+</figure>
+
+<p>把周期拉到长程之后，配方差异会进一步放大。NVIDIA 在发表于 ACL 2025 的完整对照报告（<code>2025.acl-long.123</code>）中给出了 15T Token 训练 8B 模型的结果：其中 <strong>7.2T Token 来自 <code>Nemotron-CC</code></strong>（其余为混合配比），最终相对 <code>Llama 3.1 8B</code> 取得 <strong>+5.0 MMLU、+3.1 ARC-Challenge 与十项任务平均 +0.5</strong>。</p>
+
+<p>而在 2026 年中一线团队关于语料迭代的讨论里，也有成员反馈在 <strong><code>Nemotron-CC v2</code></strong> 上用 <strong>HQ 子集跑 3.5T × 4 个 Epoch + 退火</strong> 能逼近 <strong>同属 <code>v2</code> 的 25T 全量运行</strong> 的分值——不过这条实战观察源自社区转述，缺少逐任务分项得分，也没有公开退火阶段的完整算力账目，且针对的是 <code>v2</code> 语料，不能与已发表的 <code>v1</code> 混合配方直接画等号。</p>
+
+<h3 id="zh-s2-2">2.2 合成数据一定导致模型塌缩吗？关键在“覆盖替换”还是“带源累积”<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>每当讨论合成数据放大，总有人搬出“模型塌缩（Model Collapse）”。这背后往往混为一谈了两种完全不同的数据血统（Lineage）：</p>
+
+<ol>
+  <li><strong>无新鲜输入的递归替换（Recursive Replacement）</strong>：模型用自己第 $k$ 代的样本完全取代上一代作为第 $k+1$ 代训练集。假设原始分布里某个罕见尾部事件的概率是 $p$，在一代仅采样 $n$ 条独立样本的有限过程里，它<strong>一条都没被抽中</strong>的概率是 $(1-p)^n$。取 $p = 0.01$、$n = 100$，这一代就以 <strong>36.60%</strong> 的概率把该尾部事件彻底抹零；在没有外部真实数据回流的经验频率模型里，一旦丢了，后续所有世代的采样概率就永久变成 0。Shumailov 等人在 <em>Nature</em>（2024）中揭示的正是这种闭环替代下的尾部截断与方差萎缩。</li>
+  <li><strong>有原始文档锚定的派生与累积（Source-Grounded Accumulation）</strong>：比如把保留下来的真实网页原文喂给模型做清洗、改写、结构化问答，或者把新合成数据<strong>累积</strong>在真实语料旁边一起训练。Gerstgrasser 等人（2024，<code>arXiv:2404.01413</code>）的对照实验证明，只要保留原始数据并采取累积而非替换，上述代际塌缩并不会在测量中发生。</li>
+</ol>
+
+<p>顺便澄清一个流传甚广的误读：社区讨论里曾有人脱口而出 <code>&quot;99% synthetic&quot;</code> 不会 collapse 吗？查回原对话，那只是一句<strong>带疑问号的发问</strong>，从来不是什么经过实证测定的阈值。评估任何合成方案时，真正该记录在实验表里的不是“合成占比多少”，而是五个血统字段：<strong>生成器版本、原始文档 ID、变换方式（改写/问答/解题）、原始文档是否保留、以及当前属于第几代派生</strong>。</p>
+
+<h3 id="zh-s2-3">2.3 小模型 1,000 轮都能靠 Dropout 续命，大模型 4 轮就饱和？别急着划“尺寸分界线”<a class="heading-anchor" href="#zh-s2-3" aria-label="复制小节链接">#</a></h3>
+
+<p>既然多轮复用省原料，能不能用正则化强行把饱和点往后推？先看三组来自同一位一线实践者口述的真实运行现象，把每一条的边界完整保留下来：</p>
+
+<ul>
+  <li><strong><code>30B-total / 3B-active</code> MoE</strong> 跑在 700B 唯一高质量 CC Token 上：<strong>4 轮之后</strong>无论把正则拉到多大都停止收益；</li>
+  <li><strong>3B Dense</strong> 模型跑在 2B 唯一 Token 上：仅加 <strong>0.1 的 MLP Dropout</strong>，一路训练到 <strong>1,000 个 Epoch</strong> 指标还在涨；</li>
+  <li><strong>7B Dense</strong> 在高重复设定下把 Dropout 狂拉到 <strong>0.9</strong>，依然救不回来。</li>
+</ul>
+
+<p>仅凭这三组跨语料大小（700B vs. 2B）、跨架构（MoE vs. Dense）的散点记录，去断言“5B Dense 或 20B MoE 存在一个普遍分界线”，目前<strong>没有任何可控缩放拟合支撑</strong>。但“为什么随机正则能显著推迟小规模多 Epoch 过拟合”，已经有了非常漂亮的受控发表基准。</p>
+
+<p>Gao 等人（2025，<code>arXiv:2510.04071</code>, §4.3 与 Table 1 / Fig. 2）在 <strong>3B 唯一 Token 重复 120 个 Epoch</strong>（总计 360B 消耗量）的严格对齐基准里，分别测了标准自回归（AR）、Token Dropout、扩散风格掩码输入以及权重衰减/MLP Dropout。观察图 3（原论文 Fig. 2）须把几条曲线分清：<strong>标准 AR（红线）验证 Loss 过了大约 15k 步就开始反弹过拟合，而 Token Dropout 0.1（粉线）依然会提前停滞并出现过拟合上抬</strong>；只有把 Token Dropout 提高到 <strong>0.3 与 0.5</strong>，或者改用 <strong>1.0 的扩散风格输入配合 AR 损失（<code>Diffusion-style Input + AR loss</code>，注意它并非完整双向 DLM）</strong>，验证 Loss 才持续压低。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/pretraining-data-mixing-multi-epoch-and-eval-drift/gao2025-token-dropout.png" alt="原论文图（Gao et al., 2025, Fig. 2）：在 3B 唯一 Token 上重复训练 120 个 Epoch，标准 AR（红）与 Token Dropout 0.1（粉）均出现过拟合反弹，Token Dropout 0.3（橙）/ 0.5（蓝）及 1.0 扩散风格掩码输入配合 AR 损失（绿）则持续压低验证 Loss 并提升 hellaswag 与 piqa 分数（arXiv:2510.04071）。" width="1122" height="316" style="aspect-ratio: 1122 / 316;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 3</strong>：在 3B 唯一 Token 上重复训练 120 个 Epoch，标准 AR（红）与 Token Dropout 0.1（粉）均出现过拟合反弹，Token Dropout 0.3（橙）/ 0.5（蓝）及 1.0 扩散风格掩码输入配合 AR 损失（绿）则持续压低验证 Loss 并提升 hellaswag 与 piqa 分数（<a href="https://arxiv.org/abs/2510.04071" target="_blank" rel="noopener">arXiv:2510.04071</a>）。（原论文 Gao et al., 2025, Fig. 2）</figcaption>
+</figure>
+
+<p>而另一组独立对照（原论文 Table 1 的六项下游基准均值）则对比了完整的 <strong><code>DLM</code> 扩散目标</strong> 与 <strong><code>0.1</code> MLP Dropout</strong> 等第三类正则手段：</p>
+
+<ul>
+  <li>标准 <strong><code>AR</code></strong>：46.83</li>
+  <li>完整 <strong><code>DLM</code></strong>（扩散掩码目标）：48.08</li>
+  <li><strong><code>AR + Weight Decay 0.5</code></strong>：49.95</li>
+  <li><strong><code>AR + MLP Dropout 0.1</code></strong>：<strong>51.30</strong></li>
+</ul>
+
+<p>这个控制组非常有说服力：在 3B 唯一 Token 的重度复用场景下，一个极轻的 <strong>0.1 MLP Dropout</strong>（而不是图 3 中的 0.1 Token Dropout）就把 6 项均分拉高了 4.47 分，甚至反超了原生以抗过拟合著称的完整 DLM；不过它同样提醒我们，正则生效的尺度与唯一数据体量绑定，绝不能把 3B × 120 轮上的规律无条件外推到百亿参数以上的长程预训练。</p>
+
+<h3 id="zh-s2-4">2.4 一份不掺水的受控混配实验怎么设计<a class="heading-anchor" href="#zh-s2-4" aria-label="复制小节链接">#</a></h3>
+
+<p>如果想在自己的集群上回答“多拿原生广谱数据、重复 HQ、做有源改写，还是加 Dropout”到底谁合算，必须先把<strong>训练采样权重</strong>与<strong>验证集加权权重</strong>彻底分开：在配比消融里，如果拿变化中的训练采样权重去算混合验证 Loss，哪怕各领域单域预测完全不变，验证集汇总数字照样会靠“人为加重低 Loss 域权重”而虚降。</p>
+
+<p>因此应明确区分为两套符号：设各数据源 $s$ 在<strong>训练集</strong>中的采样权重为 $p_s$<span class="math-paren">（$\sum_s p_s = 1$）</span>，总消耗预算为 $T$ Token，源 $s$ 的去重唯一 Token 数为 $U_s$；同时锁定一组在所有对照实验间<strong>绝对固定不变的验证集权重 $q_s$</strong><span class="math-paren">（$\sum_s q_s = 1$）</span>：</p>
+
+<p>$$L_{\rm val} = \sum_s q_s L_{\mathrm{val}, s}, \qquad \mathbb{E}[\text{passes}_s] = \frac{T\, p_s}{U_s}$$</p>
+
+<p>实操上应锁定相同的已消耗 Token 预算 $T$，平行对比四类变体：（1）新鲜广谱语料、（2）重复 HQ、（3）保留原文的有源改写、（4）无保留的递归替代，并强制记录以下核对项：</p>
+
+<ul>
+  <li><strong>配比与成本账</strong>：实际生效权重 $p_s$、去重源 ID、真实/合成比例、优化器、激活与总参数量、合成推理生成成本，以及按源拆分的固定权重验证 CE<span class="math-paren">（$L_{\rm val}$）</span>；</li>
+  <li><strong>同源文档血统隔离底线</strong>：对同一个原始文档派生的所有改写、翻译或 QA，必须整组划在训练集或验证集的同一侧，否则跨集泄漏会把验证 Loss 压成毫无参考价值的幻影。</li>
+</ul>
+
+<hr>
+
+<h2 id="zh-s3">3. 为什么验证集 Loss 降了，下游基准排名却能直接倒挂？<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>回到开篇的第二个工程噩梦：既然 Qin 等人在小规模受控扫描里看到了 BPB 与下游单调同步，为什么大团队的真实运行日志里，还是隔三岔五冒出“A 模型验证 Loss 更低，B 模型 MMLU / 代码 / 后训练却反超”的背离现象？</p>
+
+<p>把文献推导与一线诊断摊开，这类排位背离主要由四种互不排斥的机制驱动（下表先快速对照各自证据等级，随后展开精算与测量方法）：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>候选机制</th><th>核心证据与边界</th><th>鉴别测量</th></tr></thead>
+    <tbody>
+      <tr><td><strong>学习率调度 / 训练滞后</strong></td><td>社区单人经验估计 <code>&quot;80%+&quot;</code> 源自滞后（无分母），常因恒定 LR 与完整 Decay 口径错位</td><td>同步比较<strong>等 Token</strong> 与<strong>完整 Decay 终点</strong>曲线</td></tr>
+      <tr><td><strong>CE 捷径与领域重加权</strong></td><td><strong>精确反例</strong>证明均权 CE 可与 <code>Crit-Acc</code> 倒挂；<code>MTP</code> 升 / <code>HC</code> 降后训练机制开放</td><td>冻结 $q_s$，拆报<strong>分域/关键 Token CE</strong> 与同预算 <code>pass@k</code></td></tr>
+      <tr><td><strong>Loss 曲率平坦度与极小值对齐</strong></td><td>Liu 等人（ICML 2023）证明合成可迁移并在实机测出 <strong>Hessian 迹关联</strong>；<code>Nexus</code> 靠梯度对齐降 <strong>0.012 OOD</strong>（3B）</td><td>同 Loss 下测平坦度 $S_\rho(\theta)$ 与<strong>跨源梯度相似度</strong></td></tr>
+      <tr><td><strong>污染、Harness 漂移与分词偏差</strong></td><td>题解/改写渗入抓取、LLM 风格代码快照与切换 Tokenizer 均会搬移排位</td><td>查重去污、轮换私有集，跨词表统一比 <strong><code>BPB</code></strong></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="zh-s3-1">3.1 一个直接反例：平均 CE 降 24.7%，关键准确率 <code>Crit-Acc</code> 从 100% 跌到 0%<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<p>在上面四条里，最反直觉却也最容易被验证的，是<strong>“平均统计掩盖决定性失效”</strong>——正如第 1.2 节里累计均值 $\eta$ 会掩盖边际价值 $e^{-r/R^*}$ 跌穿地板一样，全序列平均交叉熵（CE）也会把少数真正决定对错的关键推理位淹没掉。</p>
+
+<p>假设一份固定不变的验证流里，90% 是极其好猜的常规铺垫词（例如固定模板、语法虚词或上下文复现词），只有 10% 是真正决定整道题成败的<strong>关键二元答案位</strong>（评估其<strong>关键切片二元贪心准确率 <code>Crit-Acc</code></strong>，阈值 0.5）。现在比较两个模型在这份<strong>一模一样</strong>的验证流上的概率分布：</p>
+
+<ul>
+  <li><strong>模型 A</strong>：常规词给对的概率是 0.90，关键答案位给对的概率是 0.60（虽然不算极其笃定，但贪心解码 <code>0.60 &gt; 0.50</code>，<code>Crit-Acc = 100%</code>）。</li>
+  <li><strong>模型 B</strong>：靠死背高频模板把常规词概率推高到 0.98，但在真正要推理的关键答案位只给到 0.40（<code>0.40 &lt; 0.50</code>，<code>Crit-Acc = 0%</code>）。</li>
+</ul>
+
+<p>我们来算各自的平均交叉熵（单位：nats/token）：</p>
+
+<p>$$\mathcal{L}_A = -0.9 \ln(0.90) - 0.1 \ln(0.60) \approx 0.09482 + 0.05108 = \mathbf{0.14591}$$</p>
+
+<p>$$\mathcal{L}_B = -0.9 \ln(0.98) - 0.1 \ln(0.40) \approx 0.01818 + 0.09163 = \mathbf{0.10981}$$</p>
+
+<p>看清楚这个结果：<strong>模型 B 的全集平均验证 Loss 从 0.14591 大幅降到了 0.10981（整整降低约 24.7%！），可在同一批关键答案位上，模型 B 的关键准确率 <code>Crit-Acc</code> 却从模型 A 的 100% 直接摔成 0%！</strong> 这还只是 9:1 的温和比例；在真实代码仓库、多轮对话或长篇网页里，高冗余格式化 Token 占比更高，哪怕只在局部语法习惯上做了一点捷径拟合，就足以把少数真正决定 <code>pass@1</code> 与后训练潜力的推理步吞得一干二净。工程记录里同样出现过两类值得单独追踪的现象：<strong>多词元预测（MTP）</strong>在验证 Loss 几乎不变时抬升后训练，而<strong>超连接（HC, Hyper-Connections）稀疏化</strong>在 Loss 相近时反而拉垮后训练——两者背后的因果机制仍在研究中，更说明不能只看单一标量 CE。</p>
+
+<h3 id="zh-s3-2">3.2 同 Loss 不同几何：Sharpness 与 <code>Nexus</code> 跨源极小值对齐<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
+
+<p>即使把调度进度对齐、也拆除了表面 Token 权重失衡，两个训练到<strong>完全相同总 Loss</strong> 的模型依然可能在参数空间处于截然不同的几何落点。</p>
+
+<p>一类经典刻画是局部平坦度（Sharpness），给定扰动范数半径 $\rho$，最坏方向损失增量定义为：</p>
+
+<p>$$S_\rho(\theta) = \max_{\|\delta\| \le \rho}\!\left[L(\theta + \delta) - L(\theta)\right]$$</p>
+
+<p>Liu 等人（ICML 2023）在合成设定中证明了隐式偏置决定下游迁移，并在真实语言模型上观测到同预训练 Loss 下 <strong>Hessian 迹（局部曲率）与下游泛化的显著关联</strong>。另一条更新、但性质完全不同的路线来自 <code>Nexus</code>（Chen et al., 2026，<code>arXiv:2604.09258</code>）：它并不单纯测量单点半径平坦度，而是检验<strong>不同数据源各自的极小值是否彼此靠近（公共极小值）</strong>——在 3B 规模上通过引导源间梯度方向对齐，在几乎不动原生预训练 Loss 的前提下，额外把域外（OOD）Loss 压低了 <strong>0.012</strong>。这意味着监控台不能只盯一个聚合数字，还需要把分域梯度相似度与域外验证集一并摆上仪表盘。</p>
+
+<h3 id="zh-s3-3">3.3 跨分词器与跨版本：统一用 <code>BPB</code> 消掉分词粒度作弊<a class="heading-anchor" href="#zh-s3-3" aria-label="复制小节链接">#</a></h3>
+
+<p>最后一条工程坑最容易在横向对标时中招：直接拿 <code>NLL</code>（每 Token 交叉熵）比较两个词表不同的模型。如果 B 模型把常用短语合并成更长的大 Token，单步预测难度分布改变，原始 per-token CE 根本不可比。要在<strong>同一段原文</strong>上做跨分词器公平对齐，必须除以原文总字节数并换算为以 2 为底的信息量——<strong>每字节比特数（Bits Per Byte, <code>BPB</code>）</strong>：</p>
+
+<p>$$\mathrm{BPB} = \frac{\mathrm{NLL}_{\rm nats}}{n_{\rm bytes}\ln 2}$$</p>
+
+<p>即便用上了 <code>BPB</code>，评测集也绝不是“写死一次管十年”的静态标尺。随着时间推移，近年的公开代码库本身越来越充满大模型生成的代码风格，几年前冻结的快照对新模型未必真正 held-out；不配合近重复检测、源家族重叠审计以及定期轮换的新鲜私有子集，再漂亮的 <code>BPB</code> 曲线也可能只是污染与分布漂移的叠加态。</p>
+
+<p>把全文两条最危险的<strong>“平均值错觉”</strong>并排摆在下面图 4 里对照，一切会更加直观：左图展示第 1.2 节的派生语料累计效率 $\eta$ 如何在边际收益 $e^{-r/R^*}$ 已跌穿地板时依然维持体面均值（$R^*=5, r=10$ 算例）；右图则展示第 3.1 节的 90%/10% 验证流下模型 B 如何凭借平均 CE 下降 24.7% 把关键切片准确率 <code>Crit-Acc</code>（图中标注为 <code>Acc</code>）摔成 0%。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 248" role="img" aria-label="左：累积均值 η 与边际价值 e^(-r/R*) 背离；右：平均 CE 下降 vs. 关键位准确率归零">
+      <defs>
+      <marker id="h3f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="h3f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="h3f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="h3f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="h3f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="224" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：累积均值 η 与边际价值 e^(-r/R*) 背离；右：平均 CE 下降 vs. 关键位准确率归零</text>
+
+      <rect class="tz-inner" x="22" y="48" width="368" height="174" rx="11"/>
+      <text class="tz-label" x="206" y="68" text-anchor="middle" font-size="10.0" font-weight="600">① 累积均值 η 掩盖边际归零 (R*=5 例)</text>
+      <line x1="60" y1="78" x2="82" y2="78" stroke="var(--tz-op-stroke)" stroke-width="2.3"/>
+      <text class="tz-sub" x="88" y="82" font-size="8.6">累积均值 η (η(0)=1)</text>
+      <line x1="204" y1="78" x2="226" y2="78" stroke="var(--crimson)" stroke-width="2.3" stroke-dasharray="4 3"/>
+      <text class="tz-sub" x="232" y="82" font-size="8.6">下 1 词边际 e^(-r/R*)</text>
+      <line x1="60" y1="92" x2="60" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.2"/>
+      <line x1="60" y1="184" x2="366" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.2"/>
+      <text class="tz-mono" x="54" y="96" text-anchor="end" font-size="8">1.0</text>
+      <text class="tz-mono" x="54" y="186" text-anchor="end" font-size="8">0</text>
+      <text class="tz-mono" x="60" y="197" text-anchor="middle" font-size="8">r=0</text>
+      <text class="tz-mono" x="210" y="197" text-anchor="middle" font-size="8">r=5</text>
+      <text class="tz-mono" x="360" y="197" text-anchor="middle" font-size="8">r=10</text>
+      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.3" points="60.0,92.0 75.0,96.5 90.0,100.6 105.0,104.5 120.0,108.2 135.0,111.6 150.0,114.8 165.0,117.8 180.0,120.7 195.0,123.3 210.0,125.8 225.0,128.2 240.0,130.4 255.0,132.5 270.0,134.5 285.0,136.4 300.0,138.1 315.0,139.8 330.0,141.3 345.0,142.8 360.0,144.2"/>
+      <polyline fill="none" stroke="var(--crimson)" stroke-width="2.3" stroke-dasharray="4 3" points="60.0,92.0 75.0,100.8 90.0,108.7 105.0,115.8 120.0,122.3 135.0,128.2 150.0,133.5 165.0,138.3 180.0,142.7 195.0,146.6 210.0,150.2 225.0,153.4 240.0,156.3 255.0,158.9 270.0,161.3 285.0,163.5 300.0,165.4 315.0,167.2 330.0,168.8 345.0,170.2 360.0,171.5"/>
+      <text class="tz-sub" x="206" y="213" text-anchor="middle" font-size="8.5">r=10 时累计 η≈0.43 仍体面，但新增价值跌至 0.135</text>
+
+      <rect class="tz-inner" x="404" y="48" width="374" height="174" rx="11"/>
+      <text class="tz-label" x="591" y="68" text-anchor="middle" font-size="10.0" font-weight="600">② 90% 常规 + 10% 关键位：CE 降 24.7% 而关键位归零</text>
+      <rect class="tz-op" x="422" y="86" width="338" height="54" rx="8"/>
+      <text class="tz-op-text" x="591" y="108" text-anchor="middle" font-size="9.8">模型 A (0.90 / 0.60)</text>
+      <text class="tz-mono" x="591" y="128" text-anchor="middle" font-size="9.5">CE 0.146 | 关键位 100%</text>
+      <rect class="tz-warn" x="422" y="152" width="338" height="54" rx="8"/>
+      <text class="tz-warn-text" x="591" y="174" text-anchor="middle" font-size="9.8">模型 B (0.98 / 0.40)</text>
+      <text class="tz-mono" x="591" y="194" text-anchor="middle" font-size="9.5">CE 0.110 (-24.7%) | 关键位 0%</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 4</strong>：派生语料累积均值 η（r=0 时由连续性取 η(0)=1）与边际价值 e^(-r/R*) 背离，及 90%/10% 验证流下平均 CE 下降却导致关键位二选一准确率归零的排位倒挂。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s4">4. 可执行数值核验：参数上限截断、<code>CE-Crit-Acc</code> 反转与尾事件丢失<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>下面这段不依赖任何第三方包的 Python 脚本直接核验本文全部核心定量结论：（1）在受限缩放下对 <strong>欠尺寸模型<span class="math-paren">（$N &lt; N_{\mathrm{opt}}$）</span>截断 $U_N = \min(N, N_{\mathrm{opt}})$</strong> 给出 $r_N = 0, N_{\rm eff} = N$，并验证 4 轮重复在 $R_D^*=15.4$ 下折合 <strong>3.72588</strong> 有效数据单位；（2）从<strong>共享的模型记录</strong>同时算出模型 A/B 的加权 CE（<code>0.14591 -&gt; 0.10981</code>）与二元贪心决策准确率 <code>Crit-Acc</code>（<code>100% -&gt; 0%</code>）；（3）在无新鲜输入经验重采样下，$n=100$ 条时 $p=0.01$ 尾事件单代彻底失踪的概率为 <strong>36.60%</strong>：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">from</span> <span class="tok-bi">math</span> <span class="tok-kw">import</span> exp, isclose, log
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">eff_tokens</span>(epochs, scale=<span class="tok-num">15.4</span>):
+    <span class="tok-kw">return</span> <span class="tok-num">1</span> + scale * (<span class="tok-num">1</span> - exp(-(epochs - <span class="tok-num">1</span>) / scale))
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">eff_params</span>(n, n_opt, scale=<span class="tok-num">5.3</span>):
+    u_n = <span class="tok-bi">min</span>(n, n_opt)
+    r_n = n / u_n - <span class="tok-num">1</span>
+    <span class="tok-kw">return</span> r_n, u_n * (<span class="tok-num">1</span> + scale * (<span class="tok-num">1</span> - exp(-r_n / scale)))
+
+
+<span class="tok-kw">assert</span> isclose(eff_tokens(<span class="tok-num">1</span>), <span class="tok-num">1</span>) <span class="tok-kw">and</span> <span class="tok-num">3.72</span> &lt; eff_tokens(<span class="tok-num">4</span>) &lt; <span class="tok-num">3.73</span>
+r_under, n_under = eff_params(<span class="tok-num">1.0</span>, <span class="tok-num">2.0</span>)
+<span class="tok-kw">assert</span> r_under == <span class="tok-num">0</span> <span class="tok-kw">and</span> isclose(n_under, <span class="tok-num">1.0</span>)
+
+models = {<span class="tok-str">&quot;A&quot;</span>: (<span class="tok-num">0.90</span>, <span class="tok-num">0.60</span>), <span class="tok-str">&quot;B&quot;</span>: (<span class="tok-num">0.98</span>, <span class="tok-num">0.40</span>)}
+ce = {k: -<span class="tok-num">0.9</span> * log(e) - <span class="tok-num">0.1</span> * log(c)
+      <span class="tok-kw">for</span> k, (e, c) <span class="tok-kw">in</span> models.items()}
+crit_acc = {k: <span class="tok-bi">int</span>(c &gt; <span class="tok-num">0.5</span>) <span class="tok-kw">for</span> k, (_, c) <span class="tok-kw">in</span> models.items()}
+<span class="tok-kw">assert</span> ce[<span class="tok-str">&quot;B&quot;</span>] &lt; ce[<span class="tok-str">&quot;A&quot;</span>] <span class="tok-kw">and</span> crit_acc[<span class="tok-str">&quot;B&quot;</span>] &lt; crit_acc[<span class="tok-str">&quot;A&quot;</span>]
+
+tail_miss = (<span class="tok-num">1</span> - <span class="tok-num">0.01</span>) ** <span class="tok-num">100</span>
+<span class="tok-kw">assert</span> isclose(tail_miss, <span class="tok-num">0.3660323413</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;eff4={eff_tokens(4):.5f}, CE A={ce[&#x27;A&#x27;]:.5f}, &quot;</span>
+      f<span class="tok-str">&quot;B={ce[&#x27;B&#x27;]:.5f}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;CritAcc={crit_acc}, miss={tail_miss:.2%}&quot;</span>)</code></pre>
+</div>
+
+<p>把数据配比、多轮复用和评测失真串起来看，工程上真正站得住的三条判断其实非常朴素：第一，<strong>盯住边际效用而非累积均值</strong>（即 $e^{-r/R^*}$ 而不是 $\eta$），过滤门槛永远要跟着目标总 Token 预算一起定；第二，<strong>把所有派生数据标清源文档 ID 与血统</strong>，严防同一原文的改写体横跨训练/验证边界，也别指望把 3B 语料上的 0.1 MLP Dropout 奇迹当作百亿模型的通用保险；第三，<strong>永远别拿单一聚合 CE 或单选均分替模型下判决</strong>，调度对照看完整 Decay 终点，诊断看固定权重 $q_s$ 下的分域与关键 Token <code>BPB</code>、梯度对齐度与同预算 <code>pass@k</code>。</p>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Niklas Muennighoff et al., <em>Scaling Data-Constrained Language Models</em>, <a href="https://arxiv.org/abs/2305.16264" target="_blank" rel="noopener">arXiv:2305.16264</a> (2023).</li>
+  <li>Tian Qin, Kimia Hamidieh, and David Alvarez-Melis, <em>Bridging Compute- and Data-Optimal Pretraining</em>, <a href="https://arxiv.org/abs/2607.25271" target="_blank" rel="noopener">arXiv:2607.25271</a> (2026).</li>
+  <li>Dan Su et al., <em>Nemotron-CC: Transforming Common Crawl into a Refined Long-Horizon Pretraining Dataset</em>, <a href="https://arxiv.org/abs/2412.02595" target="_blank" rel="noopener">arXiv:2412.02595</a> / <a href="https://aclanthology.org/2025.acl-long.123/" target="_blank" rel="noopener">ACL 2025</a> (2025).</li>
+  <li>Jeffrey Li et al., <em>DataComp-LM: In search of the next generation of training sets for language models</em>, <a href="https://arxiv.org/abs/2406.11794" target="_blank" rel="noopener">arXiv:2406.11794</a> (2024).</li>
+  <li>Ilia Shumailov et al., <em>AI models collapse when trained on recursively generated data</em>, <em>Nature</em> 631, 755–759, <a href="https://doi.org/10.1038/s41586-024-07566-y" target="_blank" rel="noopener">doi:10.1038/s41586-024-07566-y</a> (2024).</li>
+  <li>Matthias Gerstgrasser et al., <em>Is Model Collapse Inevitable? Breaking the Curse of Recursion by Accumulating Real and Synthetic Data</em>, <a href="https://arxiv.org/abs/2404.01413" target="_blank" rel="noopener">arXiv:2404.01413</a> (2024).</li>
+  <li>Zitian Gao et al., <em>What Makes Diffusion Language Models Super Data Learners?</em>, <a href="https://arxiv.org/abs/2510.04071" target="_blank" rel="noopener">arXiv:2510.04071</a> (2025).</li>
+  <li>Hong Liu, Sang Michael Xie, Zhiyuan Li, and Tengyu Ma, <em>Same Pre-training Loss, Better Downstream: Implicit Bias Matters for Language Models</em>, ICML 2023, <a href="https://proceedings.mlr.press/v202/liu23ao.html" target="_blank" rel="noopener">PMLR v202</a> (2023).</li>
+  <li>Huanran Chen et al., <em>Nexus: Same Pretraining Loss, Better Downstream Generalization via Common Minima</em>, <a href="https://arxiv.org/abs/2604.09258" target="_blank" rel="noopener">arXiv:2604.09258</a> (2026).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Once a pretraining team hits the ceiling of unique high-quality web text, two frustrating questions tend to surface in the same week. First, on <strong>mixing and reuse</strong>: <em>"If clean English web text is running dry, should we loop our top 10% slice for more epochs or rewrite lower-tier pages with an LLM—and where does repetition stop paying off?"</em> Second, on <strong>evaluation trust</strong>: <em>"Validation loss just dropped another few hundredths of a nat, so why did downstream benchmarks stall—or worse, why did the lower-loss checkpoint lose on MMLU and post-training?"</em></p>
+
+<p>Put those two questions on the same desk and they turn out to share a single root cause. <strong>A pretraining optimizer only sees token-averaged cross-entropy (CE), whereas actual capability depends on how much fresh information remains in the corpus and whether validation CE puts its arithmetic weight on tokens that actually decide the answer.</strong></p>
+
+<p>Below, we trace the full chain across four pieces: (1) how effective token laws separate average reuse efficiency from the marginal worth of the next repeated or derived token; (2) how aggressive filtering trades yield for quality across <code>Nemotron-CC</code> and <code>DCLM</code>, why source-grounded accumulation differs fundamentally from recursive replacement, and what controlled regularization benchmarks actually establish for multi-epoch training; (3) four distinct mechanisms that break rank-order agreement between held-out loss and downstream benchmarks; and (4) an executable verification script checking the core numbers.</p>
+
+<hr>
+
+<h2 id="en-s1">1. Repeated Tokens vs. Derived Data: Average Return vs. Marginal Worth<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>A common shortcut taken from data-constrained scaling is <em>"the first four epochs are basically free."</em> That rule of thumb blurs the gap between cumulative average efficiency and the marginal return of the very next pass.</p>
+
+<h3 id="en-s1-1">1.1 Data-Constrained Scaling: Why Four Passes Equal 3.73 Effective Units<a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p>Muennighoff et al. (2023, <code>arXiv:2305.16264</code>) reformulated Chinchilla power laws around <em>effective</em> tokens and <em>effective</em> parameters when unique data is finite. Let $U_D$ be the number of unique tokens and $r = D/U_D - 1$ be the number of extra passes beyond the first epoch. Analogously, given the compute-optimal parameter count $N_{\mathrm{opt}}(U_D)$ for $U_D$ unique tokens, define <strong>$U_N = \min\!\big(N,\, N_{\mathrm{opt}}(U_D)\big)$</strong> before computing the excess parameter ratio $r_N = N/U_N - 1$ (so for undersized models with $N \le N_{\mathrm{opt}}(U_D)$, $U_N = N$, yielding $r_N = 0$ and $N_{\rm eff} = N$ rather than a negative excess ratio). The fitted effective token count $D_{\rm eff}$, effective parameter count $N_{\rm eff}$, and predicted test loss are:</p>
+
+<p>$$D_{\rm eff} = U_D\!\left[1 + R_D^*\!\left(1 - e^{-r / R_D^*}\right)\right], \qquad N_{\rm eff} = U_N\!\left[1 + R_N^*\!\left(1 - e^{-r_N / R_N^*}\right)\right]$$</p>
+
+<p>$$L(N, D) = E + \frac{A}{N_{\rm eff}^{\alpha}} + \frac{B}{D_{\rm eff}^{\beta}}$$</p>
+
+<p>Using fitted decay scales $R_D^* = 15.4$ and $R_N^* = 5.3$, every additional pass yields strictly less effective data than the pass before it. On $U_D = 1$ unit of unique data trained for four epochs ($D = 4$, extra passes $r = 3$), the fitted token law gives:</p>
+
+<p>$$D_{\rm eff}(4\text{ epochs}) = 1 + 15.4\!\left(1 - e^{-3/15.4}\right) \approx 3.72588$$</p>
+
+<p>Figure 1 (paper Fig. 1) shows why practitioners misread this curve. In the left panel, up to roughly four epochs, the solid fitted curve sits close to the dotted curve that treats repeated tokens as fresh ones, incurring little loss penalty at fixed compute. Beyond that window, diminishing returns accelerate sharply until roughly 40 epochs, where additional passes add negligible value. In the right panel, the curve labeled approximately $10^{22}$ FLOPs represents the reported <strong>$9.3 \times 10^{21}$ FLOPs, 25B unique-token</strong> experiment (Appendix A): under that budget, naive fresh-data scaling picks 8.67B parameters and 178B tokens (7.1 epochs, loss 2.376), whereas accounting for repetition decay shifts the isoFLOP optimum to <strong>6.34B parameters and 242B tokens (9.7 epochs)</strong>, reaching a lower loss of <strong>2.359</strong>.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/pretraining-data-mixing-multi-epoch-and-eval-drift/muennighoff2023-data-constrained.png" alt="Original figure (Muennighoff et al., 2023, Fig. 1): Left shows final test loss as unique data is repeated, staying close to fresh data through roughly 4 epochs and flattening near 40 epochs; right shows that under the ~10^22 FLOPs label (reported 9.3×10^21 FLOPs, 25B unique tokens), accounting for repetition decay shifts the compute-optimal frontier from 8.67B parameters to 6.34B parameters with more token passes (arXiv:2305.16264)." width="1139" height="563" style="aspect-ratio: 1139 / 563;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Left shows final test loss as unique data is repeated, staying close to fresh data through roughly 4 epochs and flattening near 40 epochs; right shows that under the ~10^22 FLOPs label (reported 9.3×10^21 FLOPs, 25B unique tokens), accounting for repetition decay shifts the compute-optimal frontier from 8.67B parameters to 6.34B parameters with more token passes (<a href="https://arxiv.org/abs/2305.16264" target="_blank" rel="noopener">arXiv:2305.16264</a>). (Source: Muennighoff et al., 2023, Fig. 1)</figcaption>
+</figure>
+
+<h3 id="en-s1-2">1.2 Repetition vs. Derived Data: Average Efficiency vs. Next-Token Marginal Worth<a class="heading-anchor" href="#en-s1-2" aria-label="Copy section link">#</a></h3>
+
+<p>What happens if instead of looping raw text verbatim, a team spends inference compute to paraphrase or synthesize <em>derived</em> tokens? Qin et al. (2026, <code>arXiv:2607.25271</code>) unified repetition and derived data across <strong>14M–600M</strong> models under Compute-Data (CD) scaling laws. Writing $D$ for fresh data, $D'$ for derived data, and $r = D'/D$, they express effective data as:</p>
+
+<p>$$D_{\rm eff} = D + \eta D', \qquad \eta = \frac{R^*}{r}\left(1 - e^{-r/R^*}\right), \qquad R^* = K\left(\frac{D}{N}\right)^{\rho} N^{\sigma}$$</p>
+
+<p>Here $\eta = (R^*/r)(1 - e^{-r/R^*})$ holds for $r &gt; 0$, with $\eta(0) = 1$ by continuity at the fresh-only baseline <span class="math-paren">($D' = 0$)</span>. Two quantities here look similar in notation and answer completely different operational questions:</p>
+
+<ul>
+  <li><strong>$\eta$ is the average effectiveness</strong> across all derived tokens already consumed. Even after the latest batch of rewrites has gone stale, the cumulative average $\eta$ decays slowly and can still look reassuring on a dashboard (at $R^*=5, r=10$, cumulative $\eta \approx 0.432$ looks healthy while the next token's marginal worth has already dropped to $e^{-2} \approx 0.135$—plotted alongside CE averaging in Figure 4, left).</li>
+  <li><strong>At fixed $D$ and $N$, the marginal value of the next derived token</strong> is $\partial D_{\rm eff} / \partial D' = e^{-r/R^*}$. That exponential derivative—not $\eta$—tells you whether generating another trillion rewritten tokens is worth the inference GPU hours.</li>
+</ul>
+
+<p>Equally important is an observed result reported in Qin et al. (2026): <strong>within their controlled 14M–600M sweeps, downstream task scores tracked held-out bits per byte (BPB) monotonically.</strong> Loss does not diverge from downstream capability out of sheer mysticism; monotonicity holds when architecture, schedule phase, evaluation distribution, and tokenizer are tightly controlled, and breaks down for concrete, inspectable reasons whenever production runs violate those controls.</p>
+
+<hr>
+
+<h2 id="en-s2">2. Filtering Yield, Lineage, and Multi-Epoch Regularization<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Once you accept diminishing marginal returns per source, two design choices dominate pretraining data engineering: how aggressively to filter raw crawls relative to your total token horizon, and whether synthetic expansion or heavy regularization can rescue small unique pools.</p>
+
+<h3 id="en-s2-1">2.1 <code>Nemotron-CC</code> vs. <code>DCLM</code>: Aggressive Filters Win Short Runs and Starve Long Horizons<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>Strict classifier filtering shines on 1T–2.6T budgets: throw away ~90% of Common Crawl, train on the cleanest 10%, and MMLU climbs quickly. Push the horizon to 15T tokens, however, and throwing away 90% of the web creates an acute unique-token shortage.</p>
+
+<p><code>Nemotron-CC</code> (Su et al., 2025, <code>arXiv:2412.02595</code>, Table 5) makes this yield-versus-quality tradeoff explicit. The original corpus combines <strong>4.4T globally deduplicated original tokens and 1.9T synthetic tokens (6.3T total)</strong>. In the head-to-head <strong>8B model, 1T-token</strong> comparison (table below and Figure 2), every recipe varied only the <strong>73% Common Crawl component while holding the remaining 27% of the training mixture fixed</strong>, and the <code>Nemotron-CC-HQ</code> recipe also included <strong>synthetic QA</strong>:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>73% CC Component (27% Other Mix Fixed)</th><th>Model / Horizon</th><th><code>MMLU</code> Score</th><th>Interpretation</th></tr></thead>
+    <tbody>
+      <tr><td><code>Nemotron-CC-HQ</code> (filtered + synthetic QA)</td><td>8B / 1T</td><td><strong>59.0</strong></td><td>Beats <code>DCLM</code> by <strong>5.6</strong> percentage points under matched mix</td></tr>
+      <tr><td><code>DCLM</code> baseline (matched run)</td><td>8B / 1T</td><td>53.4</td><td>Aggressive filtering density, smaller unique pool</td></tr>
+      <tr><td><code>Nemotron-CC</code> (full corpus)</td><td>8B / 1T</td><td>53.0</td><td>Matches <code>DCLM</code> accuracy with roughly <strong>4x</strong> unique real tokens</td></tr>
+      <tr><td><code>FineWeb-Edu</code> / <code>FineWeb-Edu-2</code></td><td>8B / 1T</td><td>42.9 / 42.4</td><td>Narrower educational filter baseline in the same suite</td></tr>
+      <tr><td><code>DCLM</code> headline run (<code>arXiv:2406.11794</code>)</td><td>7B / 2.6T</td><td>64% (5-shot)</td><td><strong>Separate training run and horizon</strong>—kept in its own row</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/pretraining-data-mixing-multi-epoch-and-eval-drift/su2025-nemotron-cc-mmlu.png" alt="Original figure (Su et al., 2025, Fig. 1): Comparing 8B models on 1T tokens (varying the 73% Common Crawl slice with the other 27% fixed; HQ includes synthetic QA), Nemotron-CC-HQ reaches 59.0 MMLU (+5.6 points over DCLM), while the full Nemotron-CC corpus matches DCLM at 53.0 while retaining roughly 4x as many unique real tokens (arXiv:2412.02595)." width="496" height="576" style="aspect-ratio: 496 / 576;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Comparing 8B models on 1T tokens (varying the 73% Common Crawl slice with the other 27% fixed; HQ includes synthetic QA), Nemotron-CC-HQ reaches 59.0 MMLU (+5.6 points over DCLM), while the full Nemotron-CC corpus matches DCLM at 53.0 while retaining roughly 4x as many unique real tokens (<a href="https://arxiv.org/abs/2412.02595" target="_blank" rel="noopener">arXiv:2412.02595</a>). (Source: Su et al., 2025, Fig. 1)</figcaption>
+</figure>
+
+<p>Why separate DCLM's 7B / 2.6T (64% 5-shot MMLU) result from the 8B / 1T chart? Because changing model architecture, horizon (2.6T vs. 1T), and recipe confounds corpus quality density with total compute and schedule.</p>
+
+<p>On long-horizon runs, corpus version and mixture composition remain equally critical to separate. In NVIDIA's published ACL 2025 evaluation (<code>2025.acl-long.123</code>), a <strong>15T-token</strong> 8B run using <strong>7.2T tokens from Nemotron-CC</strong> inside a mixed recipe beat <code>Llama 3.1 8B</code> by <strong>+5.0 MMLU</strong>, <strong>+3.1 ARC-Challenge</strong>, and <strong>+0.5 average across ten tasks</strong>. Separately, a practitioner in mid-2026 FLA discussions reported that <strong>3.5T tokens × 4 epochs plus annealing on <code>Nemotron-CC v2</code> HQ</strong> approached a <strong>25T full-data run on <code>v2</code></strong>. That anecdote explains why multi-pass HQ recipes attract intense interest, yet its evidence grade is strictly informal: both runs come from an unverified <code>v2</code> report (distinct from the published <code>v1</code> ACL recipe) and omit per-task scores as well as full annealing compute cost.</p>
+
+<h3 id="en-s2-2">2.2 Source-Grounded Synthesis vs. Recursive Collapse<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>"Synthetic data causes model collapse" is another slogan that conflates two completely different data lineages.</p>
+
+<p>In <strong>recursive replacement</strong>, generation $k+1$ trains exclusively on samples generated by generation $k$, discarding real originals. Under finite-sample empirical resampling with no fresh input, any rare tail event of true probability $p$ is absent from $n$ independent draws with probability $(1 - p)^n$. Plug in $p = 0.01$ and $n = 100$:</p>
+
+<p>$$P(\text{tail event missing in } n=100\text{ draws}) = (1 - 0.01)^{100} \approx 0.36603 \quad (36.60\%)$$</p>
+
+<p>Once omitted from that empirical sample, the lost tail event receives zero sampling probability in every future generation—driving the tail-truncation collapse analyzed by Shumailov et al. (<em>Nature</em>, 2024).</p>
+
+<p><strong>Source-grounded accumulation</strong> breaks that closed loop in two ways: rewrites or synthetic QA are anchored directly to retained original documents, and synthetic generations are <strong>accumulated</strong> alongside real data rather than replacing them. Controlled experiments by Gerstgrasser et al. (2024, <code>arXiv:2404.01413</code>) confirmed that accumulating synthetic data alongside retained real originals avoided measured collapse across iterations. And to clear up a common misquote from community notes: the <code>&quot;99% synthetic&quot;</code> phrase circulating in spring 2026 discussions was posed as an <strong>open question</strong> (<em>"aren't you worried about collapse at 99% synthetic?"</em>), not an empirically established safety threshold. Any synthetic mixing log therefore needs five lineage fields: generator identity, source document ID, transformation type, whether originals are retained, and generation depth.</p>
+
+<h3 id="en-s2-3">2.3 Multi-Epoch Saturation and Regularization: Three Anecdotes vs. One Controlled Benchmark<a class="heading-anchor" href="#en-s2-3" aria-label="Copy section link">#</a></h3>
+
+<p>Can heavy regularization stretch multi-epoch training indefinitely? Three separate practitioner runs reported in 2026 discussions show why intuition fails when corpus size and architecture shift simultaneously:</p>
+
+<ol>
+  <li>A <strong><code>30B-total / 3B-active</code> MoE</strong> trained on 700B unique high-quality CC tokens stopped improving past <strong>4 epochs</strong>, even with stronger regularization.</li>
+  <li>A <strong>3B dense</strong> model trained on just 2B unique tokens kept improving all the way through <strong>1,000 epochs</strong> with <strong>0.1 MLP dropout</strong>.</li>
+  <li>A <strong>7B dense</strong> run under heavy repetition failed to recover even at <strong>0.9 dropout</strong>.</li>
+</ol>
+
+<p>Taken together, those three runs are striking, yet we must preserve them as three distinct observations rather than claiming an unverified scaling boundary (no formal scaling fit establishes a sharp wall between 3B and 7B dense or 20B MoE).</p>
+
+<p>Where we <em>do</em> have tight experimental control is Gao et al. (2025, <code>arXiv:2510.04071</code>, §4.3, Table 1, and Fig. 2), who benchmarked <strong>3B unique tokens over 120 epochs</strong> under matched conditions. Look closely at Figure 3 (paper Fig. 2): standard autoregressive training (<code>AR</code>, red) rebounds in validation loss after roughly 15k steps, and <strong>token dropout 0.1 (pink) still plateaus and overfits</strong>; only <strong>token dropout 0.3 (orange) and 0.5 (blue)</strong>—alongside the <strong>1.0 curve using diffusion-style masked inputs under an AR loss</strong> (distinct from a full DLM)—suppress that overfitting rebound.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/pretraining-data-mixing-multi-epoch-and-eval-drift/gao2025-token-dropout.png" alt="Original figure (Gao et al., 2025, Fig. 2): Over 120 epochs on 3B unique tokens, both standard AR (red) and token dropout 0.1 (pink) show overfitting, whereas token dropout 0.3 (orange), 0.5 (blue), and diffusion-style masked input with AR loss (1.0, green) keep validation loss decreasing and raise hellaswag and piqa scores (arXiv:2510.04071)." width="1122" height="316" style="aspect-ratio: 1122 / 316;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Over 120 epochs on 3B unique tokens, both standard AR (red) and token dropout 0.1 (pink) show overfitting, whereas token dropout 0.3 (orange), 0.5 (blue), and diffusion-style masked input with AR loss (1.0, green) keep validation loss decreasing and raise hellaswag and piqa scores (<a href="https://arxiv.org/abs/2510.04071" target="_blank" rel="noopener">arXiv:2510.04071</a>). (Source: Gao et al., 2025, Fig. 2)</figcaption>
+</figure>
+
+<p>Separately, Table 1 reports six-task benchmark averages comparing full <strong><code>DLM</code></strong> against <strong>0.1 MLP dropout</strong> (a third intervention distinct from token dropout):</p>
+
+<ul>
+  <li>Standard <strong><code>AR</code></strong>: <strong>46.83</strong></li>
+  <li>Full <strong><code>DLM</code></strong> (diffusion language model objective): <strong>48.08</strong></li>
+  <li><strong><code>AR</code> with weight decay 0.5</strong>: <strong>49.95</strong></li>
+  <li><strong><code>AR</code> with <code>MLP dropout 0.1</code></strong>: <strong>51.30</strong></li>
+</ul>
+
+<p>On a 3B-token pool stretched to 120 epochs, a light <strong>0.1 MLP dropout</strong> (not the 0.1 token dropout in Figure 3) recovers 4.47 points over baseline <code>AR</code> and beats <code>DLM</code> without changing the autoregressive objective—demonstrating the power of stochastic regularization in small-pool repetition while reminding us not to extrapolate 3B × 120 blindly to 700B-token frontier runs.</p>
+
+<h3 id="en-s2-4">2.4 Minimal Hygiene for a Controlled Mixing Experiment<a class="heading-anchor" href="#en-s2-4" aria-label="Copy section link">#</a></h3>
+
+<p>When comparing fresh broad data, repeated HQ, source-grounded rewrites, and recursive replacement at matched consumed tokens $T$, <strong>do not reuse changing training weights $p_s$ to evaluate validation loss</strong>—reweighting validation domains by $p_s$ can lower reported loss even when per-domain predictions are identical. Write training sampling weights as $p_s$ <span class="math-paren">($\sum_s p_s = 1$)</span> over sources with $U_s$ unique tokens, and keep <strong>fixed validation weights $q_s$</strong> <span class="math-paren">($\sum_s q_s = 1$)</span> identical across all runs:</p>
+
+<p>$$L_{\rm val} = \sum_s q_s L_{\mathrm{val}, s}, \qquad \mathbb{E}[\text{passes}_s] = \frac{T\, p_s}{U_s}$$</p>
+
+<p>Every run should log realized weights $p_s$, deduplicated source IDs, real-to-synthetic ratio, optimizer, active and total parameters, synthetic generation cost, and per-source fixed-weight held-out CE <span class="math-paren">($L_{\rm val}$)</span>. Just as critical is <strong>lineage split hygiene</strong>: all paraphrases, translations, and QA pairs derived from one source document must sit on the <strong>same side</strong> of the train/eval split, or cross-split leakage will manufacture illusory CE gains.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Four Mechanisms Behind Loss-vs-Benchmark Rank Reversals<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Why can Qin et al. observe monotonic BPB-to-downstream tracking in 14M–600M sweeps while frontier training runs repeatedly hit rank reversals between held-out loss and benchmark scores? Four non-exclusive mechanisms account for most discrepancies (summarized below, then unpacked in detail):</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Candidate Mechanism</th><th>Evidence Grade</th><th>Discriminating Measurement</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Schedule or learning-rate (LR) lag</strong></td><td>Single-person <code>&quot;80%+&quot;</code> estimate (no denominator); constant LR vs. completed decay confound</td><td>Plot paired runs against tokens; compare <strong>matched tokens and completed decay</strong></td></tr>
+      <tr><td><strong>CE shortcuts or domain reweighting</strong></td><td><strong>Exact counterexample</strong> (<code>Crit-Acc</code> collapse); <code>MTP</code> / <code>HC</code> post-training split open</td><td>Freeze $q_s$; log <strong>per-domain &amp; critical-token CE</strong>, budget-matched <code>pass@k</code></td></tr>
+      <tr><td><strong>Sharpness &amp; minima alignment</strong></td><td>Liu et al. (ICML 2023) synthetic transfer + real <strong>Hessian-trace</strong> link; <code>Nexus</code> <strong>0.012 OOD</strong> drop (3B)</td><td>Match checkpoints on loss; log sharpness $S_\rho(\theta)$ &amp; <strong>source-gradient similarity</strong></td></tr>
+      <tr><td><strong>Contamination &amp; tokenizer drift</strong></td><td>Scraped solutions, LLM-styled code repos, or changed tokenizers shift ranks</td><td>Run paraphrase/dedup audits, fresh private slices, and <strong><code>BPB</code></strong></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="en-s3-1">3.1 A Worked Exact Reversal: Mean CE Drops ~25%, <code>Crit-Acc</code> Drops 100% -&gt; 0%<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<p>Just as cumulative average $\eta$ in Section 1.2 masks collapsed marginal returns $e^{-r/R^*}$, token-averaged cross-entropy gives routine filler tokens equal weight with rare reasoning pivots.</p>
+
+<p>Suppose a fixed held-out stream consists of <strong>90% easy tokens</strong> (predictable boilerplate or syntax) and <strong>10% critical binary answer tokens</strong> evaluated by <strong>critical-slice binary greedy accuracy (<code>Crit-Acc</code>)</strong> at threshold 0.5. Compare two models on that <strong>identical</strong> held-out stream:</p>
+
+<ul>
+  <li><strong>Model A</strong> assigns correct-token probabilities <code>(0.90, 0.60)</code>: modest confidence on easy filler, and <code>0.60 &gt; 0.50</code> on critical binary tokens (<strong>100% <code>Crit-Acc</code></strong>).</li>
+  <li><strong>Model B</strong> memorizes boilerplate patterns to push easy tokens to 0.98, while miscalibrating critical binary tokens down to 0.40 (<code>0.40 &lt; 0.50</code>, yielding <strong>0% <code>Crit-Acc</code></strong>).</li>
+</ul>
+
+<p>Computing mean cross-entropy in nats/token:</p>
+
+<p>$$\mathcal{L}_A = -0.9 \ln(0.90) - 0.1 \ln(0.60) \approx 0.09482 + 0.05108 = \mathbf{0.14591}$$</p>
+
+<p>$$\mathcal{L}_B = -0.9 \ln(0.98) - 0.1 \ln(0.40) \approx 0.01818 + 0.09163 = \mathbf{0.10981}$$</p>
+
+<p>Mean CE <strong>improves</strong> from 0.14591 to 0.10981 nats/token (a <strong>24.7%</strong> loss reduction) while <code>Crit-Acc</code> collapses from <strong>100% to 0%</strong>. Real codebases and long-context documents contain plenty of low-entropy formatting tokens, making it trivial for small CE shortcuts on easy spans to mask regressions on rare decision steps. Separate empirical notes also report nearly unchanged pretraining loss alongside improved post-training under <strong>Multi-Token Prediction (<code>MTP</code>)</strong> versus degraded post-training under <strong>Hyper-Connections (<code>HC</code>)</strong> sparsification—leaving the causal mechanism open and reinforcing why scalar CE alone is insufficient.</p>
+
+<h3 id="en-s3-2">3.2 Same-Loss Geometry: Local Sharpness and <code>Nexus</code> Minima Alignment<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<p>Even when two checkpoints match in aggregate loss <em>and</em> schedule phase, parameter geometry can still separate downstream transfer. A classical diagnostic is local worst-case sharpness within perturbation radius $\rho$:</p>
+
+<p>$$S_\rho(\theta) = \max_{\|\delta\| \le \rho}\!\left[L(\theta + \delta) - L(\theta)\right]$$</p>
+
+<p>Liu et al. (ICML 2023) proved downstream transfer differences in a synthetic setting and observed a <strong>Hessian-trace correlation</strong> with generalization at equal pretraining loss on real language models. Taking a distinct geometric angle, <code>Nexus</code> (Chen et al., 2026, <code>arXiv:2604.09258</code>) focuses on <strong>proximity of source-specific minima</strong> rather than single-point flatness alone: aligning cross-source gradient directions at <strong>3B</strong> yielded a <strong>0.012 out-of-distribution (OOD) loss reduction</strong> without degrading aggregate pretraining loss. Monitoring sharpness and source-gradient alignment alongside scalar CE turns "same loss, different downstream" from guesswork into a measurable quantity.</p>
+
+<h3 id="en-s3-3">3.3 Cross-Tokenizer Comparison and Snapshot Drift via <code>BPB</code><a class="heading-anchor" href="#en-s3-3" aria-label="Copy section link">#</a></h3>
+
+<p>Comparing raw per-token NLL across models with different tokenizers is invalid because larger vocabulary merges change how many characters each prediction spans. On identical raw text of $n_{\rm bytes}$ bytes, normalize total negative log-likelihood into tokenizer-agnostic <strong>bits per byte (<code>BPB</code>)</strong>:</p>
+
+<p>$$\mathrm{BPB} = \frac{\mathrm{NLL}_{\rm nats}}{n_{\rm bytes}\ln 2}$$</p>
+
+<p>Even with <code>BPB</code> locked down, static held-out corpora age over time: modern open repositories increasingly reflect LLM-written code conventions, and a snapshot collected years ago may overlap with newer pretraining scrapes or their synthetic derivatives. Pairing frozen evaluation hashes with regular contamination checks and fresh private slices is the only reliable defense against silent drift.</p>
+
+<p>Putting both <strong>"averaging illusions"</strong> side by side in Figure 4 ties the post together: the left panel plots Section 1.2's cumulative effectiveness $\eta$ masking collapsed marginal returns $e^{-r/R^*}$ <span class="math-paren">($R^*=5, r=10$)</span>, while the right panel plots Section 3.1's 90%/10% stream where Model B cuts mean CE by 24.7% yet drops critical-slice binary greedy accuracy (<code>Crit-Acc</code>, labeled <code>Acc</code>) to 0%.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 248" role="img" aria-label="Left: Average η vs. Marginal Return e^(-r/R*); Right: Lower CE With Zero Crit-Acc">
+      <defs>
+      <marker id="h3f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="h3f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="h3f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="h3f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="h3f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="224" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: Average η vs. Marginal Return e^(-r/R*); Right: Lower CE With Zero Crit-Acc</text>
+
+      <rect class="tz-inner" x="22" y="48" width="368" height="174" rx="11"/>
+      <text class="tz-label" x="206" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. Cumulative η vs. Marginal e^(-r/R*) (R*=5)</text>
+      <line x1="60" y1="78" x2="82" y2="78" stroke="var(--tz-op-stroke)" stroke-width="2.3"/>
+      <text class="tz-sub" x="88" y="82" font-size="8.6">Average η (η(0)=1)</text>
+      <line x1="204" y1="78" x2="226" y2="78" stroke="var(--crimson)" stroke-width="2.3" stroke-dasharray="4 3"/>
+      <text class="tz-sub" x="232" y="82" font-size="8.6">Marginal e^(-r/R*)</text>
+      <line x1="60" y1="92" x2="60" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.2"/>
+      <line x1="60" y1="184" x2="366" y2="184" stroke="var(--tz-edge-muted)" stroke-width="1.2"/>
+      <text class="tz-mono" x="54" y="96" text-anchor="end" font-size="8">1.0</text>
+      <text class="tz-mono" x="54" y="186" text-anchor="end" font-size="8">0</text>
+      <text class="tz-mono" x="60" y="197" text-anchor="middle" font-size="8">r=0</text>
+      <text class="tz-mono" x="210" y="197" text-anchor="middle" font-size="8">r=5</text>
+      <text class="tz-mono" x="360" y="197" text-anchor="middle" font-size="8">r=10</text>
+      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.3" points="60.0,92.0 75.0,96.5 90.0,100.6 105.0,104.5 120.0,108.2 135.0,111.6 150.0,114.8 165.0,117.8 180.0,120.7 195.0,123.3 210.0,125.8 225.0,128.2 240.0,130.4 255.0,132.5 270.0,134.5 285.0,136.4 300.0,138.1 315.0,139.8 330.0,141.3 345.0,142.8 360.0,144.2"/>
+      <polyline fill="none" stroke="var(--crimson)" stroke-width="2.3" stroke-dasharray="4 3" points="60.0,92.0 75.0,100.8 90.0,108.7 105.0,115.8 120.0,122.3 135.0,128.2 150.0,133.5 165.0,138.3 180.0,142.7 195.0,146.6 210.0,150.2 225.0,153.4 240.0,156.3 255.0,158.9 270.0,161.3 285.0,163.5 300.0,165.4 315.0,167.2 330.0,168.8 345.0,170.2 360.0,171.5"/>
+      <text class="tz-sub" x="206" y="213" text-anchor="middle" font-size="8.5">At r=10, avg η=0.43 looks healthy while marginal=0.135</text>
+
+      <rect class="tz-inner" x="404" y="48" width="374" height="174" rx="11"/>
+      <text class="tz-label" x="591" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. 90% Easy / 10% Critical Stream Inversion</text>
+      <rect class="tz-op" x="422" y="86" width="338" height="54" rx="8"/>
+      <text class="tz-op-text" x="591" y="108" text-anchor="middle" font-size="9.8">Model A (0.90 / 0.60)</text>
+      <text class="tz-mono" x="591" y="128" text-anchor="middle" font-size="9.5">CE 0.146 | Crit-Acc 100%</text>
+      <rect class="tz-warn" x="422" y="152" width="338" height="54" rx="8"/>
+      <text class="tz-warn-text" x="591" y="174" text-anchor="middle" font-size="9.8">Model B (0.98 / 0.40)</text>
+      <text class="tz-mono" x="591" y="194" text-anchor="middle" font-size="9.5">CE 0.110 (-24.7%) | Crit-Acc 0%</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 4</strong>: Cumulative η (with η(0)=1 by continuity) vs. marginal return e^(-r/R*) alongside a 90%/10% held-out stream where lower CE yields zero critical accuracy (Crit-Acc).</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s4">4. Executable Check: Parameter Cap, <code>CE-Crit-Acc</code> Reversal, and Tail Omission<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>The self-contained Python script below verifies all three quantitative mechanisms from this post: (1) <strong>$U_N = \min(N, N_{\mathrm{opt}})$</strong> keeps undersized models at $r_N = 0, N_{\rm eff} = N$, while 4 epochs at $R_D^* = 15.4$ yield <strong>3.72588</strong> effective units; (2) computing both weighted CE (<code>0.14591 -&gt; 0.10981</code>) and <code>Crit-Acc</code> (<code>100% -&gt; 0%</code>) from <strong>shared model records</strong> proves the inversion; and (3) 100 independent draws under the empirical-resampling model miss a 0.01 tail event <strong>36.60%</strong> of the time when originals are discarded:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">from</span> <span class="tok-bi">math</span> <span class="tok-kw">import</span> exp, isclose, log
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">eff_tokens</span>(epochs, scale=<span class="tok-num">15.4</span>):
+    <span class="tok-kw">return</span> <span class="tok-num">1</span> + scale * (<span class="tok-num">1</span> - exp(-(epochs - <span class="tok-num">1</span>) / scale))
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">eff_params</span>(n, n_opt, scale=<span class="tok-num">5.3</span>):
+    u_n = <span class="tok-bi">min</span>(n, n_opt)
+    r_n = n / u_n - <span class="tok-num">1</span>
+    <span class="tok-kw">return</span> r_n, u_n * (<span class="tok-num">1</span> + scale * (<span class="tok-num">1</span> - exp(-r_n / scale)))
+
+
+<span class="tok-kw">assert</span> isclose(eff_tokens(<span class="tok-num">1</span>), <span class="tok-num">1</span>) <span class="tok-kw">and</span> <span class="tok-num">3.72</span> &lt; eff_tokens(<span class="tok-num">4</span>) &lt; <span class="tok-num">3.73</span>
+r_under, n_under = eff_params(<span class="tok-num">1.0</span>, <span class="tok-num">2.0</span>)
+<span class="tok-kw">assert</span> r_under == <span class="tok-num">0</span> <span class="tok-kw">and</span> isclose(n_under, <span class="tok-num">1.0</span>)
+
+models = {<span class="tok-str">&quot;A&quot;</span>: (<span class="tok-num">0.90</span>, <span class="tok-num">0.60</span>), <span class="tok-str">&quot;B&quot;</span>: (<span class="tok-num">0.98</span>, <span class="tok-num">0.40</span>)}
+ce = {k: -<span class="tok-num">0.9</span> * log(e) - <span class="tok-num">0.1</span> * log(c)
+      <span class="tok-kw">for</span> k, (e, c) <span class="tok-kw">in</span> models.items()}
+crit_acc = {k: <span class="tok-bi">int</span>(c &gt; <span class="tok-num">0.5</span>) <span class="tok-kw">for</span> k, (_, c) <span class="tok-kw">in</span> models.items()}
+<span class="tok-kw">assert</span> ce[<span class="tok-str">&quot;B&quot;</span>] &lt; ce[<span class="tok-str">&quot;A&quot;</span>] <span class="tok-kw">and</span> crit_acc[<span class="tok-str">&quot;B&quot;</span>] &lt; crit_acc[<span class="tok-str">&quot;A&quot;</span>]
+
+tail_miss = (<span class="tok-num">1</span> - <span class="tok-num">0.01</span>) ** <span class="tok-num">100</span>
+<span class="tok-kw">assert</span> isclose(tail_miss, <span class="tok-num">0.3660323413</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;eff4={eff_tokens(4):.5f}, CE A={ce[&#x27;A&#x27;]:.5f}, &quot;</span>
+      f<span class="tok-str">&quot;B={ce[&#x27;B&#x27;]:.5f}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;CritAcc={crit_acc}, miss={tail_miss:.2%}&quot;</span>)</code></pre>
+</div>
+
+<p>Putting the pieces together yields three practical rules for pretraining data and evaluation loops. First, <strong>decide repetition and synthesis budgets from marginal value rather than cumulative average</strong> ($e^{-r/R^*}$, not $\eta$), and choose filter aggressiveness jointly with your target token horizon. Second, <strong>enforce strict document-lineage tracking and same-side train/eval splitting</strong> for all synthetic derivatives, and treat 0.1 MLP dropout gains on 3B-token pools as evidence for small-pool regularization rather than an unverified recipe for 100B+ scale. Third, <strong>never let a single scalar CE or uncalibrated multiple-choice score adjudicate a run alone</strong>—pair matched-decay checkpoints with fixed-weight <span class="math-paren">($q_s$)</span> per-domain and critical-token <code>BPB</code>, source-gradient alignment, and budget-matched <code>pass@k</code>.</p>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Niklas Muennighoff et al., <em>Scaling Data-Constrained Language Models</em>, <a href="https://arxiv.org/abs/2305.16264" target="_blank" rel="noopener">arXiv:2305.16264</a> (2023).</li>
+  <li>Tian Qin, Kimia Hamidieh, and David Alvarez-Melis, <em>Bridging Compute- and Data-Optimal Pretraining</em>, <a href="https://arxiv.org/abs/2607.25271" target="_blank" rel="noopener">arXiv:2607.25271</a> (2026).</li>
+  <li>Dan Su et al., <em>Nemotron-CC: Transforming Common Crawl into a Refined Long-Horizon Pretraining Dataset</em>, <a href="https://arxiv.org/abs/2412.02595" target="_blank" rel="noopener">arXiv:2412.02595</a> / <a href="https://aclanthology.org/2025.acl-long.123/" target="_blank" rel="noopener">ACL 2025</a> (2025).</li>
+  <li>Jeffrey Li et al., <em>DataComp-LM: In search of the next generation of training sets for language models</em>, <a href="https://arxiv.org/abs/2406.11794" target="_blank" rel="noopener">arXiv:2406.11794</a> (2024).</li>
+  <li>Ilia Shumailov et al., <em>AI models collapse when trained on recursively generated data</em>, <em>Nature</em> 631, 755–759, <a href="https://doi.org/10.1038/s41586-024-07566-y" target="_blank" rel="noopener">doi:10.1038/s41586-024-07566-y</a> (2024).</li>
+  <li>Matthias Gerstgrasser et al., <em>Is Model Collapse Inevitable? Breaking the Curse of Recursion by Accumulating Real and Synthetic Data</em>, <a href="https://arxiv.org/abs/2404.01413" target="_blank" rel="noopener">arXiv:2404.01413</a> (2024).</li>
+  <li>Zitian Gao et al., <em>What Makes Diffusion Language Models Super Data Learners?</em>, <a href="https://arxiv.org/abs/2510.04071" target="_blank" rel="noopener">arXiv:2510.04071</a> (2025).</li>
+  <li>Hong Liu, Sang Michael Xie, Zhiyuan Li, and Tengyu Ma, <em>Same Pre-training Loss, Better Downstream: Implicit Bias Matters for Language Models</em>, ICML 2023, <a href="https://proceedings.mlr.press/v202/liu23ao.html" target="_blank" rel="noopener">PMLR v202</a> (2023).</li>
+  <li>Huanran Chen et al., <em>Nexus: Same Pretraining Loss, Better Downstream Generalization via Common Minima</em>, <a href="https://arxiv.org/abs/2604.09258" target="_blank" rel="noopener">arXiv:2604.09258</a> (2026).</li>
+</ol>
+  </article>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026pretrainingdatamix,
+  title  = {{Pretraining Data Mixing, Multi-Epoch Regimes, and Loss-Benchmark Divergence}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/pretraining-data-mixing-multi-epoch-and-eval-drift/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '预训练数据撞墙后怎么混配与评测：有效 Token 衰减、多 Epoch 正则与 Loss-基准背离', en: 'Pretraining Data Mixing, Multi-Epoch Regimes, and Loss-Benchmark Divergence' };
+    var pills = { zh: '训练稳态与 RL', en: 'Training & RL' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Training%20%26%20RL&lang=zh', en: '../../?cat=llm-arch&topic=Training%20%26%20RL' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>
