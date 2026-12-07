@@ -646,7 +646,7 @@
       {
           "slug": "edge-moe-anatomy-nvfp4-mxfp8-quantization",
           "series": "arch",
-          "zh": "4-bit 微缩放训练与低比特量化实战：NVFP4 vs. MXFP8/MXFP4、4/6、RHT+SR 与 12-bit 无损压缩",
+          "zh": "4-bit 微缩放训练与低比特量化：NVFP4 vs. MXFP8/MXFP4、4/6、RHT+SR 与 12-bit 无损压缩",
           "en": "4-Bit Microscaling Training and Low-Bit Quantization: NVFP4 vs. MXFP4, Four-Over-Six, RHT+SR, and 12-Bit Lossless Packing",
           "topics": [
               "Hardware & Compute",
@@ -1033,7 +1033,7 @@
       {
           "slug": "ascend-10k-clusters-and-hybrid-npu-serving",
           "series": "arch",
-          "zh": "国产万卡昇腾集群实战：异构 PD 分离、逻辑 Die 切分与 UB 溢写边界",
+          "zh": "国产万卡昇腾集群解析：异构 PD 分离、逻辑 Die 切分与 UB 溢写边界",
           "en": "Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits",
           "topics": [
               "Hardware & Compute",
@@ -1231,8 +1231,8 @@
       {
           "slug": "moe-architecture-field-guide-dense-shared-sft",
           "series": "arch",
-          "zh": "MoE 架构实战选型：Dense 下界、Shared Expert 存废、稀疏新维度与重复过拟合",
-          "en": "MoE Architecture Field Guide: Dense Floors, Shared Experts, New Sparsity Axes, and Repetition Overfitting",
+          "zh": "MoE 架构选型与边界：Dense 下界、Shared Expert 存废、稀疏新维度与重复过拟合",
+          "en": "MoE Architecture Trade-Offs: Dense Floors, Shared Experts, New Sparsity Axes, and Repetition Overfitting",
           "topics": [
               "MoE & Routing",
               "Distributed Training"
@@ -1597,7 +1597,7 @@
       {
           "slug": "moe-pruning-slimqwen-and-expert-merging",
           "series": "arch",
-          "zh": "MoE 静态剪枝：SlimQwen 结构化裁减、专家合并与蒸馏修复实战",
+          "zh": "MoE 静态剪枝：SlimQwen 结构化裁减、专家合并与蒸馏修复",
           "en": "Static MoE Pruning: SlimQwen Structured Reduction, Expert Merging, and Healing Distillation",
           "topics": [
               "MoE & Routing",
@@ -2193,8 +2193,9 @@
             '</a>'
           );
         }).join('');
+        var totalN = (indexData.posts || []).length;
         bodyEl.innerHTML =
-          '<div class="bsm-section-lbl">' + (zh ? '按标签浏览全站（94 篇）' : 'Browse All 94 Posts by Tag') + '</div>' +
+          '<div class="bsm-section-lbl">' + (zh ? ('按标签浏览全站（' + totalN + ' 篇）') : ('Browse All ' + totalN + ' Posts by Tag')) + '</div>' +
           '<div class="bsm-tag-cloud">' + tagsHtml + '</div>' +
           '<div class="bsm-section-lbl">' + (zh ? '随笔、系统与实验精选' : 'Personal Essays &amp; Experiments') + '</div>' +
           '<div class="bsm-results">' + recentsHtml + '</div>';

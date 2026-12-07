@@ -1336,9 +1336,9 @@
       },
       {
         group: 'Writing',
-        title: 'Perplexity on What? Agentic Pre-Training Across Code, Lean 4, CUA, and RUA',
+        title: 'Perplexity on What? Compact Loops, Verifiers, and Embodied Interfaces',
         hint: 'Dec 2026 · Essay',
-        keywords: 'agentic-pretraining-beyond-code agentic pretraining perplexity looplm robotics rua 困惑度该算在什么上？从 SWE-PreTrain 看推理核解耦、Lean 4 与 RUA',
+        keywords: 'agentic-pretraining-beyond-code agentic pretraining perplexity looplm robotics rua 困惑度该算在什么上？小模型、循环深度与具身接口',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/agentic-pretraining-beyond-code/' + (zh ? '?lang=zh' : '');
         }
@@ -1482,7 +1482,7 @@
         group: 'Blog & Notes',
         title: 'Static MoE Pruning: SlimQwen Structured Reduction, Expert Merging, and Healing Distillation',
         hint: 'Dec 2026 · Study Note',
-        keywords: 'slimqwen moe pruning reap partial-preservation merging kl healing distillation dead experts wsm kite moe slimqwen model pruning distillation model merging moe & routing training & rl MoE 静态剪枝：SlimQwen 结构化裁减、专家合并与蒸馏修复实战',
+        keywords: 'slimqwen moe pruning reap partial-preservation merging kl healing distillation dead experts wsm kite moe slimqwen model pruning distillation model merging moe & routing training & rl MoE 静态剪枝：SlimQwen 结构化裁减、专家合并与蒸馏修复',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/moe-pruning-slimqwen-and-expert-merging/' + (zh ? '?lang=zh' : '');
         }
@@ -1660,9 +1660,9 @@
       },
       {
         group: 'Blog & Notes',
-        title: 'MoE Architecture Field Guide: Dense Floors, Shared Experts, New Sparsity Axes, and Repetition Overfitting',
+        title: 'MoE Architecture Trade-Offs: Dense Floors, Shared Experts, New Sparsity Axes, and Repetition Overfitting',
         hint: 'Dec 2026 · Study Note',
-        keywords: 'moe dense floor shared expert mai-2 tid2eid mova sga-sparse video dit repetition overfitting jha 2026 moe sparse architecture pretraining sparsity moe & routing distributed training MoE 架构实战选型：Dense 下界、Shared Expert 存废、稀疏新维度与重复过拟合',
+        keywords: 'moe dense floor shared expert mai-2 tid2eid mova sga-sparse video dit repetition overfitting jha 2026 moe sparse architecture pretraining sparsity moe & routing distributed training MoE 架构选型与边界：Dense 下界、Shared Expert 存废、稀疏新维度与重复过拟合',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/moe-architecture-field-guide-dense-shared-sft/' + (zh ? '?lang=zh' : '');
         }
@@ -1797,7 +1797,7 @@
         group: 'Blog & Notes',
         title: 'Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits',
         hint: 'Dec 2026 · Study Note',
-        keywords: 'huawei ascend 910c 950pr 950dt hizq deepgemm-ascend longcat-2.0 xing4.1 solve_tril ub spill 1-ulp sdc hybrid serving huawei ascend heterogeneous serving deepgemm-ascend quantization 1-ulp verification hardware & compute inference systems 国产万卡昇腾集群实战：异构 PD 分离、逻辑 Die 切分与 UB 溢写边界',
+        keywords: 'huawei ascend 910c 950pr 950dt hizq deepgemm-ascend longcat-2.0 xing4.1 solve_tril ub spill 1-ulp sdc hybrid serving huawei ascend heterogeneous serving deepgemm-ascend quantization 1-ulp verification hardware & compute inference systems 国产万卡昇腾集群解析：异构 PD 分离、逻辑 Die 切分与 UB 溢写边界',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/ascend-10k-clusters-and-hybrid-npu-serving/' + (zh ? '?lang=zh' : '');
         }
@@ -1986,7 +1986,7 @@
         group: 'Blog & Notes',
         title: '4-Bit Microscaling Training and Low-Bit Quantization: NVFP4 vs. MXFP4, Four-Over-Six, RHT+SR, and 12-Bit Lossless Packing',
         hint: 'Dec 2026 · Study Note',
-        keywords: 'e2m1 nvfp4 mxfp4 mxfp8 four over six hadamard stochastic rounding w4a8 dfloat11 12-bit lossless step 3.5 ulp nvfp4 mxfp4 mxfp8 quantization dfloat11 hardware & compute inference systems 4-bit 微缩放训练与低比特量化实战：NVFP4 vs. MXFP8/MXFP4、4/6、RHT+SR 与 12-bit 无损压缩',
+        keywords: 'e2m1 nvfp4 mxfp4 mxfp8 four over six hadamard stochastic rounding w4a8 dfloat11 12-bit lossless step 3.5 ulp nvfp4 mxfp4 mxfp8 quantization dfloat11 hardware & compute inference systems 4-bit 微缩放训练与低比特量化：NVFP4 vs. MXFP8/MXFP4、4/6、RHT+SR 与 12-bit 无损压缩',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/edge-moe-anatomy-nvfp4-mxfp8-quantization/' + (zh ? '?lang=zh' : '');
         }
