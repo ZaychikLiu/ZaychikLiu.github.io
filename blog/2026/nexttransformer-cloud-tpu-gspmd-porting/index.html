@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207h" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207h" defer></script>
   <title>Porting 7 LLM Architectures to Cloud TPU with Zero Upstream Edits: PyTorch/XLA GSPMD, Pure-MXU Kernels, and Sync-Free Training · Feiyang Liu</title>
   <meta name="description" content="Porting 7 LLM architecture families onto Cloud TPU with zero upstream source edits via PyTorch/XLA 2.9 GSPMD, Mosaic IR v7 Splash Attention, chunked CE, and pure-MXU kernels.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207h">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Porting 7 LLM Architectures to Cloud TPU with Zero Upstream Edits: PyTorch/XLA GSPMD, Pure-MXU Kernels, and Sync-Free Training", "alternativeHeadline": "零修改上游把 7 大 LLM 架构搬上 Cloud TPU：PyTorch/XLA GSPMD、纯 MXU 算子与无同步训练", "description": "Bringing 7 LLM architecture families onto Cloud TPU with zero edits to AST-fingerprinted upstream files via PyTorch/XLA 2.9 GSPMD, Mosaic IR v7 Splash bridging, chunked CE, and pure-MXU kernels.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/nexttransformer-cloud-tpu-gspmd-porting/"}, "image": ["https://zaychikliu.github.io/assets/img/og/nexttransformer-cloud-tpu-gspmd-porting.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["TPU", "XLA", "Pallas", "GSPMD", "Linear Attention", "Sparse Attention"]}</script>
 </head>
 <body>
@@ -50,7 +50,7 @@
 
   <header class="post-head">
     <div class="post-head-top">
-      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=original&amp;topic=Hardware%20%26%20Compute">Hardware &amp; Compute</a> <span class="post-guide-badge is-orig-badge" data-label-en="Original Research" data-label-zh="原创研究">Original Research</span></div>
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=systems">Hardware &amp; Compute</a> <span class="post-guide-badge is-orig-badge" data-label-en="CPU-Verified Port" data-label-zh="CPU 已验证移植">CPU-Verified Port</span></div>
       <div class="lang-switch" role="group" aria-label="Article language">
         <button type="button" data-lang="en" aria-pressed="true">English</button>
         <button type="button" data-lang="zh" aria-pressed="false">中文</button>
@@ -154,7 +154,7 @@
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>把一套为 CUDA 和 Triton 设计的 PyTorch 多架构训练框架迁上 Cloud TPU，通常会撞上两道看似互斥的硬约束。<code>NextTransformer</code> 在同一个协议下维护着稠密、线性注意力（GDN / KDA / DeltaNet / RetNet / ELU+1）、动态稀疏注意力（DSA / QSA / NSA / Seer / MoBA）、循环深思考（Huginn / UT-ACT / Ouro / MoR）、多流残差（mHC / AttnRes / MSAR）以及混合架构等 <strong>7 大架构家族、40 个注册配置</strong>。更棘手的是，<code>nexttransformer/protocol/fingerprint.py</code> 会对每个方法实际执行的源码做 AST 归一化哈希校验。只要动一行 <code>nanochat/</code> 或 <code>nexttransformer/models/</code>，成本证明立刻失效；如果整套重写成 JAX，则会脱离原 PyTorch 参考模型与算力校准体系。</p>
+<p>把一套为 CUDA 和 Triton 设计的 PyTorch 多架构训练框架迁上 Cloud TPU，通常会撞上两道看似互斥的硬约束。<code>NextTransformer</code>（我们基于最小化 LLM 训练基线 <code>nanochat</code> 构建的多架构对照研究基准，尚未公开）在同一个协议下维护着稠密、线性注意力（GDN / KDA / DeltaNet / RetNet / ELU+1）、动态稀疏注意力（DSA / QSA / NSA / Seer / MoBA）、循环深思考（Huginn / UT-ACT / Ouro / MoR）、多流残差（mHC / AttnRes / MSAR）以及混合架构等 <strong>7 大架构家族、40 个注册配置</strong>。更棘手的是，<code>nexttransformer/protocol/fingerprint.py</code> 会对每个方法实际执行的源码做 AST 归一化哈希校验。只要动一行 <code>nanochat/</code> 或 <code>nexttransformer/models/</code>，成本证明立刻失效；如果整套重写成 JAX，则会脱离原 PyTorch 参考模型与算力校准体系。</p>
 
 <p>结合团队此前在 TPU v6e-64 上用 <code>PyTorch 2.9 + torch_xla 2.9 + jax 0.7.1 + libtpu 0.0.21</code> 跑通 <code>NanoChat 1.4B</code>（<code>D24</code>，<code>SSSL</code> 即 3 层滑窗配 1 层全序列注意力调度）基线的经验（单进程 SPMD <code>data=1, fsdp=64</code>，实测 <strong><code>200.25 ms/step</code></strong>、<strong><code>1.31M tok/s</code></strong>），本文给出一份零修改上游源码的<strong>工程蓝图与本地 CPU 已验证实现</strong>：独立 TPU 后端包 <code>nexttransformer/tpu/</code> 与启动脚本 <code>launch/tpu/</code>。先划清一条口径：<code>200.25 ms/step</code> 来自此前 TPU v6e-64 上的 <code>NanoChat 1.4B</code> 实测基线；本次 <code>NextTransformer</code> 移植期间，<code>v5p-64</code> 正用于其他任务而 <code>v6e</code> 处于 <code>WAITING_FOR_RESOURCES</code>，因此 <code>NextTransformer</code> 本身尚未拿到真机 TPU 切片实测，目前已完成 <strong>40/40 AST 协议指纹校验</strong> 与 <strong>51 项本地 CPU 数学等价及 22 方法全家族冒烟测试</strong>（<code>pytest -q tests/test_tpu.py</code>），真机自动化门禁脚本 <code>verify_tpu_gates.sh</code>（串联 Gate 3、Gate 1 与 Gate 2）及独立执行的 Gate 4 / <code>--xprof-dir</code> 均待切片分配后上机实测。至于 TPU 片上 VMEM 与 MXU 的底层硬件边界，可对照<a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh">Google TPU 为什么适合线性注意力、却屡屡卡在动态 MoE 与 RL</a>。</p>
 
@@ -215,7 +215,7 @@
 
 <p>标准前向会在 LM Head 处同时物化 <code>[B, T, 32768]</code> 的 BF16 Logits、FP32 Logits、<code>15 * tanh(x / 15)</code> Softcap 以及 LogSoftmax 多份全词表张量。对于循环退出模型 <strong>Ouro</strong>（<code>n_loops=4</code>），单步同时保留 4 份全词表 Logits，在 <code>31.25 GiB</code> 的 <code>v6e</code> 上极易爆显存。</p>
 
-<p><code>patches.py</code> 通过重写参考语言模型基类 <code>ReferenceLM</code> 的 <code>_readout</code> 与 <code>_token_loss</code>（以及 <code>GPT.forward</code>）拆解了这条链路：<code>_readout</code> 仅向后传递 <code>[B, T, 1536]</code> 隐状态（即 <code>d_model = 1536</code>，相比 <code>[B, T, 32768]</code> 全词表张量传输体积缩小 <strong>21.3×</strong>），把 <code>(self.lm_head.weight, self.config.vocab_size)</code> 作为 <code>_tpu_ce_payload</code> 挂载在视图张量上，使上游外层循环依然看到合法的 <code>torch.Tensor</code>；真正进入 <code>_token_loss</code> 时再调用 <code>chunked_softcap_cross_entropy</code>，沿 Token 维按 <code>chunk_tokens</code>（<code>v6e=1024</code>、<code>v5p=2048</code>）切片并用 <code>xla_checkpoint</code> 包裹 <code>F.linear -&gt; float -&gt; softcap -&gt; cross_entropy</code>，将峰值 Logits HBM 压降 <strong>15× 以上</strong>。对于需要激活重算的 Transformer Block，<code>apply_selective_remat</code> 还把非梯度辅助参数（<code>ve</code>、<code>cos_sin</code>、<code>window_size</code>、<code>kv_cache</code>）收进闭包，只把可微状态张量作为位置参数传入 <code>torch_xla.utils.checkpoint</code>，绕开 <code>shape.h:848</code> 崩溃。</p>
+<p><code>patches.py</code> 通过重写标准参考语言模型基类 <code>ReferenceLM</code> 的 <code>_readout</code> 与 <code>_token_loss</code>（以及 <code>GPT.forward</code>）拆解了这条链路：<code>_readout</code> 仅向后传递 <code>[B, T, 1536]</code> 隐状态（即 <code>d_model = 1536</code>，相比 <code>[B, T, 32768]</code> 全词表张量传输体积缩小 <strong>21.3×</strong>），把 <code>(self.lm_head.weight, self.config.vocab_size)</code> 作为 <code>_tpu_ce_payload</code> 挂载在视图张量上，使上游外层循环依然看到合法的 <code>torch.Tensor</code>；真正进入 <code>_token_loss</code> 时再调用 <code>chunked_softcap_cross_entropy</code>，沿 Token 维按 <code>chunk_tokens</code>（<code>v6e=1024</code>、<code>v5p=2048</code>）切片并用 <code>xla_checkpoint</code> 包裹 <code>F.linear -&gt; float -&gt; softcap -&gt; cross_entropy</code>，将峰值 Logits HBM 压降 <strong>15× 以上</strong>。对于需要激活重算的 Transformer Block，<code>apply_selective_remat</code> 还把非梯度辅助参数（<code>ve</code>、<code>cos_sin</code>、<code>window_size</code>、<code>kv_cache</code>）收进闭包，只把可微状态张量作为位置参数传入 <code>torch_xla.utils.checkpoint</code>，绕开 <code>shape.h:848</code> 崩溃。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -385,7 +385,7 @@ adv_b_err = (adv_b.<span class="tok-bi">float</span>() - ref_adv).<span class="t
   <li><strong>全序列掩码 MXU 稀疏注意力</strong>：<code>tpu_sparse_mixer_forward</code> 一次性计算全序列索引并转为 <code>indices_to_mask</code>，消除 <code>.item()</code> 同步；$T=2048, H=12, \text{mb}=2$ 下 FP32 分数仅 ~<code>384 MiB</code>，改跑可预测的 MXU 矩阵乘。</li>
   <li><strong>Teacher 分块与 <code>NSA</code> 三分支融合</strong>：<code>DSA</code>/<code>QSA</code>/<code>Seer</code> 教师按 <code>sparse_teacher_q_chunk</code>（<code>v6e=512</code>/<code>v5p=2048</code>）分块，Burn-in 走 Splash；<code>NSA</code> 合并池化、掩码 MXU 与滑窗分支后静态 <code>sigmoid</code> 加权。</li>
   <li><strong><code>Huginn</code> 与 <code>UT-ACT</code> 静态图化</strong>：<code>Huginn</code> 改用 CPU 生成噪声并显式 <code>mark_sharding(..., ((&quot;data&quot;, &quot;fsdp&quot;), None, None))</code>；<code>UT-ACT</code> 删除步中 <code>float(updates.mean())</code> 同步，保留设备端 <code>detach()</code>。</li>
-  <li><strong><code>MoR</code>（<code>NativeExperiment._layer</code>）与 <code>Ouro</code></strong>：原生实验包装类 <code>NativeExperiment</code> 支持通过 <code>static_mor_bucket</code> 开启静态掩码与对角 <code>eye</code> 防 <code>NaN</code>；<code>Ouro</code> 接分块损失并在纯门控期冻结主干。</li>
+  <li><strong><code>MoR</code>（<code>NativeExperiment._layer</code>）与 <code>Ouro</code></strong>：非稠密家族统一实验包装类 <code>NativeExperiment</code> 支持通过 <code>static_mor_bucket</code> 开启静态掩码与对角 <code>eye</code> 防 <code>NaN</code>；<code>Ouro</code> 接分块损失并在纯门控期冻结主干。</li>
   <li><strong>多流残差变体</strong>：<code>mHC</code> 的 <code>tpu_sinkhorn_knopp</code> 将 20 轮迭代收敛为连续 <code>log_softmax</code> 并挂入 <code>xla_checkpoint</code>；<code>AttnRes</code> 的 <code>tpu_depth_attention</code> 用 2 次 <code>einsum</code> 替代逐源循环。</li>
 </ul>
 
@@ -456,7 +456,7 @@ adv_b_err = (adv_b.<span class="tok-bi">float</span>() - ref_adv).<span class="t
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>Porting a multi-architecture PyTorch research framework built around CUDA and Triton onto Cloud TPU hits an immediate structural constraint. <code>NextTransformer</code> houses <strong>7 architecture families across 40 registered configurations</strong> under one unified training protocol: dense baselines, linear/state-space mixers (GDN, KDA, DeltaNet, RetNet, ELU+1), dynamic sparse attention (DSA, QSA, NSA, Seer, MoBA), looped/adaptive compute (Huginn, UT-ACT, Ouro, MoR), multi-stream residuals (mHC, AttnRes, MSAR), and hybrids. Adding to the constraint, <code>nexttransformer/protocol/fingerprint.py</code> runs AST-normalized source hashing over every file a method executes at runtime. Editing even a single line in <code>nanochat/</code> or <code>nexttransformer/models/</code> invalidates its cost proof; rewriting the stack in pure JAX severs parity with the PyTorch reference models and compute accounting.</p>
+<p>Porting a multi-architecture PyTorch research framework built around CUDA and Triton onto Cloud TPU hits an immediate structural constraint. <code>NextTransformer</code>—our internal multi-architecture LLM testbed built atop Karpathy's minimal <code>nanochat</code> codebase (pending public release)—houses <strong>7 architecture families across 40 registered configurations</strong> under one unified training protocol: dense baselines, linear/state-space mixers (GDN, KDA, DeltaNet, RetNet, ELU+1), dynamic sparse attention (DSA, QSA, NSA, Seer, MoBA), looped/adaptive compute (Huginn, UT-ACT, Ouro, MoR), multi-stream residuals (mHC, AttnRes, MSAR), and hybrids. Adding to the constraint, <code>nexttransformer/protocol/fingerprint.py</code> runs AST-normalized source hashing over every file a method executes at runtime. Editing even a single line in <code>nanochat/</code> or <code>nexttransformer/models/</code> invalidates its cost proof; rewriting the stack in pure JAX severs parity with the PyTorch reference models and compute accounting.</p>
 
 <p>Building on our earlier TPU v6e-64 baseline with <code>PyTorch 2.9 + torch_xla 2.9 + jax 0.7.1 + libtpu 0.0.21</code> on <code>NanoChat 1.4B</code> (<code>D24</code>, <code>SSSL</code>: 3 sliding-window layers per 1 full-attention layer) using single-process SPMD <code>data=1, fsdp=64</code> (<strong><code>200.25 ms/step</code></strong>, <strong><code>1.31M tok/s</code></strong>), this post presents an <strong>engineering blueprint and CPU-verified implementation</strong> of a standalone TPU backend (<code>nexttransformer/tpu/</code>) and launcher suite (<code>launch/tpu/</code>) with zero edits to upstream tracked files. Keeping the empirical record exact: the <code>200.25 ms/step</code> figure comes from that prior TPU v6e-64 <code>NanoChat 1.4B</code> baseline, whereas during this porting window <code>v5p-64</code> capacity was occupied and <code>v6e</code> slices remained in <code>WAITING_FOR_RESOURCES</code>. Consequently, <code>NextTransformer</code> itself has not yet run on allocated TPU hardware; it has verified <strong>40/40 AST protocol proof matches</strong> and <strong>51 local CPU numerical parity and 22-family smoke tests</strong> (<code>pytest -q tests/test_tpu.py</code>), with the automated 3-gate harness <code>verify_tpu_gates.sh</code> (<code>Gate 3, 1, 2</code>) and standalone <code>Gate 4</code> / <code>--xprof-dir</code> checks pending slice allocation. For the underlying TPU VMEM and systolic array constraints, see <a href="../google-tpu-vmem-pallas-rpa-and-xla/">Why Google TPUs Excel at Linear Attention Yet Wrestle with Dynamic MoE and RL</a>.</p>
 
@@ -515,7 +515,7 @@ adv_b_err = (adv_b.<span class="tok-bi">float</span>() - ref_adv).<span class="t
 
 <p>Standard readout materializes <code>[B, T, 32768]</code> tensors across BF16 logits, FP32 logits, <code>15 * tanh(x / 15)</code> softcapping, and log-softmax simultaneously. For multi-exit <strong>Ouro</strong> (<code>4 loops</code>), holding 4 full-vocabulary logit tensors per step quickly exhausts <code>v6e</code>'s <code>31.25 GiB</code> HBM.</p>
 
-<p><code>patches.py</code> intercepts the base reference LM class <code>ReferenceLM</code> (<code>_readout</code>, <code>_token_loss</code>) and <code>GPT.forward</code>: <code>_readout</code> passes only the <code>[B, T, 1536]</code> hidden tensor (<code>d_model = 1536</code>, <strong>21.3×</strong> smaller than the <code>[B, T, 32768]</code> full-vocab payload) tagged with <code>_tpu_ce_payload = (self.lm_head.weight, self.config.vocab_size)</code> on a standard view/clone tensor, and <code>_token_loss</code> delegates to <code>chunked_softcap_cross_entropy</code>, slicing along tokens (<code>chunk_tokens=1024</code> on <code>v6e</code>, <code>2048</code> on <code>v5p</code>) wrapped in <code>xla_checkpoint</code> to cut peak logits HBM by <strong>&gt;15×</strong>. For block-level activation checkpointing, <code>apply_selective_remat</code> binds non-gradient arguments (<code>ve</code>, <code>cos_sin</code>, <code>window_size</code>, <code>kv_cache</code>) in closures and passes only differentiable state tensors positionally to <code>torch_xla.utils.checkpoint</code>, avoiding <code>shape.h:848</code> crashes.</p>
+<p><code>patches.py</code> intercepts the shared reference model class <code>ReferenceLM</code> (<code>_readout</code>, <code>_token_loss</code>) and <code>GPT.forward</code>: <code>_readout</code> passes only the <code>[B, T, 1536]</code> hidden tensor (<code>d_model = 1536</code>, <strong>21.3×</strong> smaller than the <code>[B, T, 32768]</code> full-vocab payload) tagged with <code>_tpu_ce_payload = (self.lm_head.weight, self.config.vocab_size)</code> on a standard view/clone tensor, and <code>_token_loss</code> delegates to <code>chunked_softcap_cross_entropy</code>, slicing along tokens (<code>chunk_tokens=1024</code> on <code>v6e</code>, <code>2048</code> on <code>v5p</code>) wrapped in <code>xla_checkpoint</code> to cut peak logits HBM by <strong>&gt;15×</strong>. For block-level activation checkpointing, <code>apply_selective_remat</code> binds non-gradient arguments (<code>ve</code>, <code>cos_sin</code>, <code>window_size</code>, <code>kv_cache</code>) in closures and passes only differentiable state tensors positionally to <code>torch_xla.utils.checkpoint</code>, avoiding <code>shape.h:848</code> crashes.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -685,7 +685,7 @@ adv_b_err = (adv_b.<span class="tok-bi">float</span>() - ref_adv).<span class="t
   <li><strong>Full-sequence masked MXU attention</strong>: <code>tpu_sparse_mixer_forward</code> computes indices at once with zero <code>.item()</code> calls and builds <code>indices_to_mask</code>; at <code>T=2048, H=12, mb=2</code> the score tensor is ~<code>384 MiB</code>, trading 5D scatter/gather for steady MXU matmuls.</li>
   <li><strong>Teacher chunking &amp; <code>NSA</code> 3-branch fusion</strong>: <code>DSA</code>/<code>QSA</code>/<code>Seer</code> teachers chunk along queries (<code>512</code> on <code>v6e</code>, <code>2048</code> on <code>v5p</code>) and route burn-in to Splash; <code>NSA</code> pools, masks, and merges local Splash windows via <code>branch_gate(x).sigmoid()</code>.</li>
   <li><strong><code>Huginn</code> &amp; <code>UT-ACT</code> static graphs</strong>: <code>Huginn</code> replaces <code>torch.Generator(device=&#x27;xla&#x27;)</code> with row-keyed CPU noise plus <code>mark_sharding(..., ((&quot;data&quot;, &quot;fsdp&quot;), None, None))</code>; <code>UT-ACT</code> keeps <code>mean_loops</code> as a detached device tensor.</li>
-  <li><strong><code>MoR</code> (<code>NativeExperiment._layer</code>) &amp; <code>Ouro</code></strong>: The native experiment wrapper <code>NativeExperiment</code> adds opt-in <code>static_mor_bucket</code> masks with diagonal <code>eye</code> fallback against <code>0/0</code> NaNs; <code>Ouro</code> routes exits to <code>chunked_softcap_cross_entropy</code> and freezes backbone in gate-only steps.</li>
+  <li><strong><code>MoR</code> (<code>NativeExperiment._layer</code>) &amp; <code>Ouro</code></strong>: <code>NativeExperiment</code> (the unified wrapper across non-dense protocol families) adds opt-in <code>static_mor_bucket</code> masks with diagonal <code>eye</code> fallback against <code>0/0</code> NaNs; <code>Ouro</code> routes exits to <code>chunked_softcap_cross_entropy</code> and freezes backbone in gate-only steps.</li>
   <li><strong>Multi-stream residuals</strong>: <code>tpu_sinkhorn_knopp</code> fuses 20 Sinkhorn-Knopp iterations via <code>log_softmax</code> inside <code>xla_checkpoint</code>, and <code>tpu_depth_attention</code> replaces per-source loops with two <code>einsum</code> contractions.</li>
 </ul>
 
@@ -771,14 +771,15 @@ adv_b_err = (adv_b.<span class="tok-bi">float</span>() - ref_adv).<span class="t
   </section>
 
   <footer class="foot">
-    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a id="foot-wiki-link" href="../../../wiki/">Study Wiki</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
   </footer>
 </main>
 <script>
   (function () {
+    var isWiki = false;
     var titles = { zh: '零修改上游把 7 大 LLM 架构搬上 Cloud TPU：PyTorch/XLA GSPMD、纯 MXU 算子与无同步训练', en: 'Porting 7 LLM Architectures to Cloud TPU with Zero Upstream Edits: PyTorch/XLA GSPMD, Pure-MXU Kernels, and Sync-Free Training' };
     var pills = { zh: '硬件与算力经济', en: 'Hardware & Compute' };
-    var pillHrefs = { zh: '../../?cat=original&topic=Hardware%20%26%20Compute&lang=zh', en: '../../?cat=original&topic=Hardware%20%26%20Compute' };
+    var pillHrefs = { zh: '../../?cat=systems&lang=zh', en: '../../?cat=systems' };
     function show(lang, persist) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;
@@ -790,6 +791,7 @@ adv_b_err = (adv_b.<span class="tok-bi">float</span>() - ref_adv).<span class="t
       var p = document.getElementById('series-pill');
       var cb = document.getElementById('crumb-blog');
       var fb = document.getElementById('foot-back-blog');
+      var fw = document.getElementById('foot-wiki-link');
       var pm = document.querySelector('.post-meta');
       if (t) t.textContent = titles[lang];
       document.title = titles[lang] + ' · Feiyang Liu';
@@ -797,14 +799,25 @@ adv_b_err = (adv_b.<span class="tok-bi">float</span>() - ref_adv).<span class="t
         p.textContent = pills[lang];
         p.setAttribute('href', pillHrefs[lang]);
       }
-      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      var baseHome = isWiki ? '../../../wiki/' : '../../';
+      var qLang = lang === 'zh' ? '?lang=zh' : '';
+      if (cb) {
+        cb.setAttribute('href', baseHome + qLang);
+        cb.textContent = isWiki ? (lang === 'zh' ? '研读 Wiki' : 'Study Wiki') : (lang === 'zh' ? '博客' : 'Blog');
+      }
       if (fb) {
-        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
-        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+        fb.setAttribute('href', baseHome + qLang);
+        fb.textContent = isWiki
+          ? (lang === 'zh' ? '← 返回研读 Wiki' : '← Back to Study Wiki')
+          : (lang === 'zh' ? '← 返回博客' : '← Back to Blog');
+      }
+      if (fw) {
+        fw.setAttribute('href', (isWiki ? '../../' : '../../../wiki/') + qLang);
+        fw.textContent = isWiki ? (lang === 'zh' ? '原创博客' : 'Blog') : (lang === 'zh' ? '研读 Wiki' : 'Study Wiki');
       }
       document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
         var tg = tagLink.getAttribute('data-tag');
-        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+        if (tg) tagLink.setAttribute('href', baseHome + '?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
       });
       if (pm) {
         var dt = pm.getAttribute('data-date-' + lang);
@@ -824,9 +837,6 @@ adv_b_err = (adv_b.<span class="tok-bi">float</span>() - ref_adv).<span class="t
       var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
       if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
       document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-      if (persist) {
-        try { localStorage.setItem('lang', lang); } catch (e) {}
-      }
       window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
       window.dispatchEvent(new Event('scroll'));
     }
