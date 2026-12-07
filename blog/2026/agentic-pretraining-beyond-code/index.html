@@ -102,7 +102,7 @@
 
     <p>想低成本筛选智能体架构和训练配方，最省事的办法是算离线前向误差：不启容器，也不摆真机桌面，把现成轨迹喂给模型跑一遍，看谁给真实动作的得分更高。</p>
 
-    <p>可这把尺子在代码和物理控制两条线上同时失效了。邹佳轩在 <a href="https://jiaxuanzou0714.github.io/blog/2026/agentic-native-pretraining-beyond-nll/" target="_blank" rel="noopener">Agentic 时代的预训练不能只看 NLL</a> 里已经点出静态 NLL 的结构缺陷：Teacher Forcing 每一步都喂真实前缀，把长程交互里最致命的状态漂移和误差累积全盖住了。柴文浩随后在 <a href="https://wenhaochai.com/blogs/agentic-ppl.html" target="_blank" rel="noopener">AgenticPPL</a> 里给出了量化反转：在 Terminal-Bench 2.1 的 1,401 条开发轨迹上，全轨迹普通困惑度把 29 到 40 个开源模型排反了。开发集 Spearman $\rho = -0.29$，留出模型集跌到 $-0.883 / -0.495$。在榜单上拿 44.2% 的 K2-Horizon-7B，整条轨迹上的普通 PPL 反而处处高于只拿 4.1% 的 Ministral-3-8B。</p>
+    <p>可这把尺子先是在代码智能体上把强弱模型排反了。柴文浩在 <a href="https://wenhaochai.com/blogs/agentic-ppl.html" target="_blank" rel="noopener">AgenticPPL</a> 里测过一组对比：在 Terminal-Bench 2.1 的 1,401 条开发轨迹上，全轨迹普通困惑度对 29 到 40 个开源模型给出了负相关排序，开发集 Spearman $\rho = -0.29$，留出模型集跌到 $-0.883 / -0.495$。在榜单上拿 44.2% 的 K2-Horizon-7B，整条轨迹上的普通 PPL 反而处处高于只拿 4.1% 的 Ministral-3-8B。</p>
 
     <p>按说话角色拆开算，原因就在终端输出（terminal output）这一项：</p>
 
@@ -184,13 +184,13 @@
       <li>对截断后的值取负均值，数值越高代表越强：</li>
     </ol>
 
-    $$\text{AgenticPPL} = -\frac{1}{|S|} \sum_{i \in S} \min\big(-\log_2 p(x_i \mid x_{<i}),\; 2.0\big)$$
+    <p>$$\text{AgenticPPL} = -\frac{1}{|S|} \sum_{i \in S} \min\big(-\log_2 p(x_i \mid x_{\lt i}),\; 2.0\big)$$</p>
 
     <p>只算这 0.30% 的字节，开发集相关性就从 $-0.29$ 变成 $+0.920 / +0.890$，在未见轨迹和 21–37B 留出模型上依然有 $+0.733 / +0.788$。后来的 <code>SWE-PreTrain</code> 把它改成跨分词器可比的 <code>Dev AgenticBPB</code>，直接统计 <code>&lt;tool_call&gt;</code> 中 <code>"arguments":</code> 后面 JSON 参数的每 UTF-8 字节的比特数，省掉了外部裁判。</p>
 
-    <p>这套做法的边界同样清楚。柴文浩后来<a href="https://x.com/wenhaocha1/status/2126011741955924056" target="_blank" rel="noopener">测了一组 9B、35B、122B 的 RL 中间检查点</a>：Terminal-Bench 真分涨了 10 到 17 分，<code>AgenticPPL</code> 却基本不动甚至略微变差。William Held 对此给了个<a href="https://x.com/WilliamBarrHeld/status/2126043270799364382" target="_blank" rel="noopener">很有道理的解释</a>：如果预训练 PPL 想预测的是底座做完 RL 饱和后的上限，那它对 RL 过程本来就该保持幂等；如果 RL 一跑 PPL 就跟着往下掉，反倒说明尺子被表层分布带偏了。</p>
+    <p>但剔掉环境回显，只过掉了离线评估的第一道坎。静态前向本质上仍是 Teacher Forcing：正如邹佳轩在 <a href="https://jiaxuanzou0714.github.io/blog/2026/agentic-native-pretraining-beyond-nll/" target="_blank" rel="noopener">Agentic 时代的预训练不能只看 NLL</a> 里指出的，每一步都喂真实历史前缀，永远测不出模型自己走偏后的状态漂移和误差累积。此外，<code>AgenticPPL</code> 还有两层工程边界。一是强化学习饱和时的幂等性：柴文浩<a href="https://x.com/wenhaocha1/status/2126011741955924056" target="_blank" rel="noopener">测过一组 9B、35B、122B 的 RL 中间检查点</a>，Terminal-Bench 真分涨了 10 到 17 分，<code>AgenticPPL</code> 却基本不动甚至略微变差；William Held 对此给了个<a href="https://x.com/WilliamBarrHeld/status/2126043270799364382" target="_blank" rel="noopener">合理的解释</a>，如果预训练 PPL 想预测的是底座做完 RL 饱和后的上限，它对 RL 过程本来就该保持幂等，一旦 RL 一跑 PPL 就往下掉反倒说明尺子被表层分布带偏了。</p>
 
-    <p>所以后训练进度还是得靠真实验证和 pass@k 来盯，离线前向打分还有三个盲区。它测不出走歪后的自救能力，例如 <code>SWE-PreTrain</code> 把采样温度压到 0.3 时，重复动作死循环率飙到 23%–77%。它也会偏向录下轨迹的单一解法，并漏掉未计分边界的副作用：压低正文和思考权重会顺带拉低 <code>&lt;/tool_call&gt;</code> 的闭合概率，这也是 905M 模型在 <code>Dev AgenticBPB</code> 上预测能解 43.4 题、实际落到 34 题的原因之一。</p>
+    <p>所以后训练和闭环表现依然要靠真实验证和 pass@k。只要还停在单次离线前向里，就测不出走歪后的自救能力，例如 <code>SWE-PreTrain</code> 把采样温度压到 0.3 时，重复动作死循环率飙到 23%–77%。它也会偏向录下轨迹的单一解法，并漏掉未计分边界的副作用：压低正文和思考权重会顺带拉低 <code>&lt;/tool_call&gt;</code> 的闭合概率，这也是 905M 模型在 <code>Dev AgenticBPB</code> 上预测能解 43.4 题、实际落到 34 题的原因之一。</p>
 
     <p>走到端到端机器人策略（VLA），静态误差坏得一模一样。Simon Cowling 在 <a href="https://arxiv.org/abs/2611.00283" target="_blank" rel="noopener"><em>Does Validation Loss Predict Real-Robot Success?</em></a> 里测了 SO-101 机械臂上的 ACT、Diffusion Policy、SmolVLA 和 $\pi_{0.5}$ action expert，对照了几百个检查点和数千次真机测试。同策略内部，留出动作误差不比直接数演示条数更准，也分不出不同随机种子；跨策略更是直接排反，在 200 条演示下留出误差最低的变体反而真机最差（110 次只成功 3 次）。演示里充斥着平滑移动和静止帧，手臂卡死在初始位姿不动的失败在静态 loss 里完全看不见；把误差限制在任务关键片段内统计，相关性就会明显回升。</p>
 
@@ -353,7 +353,7 @@
 
     <p>Evaluations inside Docker containers or on real robot workcells are slow, so teams reach for offline forward error: run logged trajectories through a checkpoint once and rank models by how well they assign probability to recorded actions.</p>
 
-    <p>That shortcut breaks in both coding agents and robotics for the same reason. Jiaxuan Zou pointed out in <a href="https://jiaxuanzou0714.github.io/blog/2026/agentic-native-pretraining-beyond-nll/" target="_blank" rel="noopener">Pretraining in the Agentic Era Cannot Rely on NLL Alone</a> that teacher-forced next-token likelihood hides multi-step state drift and error accumulation. Chai then quantified the failure in <a href="https://wenhaochai.com/blogs/agentic-ppl.html" target="_blank" rel="noopener">AgenticPPL</a>: plain perplexity over 1,401 Terminal-Bench 2.1 development trajectories ranks 29–40 open-weight models backwards. Dev Spearman correlation is $\rho = -0.29$, dropping to $-0.883 / -0.495$ on held-out models. K2-Horizon-7B scores 44.2% on Terminal-Bench 2.1 compared with 4.1% for Ministral-3-8B, yet K2-Horizon-7B has higher full-trajectory perplexity on every trace.</p>
+    <p>On coding agents, that shortcut first failed by ranking open models backwards. Wenhao Chai showed in <a href="https://wenhaochai.com/blogs/agentic-ppl.html" target="_blank" rel="noopener">AgenticPPL</a> that plain perplexity over 1,401 Terminal-Bench 2.1 development trajectories gives negative rank correlation across 29–40 open-weight models. Dev Spearman correlation is $\rho = -0.29$, dropping to $-0.883 / -0.495$ on held-out models. K2-Horizon-7B scores 44.2% on Terminal-Bench 2.1 compared with 4.1% for Ministral-3-8B, yet K2-Horizon-7B has higher full-trajectory perplexity on every trace.</p>
 
     <p>Splitting trajectories by speaker role isolates the culprit in terminal output:</p>
 
@@ -435,13 +435,13 @@
       <li>Take the negative mean so higher values indicate stronger agents:</li>
     </ol>
 
-    $$\text{AgenticPPL} = -\frac{1}{|S|} \sum_{i \in S} \min\big(-\log_2 p(x_i \mid x_{<i}),\; 2.0\big)$$
+    <p>$$\text{AgenticPPL} = -\frac{1}{|S|} \sum_{i \in S} \min\big(-\log_2 p(x_i \mid x_{\lt i}),\; 2.0\big)$$</p>
 
     <p>Scoring those 0.30% of bytes lifts dev Spearman correlation from $-0.29$ to $+0.920 / +0.890$, holding at $+0.733 / +0.788$ on held-out tasks and held-out 21–37B models. In <code>SWE-PreTrain</code>, <code>Dev AgenticBPB</code> replaces the external judge with bits per UTF-8 byte over JSON <code>"arguments":</code> spans inside <code>&lt;tool_call&gt;</code> blocks so different tokenizers remain comparable.</p>
 
-    <p>The boundary of this metric is just as clear. Chai <a href="https://x.com/wenhaocha1/status/2126011741955924056" target="_blank" rel="noopener">reported</a> that RL checkpoints at 9B, 35B, and 122B gained 10–17 points on Terminal-Bench while <code>AgenticPPL</code> stayed flat or dipped slightly. William Held <a href="https://x.com/WilliamBarrHeld/status/2126043270799364382" target="_blank" rel="noopener">noted in reply</a> that if base PPL is meant to predict where a model saturates after RL, an ideal pre-training metric should remain idempotent across RL; dropping during RL would mean tracking surface policy drift instead.</p>
+    <p>Filtering out environment echoes only clears the first hurdle. Static forward scoring is still Teacher Forcing: as Jiaxuan Zou noted in <a href="https://jiaxuanzou0714.github.io/blog/2026/agentic-native-pretraining-beyond-nll/" target="_blank" rel="noopener">Pretraining in the Agentic Era Cannot Rely on NLL Alone</a>, feeding ground-truth prefixes at every step hides multi-step state drift and compounding errors. On top of that ceiling, <code>AgenticPPL</code> cannot track RL gains either. Chai <a href="https://x.com/wenhaocha1/status/2126011741955924056" target="_blank" rel="noopener">reported</a> that RL checkpoints at 9B, 35B, and 122B gained 10–17 points on Terminal-Bench while <code>AgenticPPL</code> stayed flat or dipped slightly. William Held <a href="https://x.com/WilliamBarrHeld/status/2126043270799364382" target="_blank" rel="noopener">noted in reply</a> that if base PPL is meant to predict where a model saturates after RL, an ideal pre-training metric should remain idempotent across RL; dropping during RL would mean tracking surface policy drift instead.</p>
 
-    <p>Post-training progress still has to be tracked with real execution and pass@k, and offline forward scoring misses three more behaviors. It cannot test off-track recovery: in <code>SWE-PreTrain</code>, lowering sampling temperature to 0.3 pushed repeated-action loops to 23%–77%. It also favors the single recorded trajectory and overlooks un-scored syntax such as <code>&lt;/tool_call&gt;</code> closing probabilities, part of why 905M solved 34 tasks instead of the 43.4 predicted by <code>Dev AgenticBPB</code>.</p>
+    <p>Post-training and closed-loop reliability therefore still require real execution and pass@k. Within offline scoring, three blind spots remain: it cannot test off-track recovery (in <code>SWE-PreTrain</code>, lowering sampling temperature to 0.3 pushed repeated-action loops to 23%–77%), it favors the single recorded path, and it overlooks un-scored syntax such as <code>&lt;/tool_call&gt;</code> closing probabilities, part of why 905M solved 34 tasks instead of the 43.4 predicted by <code>Dev AgenticBPB</code>.</p>
 
     <p>Offline error inverts in physical robotics too. In <a href="https://arxiv.org/abs/2611.00283" target="_blank" rel="noopener"><em>Does Validation Loss Predict Real-Robot Success?</em></a>, Simon Cowling tested ACT, Diffusion Policy, SmolVLA, and an action-expert $\pi_{0.5}$ across hundreds of checkpoints and thousands of rollouts on an SO-101 arm. Within one policy family, hold-out error correlated no better than counting demos and failed to rank random seeds. Across policies at 200 demos, validation rankings inverted: the variant with lowest hold-out error finished worst on hardware (3/110 successes). Smooth transit and stationary frames dominate MSE while stalling at the rest pose never appears offline; restricting evaluation to task-critical segments substantially restored correlation.</p>
 
@@ -593,7 +593,7 @@
     </ol>
   </article>
 
-              <footer class="foot">
+                  <footer class="foot">
     <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a id="foot-map-link" href="../../?view=topics">Reading Map</a> · <a id="foot-home-link" href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
   </footer>
 </main>
