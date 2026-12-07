@@ -1336,15 +1336,6 @@
       },
       {
         group: 'Writing',
-        title: 'Perplexity on What? Compact Loops, Verifiers, and Embodied Interfaces',
-        hint: 'Dec 2026 · Essay',
-        keywords: 'agentic-pretraining-beyond-code agentic pretraining perplexity looplm robotics rua 困惑度该算在什么上？小模型、循环深度与具身接口',
-        run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/agentic-pretraining-beyond-code/' + (zh ? '?lang=zh' : '');
-        }
-      },
-      {
-        group: 'Writing',
         title: 'TPU-RTX: Native Ray Tracing and Physical AI Rendering on Google TPU',
         hint: 'Nov 2026 · Systems & Rendering',
         keywords: 'tpu rtx tpu xla ray tracing 3dgs embodied ai 在 Google TPU 上实现原生光线追踪与具身渲染',
@@ -1390,7 +1381,7 @@
       },
       {
         group: 'Blog & Notes',
-        title: 'Blog · 10-Track Reading Map (95 posts)',
+        title: 'Blog · 10-Track Reading Map (94 posts)',
         hint: 'Essays, Experiments & LLM Architecture Notes',
         keywords: 'blog reading map archive llm architecture systems moe kv rope rlvr tpu experiments',
         run: function (q) {
