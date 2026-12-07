@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
   <title>Keeping One Copy of KV Cache: YOCO, CLA, GLM-5.4 Reuse, and FlashLoop · Feiyang Liu</title>
   <meta name="description" content="SWA limits, YOCO cross-layer KV sharing, CLA, empirical evaluations, Universal YOCO loops, LSE merging, G-SWA, GLM-5.4 sparse reuse, PLT, and FlashLoop.">
   <meta name="author" content="Feiyang Liu">
@@ -41,267 +41,323 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Keeping One Copy of KV Cache: YOCO, CLA, GLM-5.4 Reuse, and FlashLoop", "alternativeHeadline": "如何只存一份 KV Cache：YOCO、CLA、GLM-5.4 稀疏复用与 FlashLoop", "description": "Why dropping vanilla YOCO into looped models feeds stale midpoint KV across passes, how SWA, YOCO, CLA, and empirical evaluations of cross-layer KV sharing frame the tradeoffs, and how exact LSE merging, G-SWA, GLM-5.4 sparse reuse, PLT, and FlashLoop cut loop cache overhead.", "datePublished": "2026-11-29T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/kv-efficient-architectures-and-loop-cache/"}, "image": ["https://zaychikliu.github.io/assets/img/og/kv-efficient-architectures-and-loop-cache.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["KV Cache", "YOCO", "SWA", "GDN", "KDA", "LoopLM", "PLT", "FlashLoop"]}</script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Keeping One Copy of KV Cache: YOCO, CLA, GLM-5.4 Reuse, and FlashLoop", "alternativeHeadline": "如何只存一份 KV Cache：YOCO、CLA、GLM-5.4 稀疏复用与 FlashLoop", "description": "Why vanilla YOCO breaks inside looped models, how SWA, YOCO, CLA, and Terminal KV sharing trade off depth and FLOPs, and how exact LSE merging, G-SWA, GLM-5.4 sparse reuse, PLT, and FlashLoop cut loop KV overhead.", "datePublished": "2026-11-29T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/kv-efficient-architectures-and-loop-cache/"}, "image": ["https://zaychikliu.github.io/assets/img/og/kv-efficient-architectures-and-loop-cache.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["KV Cache", "YOCO", "SWA", "GDN", "KDA", "LoopLM", "PLT", "FlashLoop"]}</script>
 </head>
 <body class="is-guide-page">
 <aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
   <div class="doc-nav-head">
     <a class="doc-nav-home" href="../../">← Blog Home</a>
-    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
   </div>
   <div class="doc-nav-title">LLM Architecture Handbook</div>
   <div class="doc-nav-scroll">
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Transformer Primitives &amp; Depth Residuals</div>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
         <ul>
-        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</div>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">NoPE, Short Conv, GDN &amp; KDA 3:1 Hybrids</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, QK-Norm &amp; QK-Clip</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li class="is-active"><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li class="is-active"><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">External Memory, KV Compression &amp; Context Offload</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">KV Eviction, KIVI Asymmetric Quant &amp; Compression</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Looped Depth, Folded MoE &amp; Latent Theory</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
         <ul>
-        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Cross-Loop Beacons &amp; NVFP4 Outlier Collapse</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops &amp; Free Pause Tokens</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Sparse MoE Engineering &amp; Low-Bit Quantization</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">MoE WGMMA Tile Padding &amp; DDR5 Offload</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">MoE Quantization: NVFP4, MXFP8 &amp; SR Pitfalls</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; SlimQwen Pruning</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Architecture Field Guide: Dense Floors &amp; SFT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Inference Architecture &amp; Production Serving Engines</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
         <ul>
-        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix Cache Illusion &amp; PD/AFD/EPD</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">vLLM, SGLang, TRT-LLM, FP8 KV &amp; MLA Prefill</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">AI Silicon, Clusters &amp; Compute Economics</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Kernels, Distributed Systems &amp; Numerical Hygiene</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; RMS Diagnostics</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs &amp; 1-ULP Verification</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; KernelBench Audits</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: FSDP2, Megatron &amp; NCCL Contention</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch Decay &amp; Eval Drift</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Post-Training, RL, SFT &amp; Model Merging</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
         <ul>
-        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Soft-MTP</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes, Critic Comeback &amp; Async Infra</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA, SFT Hygiene, Model Merging &amp; KITE Upcycling</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
         </ul>
-      </div>
+      </details>
   </div>
-  <div class="doc-nav-foot"><a href="../../">All 62 Architecture Posts →</a></div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
 </aside>
 <aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
   <div class="doc-nav-head">
     <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
-    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
   </div>
   <div class="doc-nav-title">LLM 架构手册</div>
   <div class="doc-nav-scroll">
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">基础模块与纵深残差</div>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
         <ul>
-        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">注意力、RoPE、线性混合与稀疏检索</div>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">从 NoPE 到 GDN/KDA 为何走向 3:1 混合</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、QK-Norm 与 QK-Clip</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li class="is-active"><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li class="is-active"><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">外部记忆、KV 压缩与持续学习</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐、KIVI 非对称量化与上下文压缩</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">循环深度、折叠架构与潜空间理论</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
         <ul>
-        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">循环跨轮信号灯与 NVFP4 离群坍缩</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">循环固定点收敛与 Free-Pause 独立思考流</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">稀疏 MoE 实战与低比特量化</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡演进与 QB/Loss-Free 选型</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">MoE 算子 Padding、WGMMA 对齐与 DDR5 卸载</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">MoE 混合精度量化：NVFP4、MXFP8 与 SR 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 SlimQwen 剪枝</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、重复过拟合与微调</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">推理系统架构与生产引擎</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
         <ul>
-        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与 PD/AFD/EPD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎踩坑：vLLM、SGLang、FP8 KV 与 MLA 增量 Prefill</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">AI 芯片、集群物理与算力经济学</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">分布式系统、Kernel 与数值卫生</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与 RMS 诊断</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug 与 1-ULP 精度验证</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与 KernelBench 反作弊审计</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型：FSDP2、Megatron、NCCL SM 争用与 GC 停顿</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">预训练缩放、分词器、优化器与评测</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据配比、多轮衰减与评估失效</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">后训练、强化学习与模型合并</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
         <ul>
-        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与 Soft-MTP</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 配方、Critic 回归与长程异步调度</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA、SFT 卫生、模型合并与 KITE Upcycling</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
         </ul>
-      </div>
+      </details>
   </div>
-  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 62 篇长文目录 →</a></div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
 </aside>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
     <div class="post-head-top">
-      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=KV%20Cache">KV Cache</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=KV%20Cache">KV Cache</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
       <div class="lang-switch" role="group" aria-label="Article language">
         <button type="button" data-lang="en" aria-pressed="true">English</button>
         <button type="button" data-lang="zh" aria-pressed="false">中文</button>
       </div>
     </div>
     <h1 id="post-title">Keeping One Copy of KV Cache: YOCO, CLA, GLM-5.4 Reuse, and FlashLoop</h1>
-    <p class="post-meta" data-date-en="29 November 2026" data-date-zh="2026 年 11 月 29 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="19 min read" data-read-zh="约 18 分钟"><time datetime="2026-11-29">29 November 2026</time> · Updated Dec 7, 2026 · 19 min read</p>
+    <p class="post-meta" data-date-en="29 November 2026" data-date-zh="2026 年 11 月 29 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="18 min read" data-read-zh="约 17 分钟"><time datetime="2026-11-29">29 November 2026</time> · Updated Dec 7, 2026 · 18 min read</p>
     <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=KV%20Cache" data-tag="KV Cache">#KV Cache</a> <a class="post-tag-pill" href="../../?tag=YOCO" data-tag="YOCO">#YOCO</a> <a class="post-tag-pill" href="../../?tag=SWA" data-tag="SWA">#SWA</a> <a class="post-tag-pill" href="../../?tag=GDN" data-tag="GDN">#GDN</a> <a class="post-tag-pill" href="../../?tag=KDA" data-tag="KDA">#KDA</a> <a class="post-tag-pill" href="../../?tag=LoopLM" data-tag="LoopLM">#LoopLM</a> <a class="post-tag-pill" href="../../?tag=PLT" data-tag="PLT">#PLT</a> <a class="post-tag-pill" href="../../?tag=FlashLoop" data-tag="FlashLoop">#FlashLoop</a></div>
     <aside class="tldr-card" lang="en" data-lang-content="en">
     <div class="tldr-head">Key Takeaways (TL;DR)</div>
@@ -419,7 +475,7 @@
   </table>
 </div>
 
-<p>线性注意力用固定 $d_k \times d_v$ 矩阵累加键值对，正交键写入互不干扰；可一旦撞上同向历史键，旧值就会与新写入混叠，除非像 GDN 与 KDA 那样先沿 $k_t$ 做秩一擦除（$2 \times 2$ 算例与代数推导见《<a href="../beyond-rope-nope-conv-kda/?lang=zh">拿掉 RoPE 之后：NoPE、短卷积、KDA 与 3:1 混合注意力的推导</a>》）。</p>
+<p>线性注意力用固定 $d_k \times d_v$ 矩阵累加键值对，正交键写入互不干扰；可一旦撞上同向历史键，旧值就会与新写入混叠，除非像 GDN 与 KDA 那样先沿 $k_t$ 做秩一擦除（$2 \times 2$ 算例与代数推导见《<a href="../beyond-rope-nope-conv-kda/?lang=zh">拿掉 RoPE 之后：NoPE、因果短卷积与 3:1 混合注意力收敛</a>》）。</p>
 
 <h3 id="zh-s1-2">1.2 SWA 的四重代价与 3:1 混合显存交叉点<a class="heading-anchor" href="#zh-s1-2" aria-label="复制小节链接">#</a></h3>
 
@@ -457,7 +513,7 @@
 
 <p>既然单层压完后仍逃不掉全注意力层，另一条路是沿层深把 $L$ 份 KV 压成 1 份或少数几份：微软 <strong>YOCO</strong>（Sun et al., 2024）在中点对半切开，<strong>CLA</strong>（Brandon et al., 2024）则按 2 到 3 个相邻层分组共享。</p>
 
-<p>关于独立 KV 压缩与 CLA 的详细边界，另见《<a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh">为什么标准 KV 缓存一压就崩：非对称量化轴、词元驱逐盲区与上下文压缩边界</a>》。</p>
+<p>关于独立低比特 KV 量化、驱逐与输入预压缩边界，见《<a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh">非对称低比特 KV 量化与精度边界</a>》与《<a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh">KV 驱逐与前置上下文压缩：H2O、SnapKV、PyramidKV 与软硬压缩边界</a>》。</p>
 
 <p>如图 2 所示，YOCO 将前半段 Self-Decoder<span class="math-paren">（$1 \dots L/2$）</span>的线性或 SWA 序列输出汇入唯一一份全局缓存 $(K^{(L/2)}, V^{(L/2)})$，后半段 Cross-Decoder 取消跨词自注意并统一读这张表。</p>
 
@@ -491,9 +547,9 @@
 <p>不过在大模型工程实测中，跨层共享碰到了几道非常具体的尺度与结构边界：</p>
 
 <ol>
-  <li><strong>Mistral Large 4（1T-A52B）的“模型手术”警示（<code>2026-11-03</code>）</strong>：<a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf" target="_blank" rel="noopener">Mistral Large 4 技术报告</a>公开了一段罕见的失败路径——早期版本靠 <strong>SWA、CLA 与 YOCO</strong> 激进压缩 KV Cache，常规语言建模损失（LM loss）和 RULER 等静态评测看似接近，但在<strong>长上下文 Agent 编程任务</strong>上表现远不及预期。团队最终不得不在训练中途把 <strong>SWA 与 CLA 整块切掉</strong>，恢复更多层的全长上下文访问（仅保留部分 YOCO 并引入 DSA 控成本）。一线复盘由此凝成一条硬教训：<strong>不要在未检验后训练与 Agent 长任务的前提下随意砍 KV Cache</strong>。</li>
-  <li><strong>YOCO 的 Scaling Law 惩罚、定制 $\mu$P 与 75% 鸡肋区间</strong>：除前缀编码深度在中点被截断外，开源实测反馈 YOCO 训练收敛更慢且往往需要<strong>魔改 $\mu$P</strong>（公开大模型中仅 Phi-4-mini-flash 等极少数走通），将其与 Universal Transformer 结合（<code>YOCO+UT</code>）时同参数收益会<strong>损失 25%–40%</strong>。若为了保深度把比例放宽到 <strong>75% YOCO</strong>（前 75% Self-Decoder 仅跳过最后 25% 层的提示词计算），前缀 TTFT 优势立刻变得很鸡肋；而在长 CoT 解码占主导的负载下，首字节省还会被持续解码进一步稀释。</li>
-  <li><strong>CLA 省不下任何 Prefill FLOPs</strong>：与 YOCO 让前缀词元在中点早退不同，CLA 只是让相邻层在纵向上共享同一份 KV；输入阶段每个历史词元依然要走完所有网络层，因此 <strong>CLA 在 Prefill 阶段节省的 FLOPs 严格为零</strong>（且与 MLA 叠用时常到后训练期才暴露退化）。</li>
+  <li><strong>Mistral Large 4 手术</strong>：<a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf" target="_blank" rel="noopener">技术报告</a>显示 SWA/CLA/YOCO 虽稳住损失却拖垮 Agent 编程，中途切掉 SWA/CLA 改用 DSA。</li>
+  <li><strong>YOCO 缩放惩罚、定制 $\mu$P 与 75% 边界</strong>：前半段截断使 YOCO 收敛更慢且需魔改 $\mu$P，<code>YOCO+UT</code> 会损失 25%–40% 同参数收益；若放宽到 75% Self-Decoder，TTFT 红利所剩无几并会被长 CoT 解码稀释。</li>
+  <li><strong>CLA 零 Prefill 省算</strong>：CLA 仅纵向共享缓存，输入仍须穿过全网所有层，因此 Prefill FLOPs 节省为零，且与 MLA 叠用常在后训练暴露退化。</li>
 </ol>
 
 <p><strong>Gemma 4</strong>（2026）直接划清了跨层共享的尺度边界：共享末尾 KV 仅在端侧 <strong>E2B / E4B</strong> 小模型上开启，旗舰 Dense 与 MoE 全部关闭；反倒是全注意力层内让 Key 与 Value 共用同一投影的 <strong><code>K = V</code> 共享</strong>（配合 Gemma 4 全局 <code>head_dim = 512</code> 减头数）获得了广泛落地，在 B200/Rubin 上成为替代 MLA 的热门路径。</p>
@@ -732,13 +788,13 @@ s &= \frac{\max(\Delta K) - \min(\Delta K)}{2^b - 1}, & b_{\text{eff}} &= b + \f
 
 <p>站在百亿以上云端集群的角度，真正决定吞吐和显存上限的底牌依然是单 token 全网 KV 开销 $\kappa$ 的结构级压缩（FP8 MLA 或 3:1 / 5:1 GDN/KDA 配 NoPE MLA）再配无损前缀缓存（引擎侧异构 KV 内存池与 FP8 量化细节详见《<a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh">生产级推理引擎踩坑手册：vLLM、SGLang、TRT-LLM 与 FP8 KV 边界</a>》）。</p>
 
-<p>FlashLoop、PLT 与 BeNice! 这类循环专属 KV 方案在更高参数尺度交出严格多针召回验证前，最稳的落点仍是显存吃紧的端侧与工作站循环模型；独立 KIVI、H₂O/SnapKV 驱逐与 CLA 边界见《<a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh">为什么标准 KV 缓存一压就崩：非对称量化轴、词元驱逐盲区与上下文压缩边界</a>》。</p>
+<p>FlashLoop、PLT 与 BeNice! 这类循环专属 KV 方案在更高参数尺度交出严格多针召回验证前，最稳的落点仍是显存吃紧的端侧与工作站循环模型；独立量化与驱逐边界分见《<a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh">非对称低比特 KV 量化与精度边界</a>》与《<a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh">KV 驱逐与前置上下文压缩：H2O、SnapKV、PyramidKV 与软硬压缩边界</a>》。</p>
 
 <details class="tb-details">
   <summary><span class="tb-details-title">跨层共享、长尾循环方案（BeNice! / MELT / KV-Mirror）与引擎 PR 边界</span></summary>
   <div class="tb-details-body">
 <p>跨层缓存共享的工程取舍：WeLM（HD4-80B/617B）的 <strong><code>KV-Mirror</code></strong> 通过复用浅层 hidden states 再投影出深层 K/V 换取约 20% 单 batch 提速，但正因必须缓存原始 hidden state，它在结构上<strong>难以直接兼容 MLA</strong>（MQA 也不自然，仅适合 GQA），且加入多流残差 <strong>mHC</strong> 后会破坏跨层提前计算的假设。</p>
-<p><code>BeNice!</code>（<code>arXiv:2610.31633</code>）在循环核内改用 GDN/KDA 形成二维 RNN（仍需周期性全注意力层），靠随机深度预训练加末轮 KV 广播微调，在 1.3B Parcae 将总显存由 63.82 压至 21.60 GB（−66.2%），Mooncake 回放命中升 31.4%、p90 TTFT 降 83.6%；但一线工程团队普遍<strong>抵触它引入额外辅助损失与正则项</strong>，更倾向零辅助损失的终端 KV 共享（<code>MoLT-KV</code>，依赖深层循环 KV 自然收敛到不动点）。</p>
+<p><code>BeNice!</code>（<code>arXiv:2610.31633</code>）将 GDN/KDA 放入循环层（配周期全注意力），在 1.3B Parcae 压低显存 66.2%（63.82→21.60 GB）、p90 TTFT 降 83.6%；但工程界常抵触其额外辅助损失，更偏好零辅助损失的 <code>Terminal KV Sharing</code>（<code>MoLT-KV</code>）。</p>
 <p>长尾方案含 <strong>MELT / LLA / LoopKV / LoopVQ / LoopCache</strong> 与 2.19× <strong>Terminal KV Sharing</strong> / <strong>MoLT-KV</strong>（见《<a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh">循环 MoE 的折叠拓扑：为什么 Loopie 层内循环在 600B 后反超，以及 CoE 与 GLM-5.4</a>》）。</p>
 <p>以上共享均需训推对齐，各主流推理引擎<strong>默认全部关闭</strong>（如 <code>loop_share_cache</code> 默认为 <code>false</code>），Inkling 2 Mini 需显式启用：<a href="https://github.com/vllm-project/vllm/pull/69028" target="_blank" rel="noopener">vLLM #69028</a>、<a href="https://github.com/sgl-project/sglang/pull/51926" target="_blank" rel="noopener">SGLang #51926</a>（<code>--inkling2-loop-share-cache</code>）与 <a href="https://github.com/huggingface/transformers/pull/51161" target="_blank" rel="noopener">Transformers #51161</a>（<code>recurrent_kv_cache_mode=&quot;last_loop&quot;</code>）。</p>
 <p>Chunked WY 简写 $O(N d d_h)$ 隐去了块内 $O(N C d)$ 与三角回代 $O(N C^2 n_h)$，在 $C \ll d_h$<span class="math-paren">（$C=16, d_h=128$）</span>时均次于主投影。</p>
@@ -812,7 +868,7 @@ s &= \frac{\max(\Delta K) - \min(\Delta K)}{2^b - 1}, & b_{\text{eff}} &= b + \f
   </table>
 </div>
 
-<p>Linear attention accumulates key-value outer products in a fixed $d_k \times d_v$ matrix: orthogonal keys stay separated, but repeating a collinear key blends old and new values unless GDN or KDA applies explicit rank-1 erasure along $k_t$ first (see <a href="../beyond-rope-nope-conv-kda/">Beyond RoPE: NoPE, Short Conv, KDA, and Why 3:1 Hybrid Attention Won</a> for the $2 \times 2$ matrix trace and derivation).</p>
+<p>Linear attention accumulates key-value outer products in a fixed $d_k \times d_v$ matrix: orthogonal keys stay separated, but repeating a collinear key blends old and new values unless GDN or KDA applies explicit rank-1 erasure along $k_t$ first (see <a href="../beyond-rope-nope-conv-kda/">Beyond RoPE: NoPE, Causal Short Convolutions, and Why 3:1 Hybrid Attention Converged</a> for the $2 \times 2$ matrix trace and derivation).</p>
 
 <h3 id="en-s1-2">1.2 SWA's Four Costs and the 3:1 Hybrid Crossover<a class="heading-anchor" href="#en-s1-2" aria-label="Copy section link">#</a></h3>
 
@@ -842,7 +898,7 @@ s &= \frac{\max(\Delta K) - \min(\Delta K)}{2^b - 1}, & b_{\text{eff}} &= b + \f
 
 <h3 id="en-s2-1">2.1 YOCO, CLA, and <code>K = V</code> Scaling Boundaries<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
 
-<p>When full attention remains necessary, the vertical alternative shares KV across depth: Microsoft's <strong>YOCO</strong> (Sun et al., 2024) splits the network in half, whereas <strong>CLA</strong> (Brandon et al., 2024) ties adjacent groups of 2–3 layers (for standalone KV quantization, eviction, and CLA repair boundaries, see <a href="../kv-eviction-asymmetric-quant-and-context-compression/">Why Compressing KV Cache Breaks Long-Context Recall: Asymmetric Quantization, Eviction Blind Spots, and Prompt Pruning</a>).</p>
+<p>When full attention remains necessary, the vertical alternative shares KV across depth: Microsoft's <strong>YOCO</strong> (Sun et al., 2024) splits the network in half, whereas <strong>CLA</strong> (Brandon et al., 2024) ties adjacent groups of 2–3 layers. For standalone KV quantization, eviction, and prompt compression boundaries, see <a href="../kv-eviction-asymmetric-quant-and-context-compression/">Asymmetric Low-Bit KV Quantization and Precision Boundaries</a> and <a href="../kv-eviction-and-pre-kv-context-compression/">KV Eviction and Pre-KV Context Compression: H2O, SnapKV, PyramidKV, and Hard/Soft Compression Limits</a>.</p>
 
 <p>As shown in Figure 2, YOCO's lower Self-Decoder (layers $1 \dots L/2$) runs $O(N)$ SWA or linear mixers and exports one persistent global cache $(K^{(L/2)}, V^{(L/2)})$, which the upper Cross-Decoder reads via cross-attention.</p>
 
@@ -874,9 +930,9 @@ s &= \frac{\max(\Delta K) - \min(\Delta K)}{2^b - 1}, & b_{\text{eff}} &= b + \f
 <p>Yet cross-layer KV sharing hits concrete scaling and architectural walls in production training:</p>
 
 <ol>
-  <li><strong>Mistral Large 4 (1T-A52B) model surgery (<code>2026-11-03</code>)</strong>: In its <a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf" target="_blank" rel="noopener">technical report</a>, Mistral documented a rare mid-training architecture reversal. Early checkpoints paired <strong>SWA, CLA, and YOCO</strong> to slash KV cache aggressively; although standard language modeling loss and RULER looked competitive, <strong>long-context Agentic coding performance fell well short</strong>. The team had to rip out <strong>SWA and CLA</strong>, restore full-context access to more layers, retain YOCO, and introduce <strong>DSA</strong> to contain serving cost—leaving a blunt engineering rule: <em>"Don't casually slash KV cache without checking post-training and Agentic tasks."</em></li>
-  <li><strong>YOCO scaling-law tax, custom $\mu$P, and the marginal 75% point</strong>: Beyond halving prefix-encoding depth at $L/2$, practitioners observe slower training convergence under YOCO that requires <strong>custom $\mu$P</strong> (with Phi-4-mini-flash as a rare public flagship), while <code>YOCO + UT</code> loses <strong>25%–40%</strong> of iso-parameter gains. Softening the split to <strong>75% Self-Decoder / 25% Cross-Decoder</strong> rescues representation depth but reduces prefill TTFT gains to <strong>marginal</strong> levels—especially in thinking/Agent workloads dominated by decode latency.</li>
-  <li><strong>CLA saves zero prefill FLOPs</strong>: Unlike YOCO, which retires prefix tokens at layer $L/2$, CLA shares KV vertically across adjacent layers while still pushing every prompt token through every layer—saving <strong>zero prefill FLOPs</strong>, and stacking CLA with MLA often surfaces post-training instability.</li>
+  <li><strong>Mistral Large 4 (<code>2026-11-03</code>)</strong>: Its <a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf" target="_blank" rel="noopener">report</a> notes aggressive <strong>SWA, CLA, and YOCO</strong> kept LM loss/RULER flat while <strong>Agentic coding dropped</strong>, forcing mid-run SWA/CLA removal for <strong>DSA</strong>.</li>
+  <li><strong>YOCO scaling-law tax and 75% split</strong>: Halving prefix depth slows convergence and demands custom $\mu$P, while <code>YOCO + UT</code> drops <strong>25%–40%</strong> of iso-parameter gains; a <strong>75% Self / 25% Cross</strong> split rescues depth yet yields only marginal TTFT gains, especially in decode-heavy thinking runs.</li>
+  <li><strong>CLA saves zero prefill FLOPs</strong>: Unlike YOCO, CLA pushes every prompt token through every layer—saving <strong>zero prefill FLOPs</strong>, and stacking CLA with MLA often surfaces post-training instability.</li>
 </ol>
 
 <p><strong>Gemma 4</strong> (2026) makes that scale boundary explicit: Shared KV Cache is enabled <strong>only on edge E2B / E4B models</strong> and disabled on flagship Dense and MoE checkpoints. By contrast, <strong><code>K = V</code> sharing</strong> inside full-attention layers (adopted by Gemma 4 with global <code>head_dim = 512</code> and DeepSeek V4) halves global KV for B200 and Rubin memory ratios without cross-layer staleness.</p>
@@ -1101,13 +1157,13 @@ s &= \frac{\max(\Delta K) - \min(\Delta K)}{2^b - 1}, & b_{\text{eff}} &= b + \f
 
 <p>At 100B+ frontier scale, compressing per-token KV footprint $\kappa$ via FP8 MLA or 3:1 / 5:1 GDN/KDA + NoPE MLA with lossless prefix caching still dominates the latency–recall frontier (see <a href="../production-serving-engines-vllm-sglang-fp8-kv/">our production serving handbook for vLLM, SGLang, TRT-LLM, and FP8 KV boundaries</a> for heterogeneous KV pool and quantization details).</p>
 
-<p>Loop-specific schemes like FlashLoop, PLT, and BeNice! pay off first on memory-constrained edge and workstation loops; for 2-bit <strong>KIVI</strong>, <strong>H₂O / SnapKV</strong>, <strong>CLA</strong>, and <strong>LLMLingua / Gist</strong> boundaries, see <a href="../kv-eviction-asymmetric-quant-and-context-compression/">Why Compressing KV Cache Breaks Long-Context Recall: Asymmetric Quantization, Eviction Blind Spots, and Prompt Pruning</a>.</p>
+<p>Loop-specific schemes like FlashLoop, PLT, and BeNice! pay off first on memory-constrained edge and workstation loops; for 2-bit <strong>KIVI</strong>, <strong>H₂O / SnapKV</strong>, and <strong>LLMLingua / Gist</strong> boundaries, see <a href="../kv-eviction-asymmetric-quant-and-context-compression/">Asymmetric Low-Bit KV Quantization and Precision Boundaries</a> and <a href="../kv-eviction-and-pre-kv-context-compression/">KV Eviction and Pre-KV Context Compression: H2O, SnapKV, PyramidKV, and Hard/Soft Compression Limits</a>.</p>
 
 <details class="tb-details">
   <summary><span class="tb-details-title">Field Notes on Cross-Layer Sharing, Long-Tail Loop Variants (<code>BeNice!</code> / <code>MELT</code> / <code>KV-Mirror</code>) &amp; Serving PRs</span></summary>
   <div class="tb-details-body">
 <p><code>KV-Mirror</code> incompatibility with MLA and mHC: WeLM's <strong><code>KV-Mirror</code></strong> (HD4-80B/617B) reuses shallow hidden states and re-projects them into upper-layer K/V for ~20% single-batch decode speedup. Because it caches raw hidden states rather than compressed KV latents, it <strong>does not fit MLA directly</strong> (or MQA, fitting GQA best), and adding multi-stream <strong>mHC</strong> residuals breaks shallow precomputation of upper K/V inputs.</p>
-<p><code>BeNice!</code> (<code>arXiv:2610.31633</code>) and practitioner pushback: Putting GDN/KDA inside a loop creates a 2D recurrence across sequence time and loop depth (still needing periodic full attention for exact recall). <code>BeNice!</code> pairs stochastic-depth pretraining with final-loop KV broadcast fine-tuning to cut total GPU memory by 66.2% on 1.3B Parcae (63.82 → 21.60 GB at batch 64, length 2,048), yielding up to 31.4% prefix hit-rate gains and 83.6% p90 TTFT drops in SGLang Mooncake replays—yet production teams largely <strong>reject its extra auxiliary/regularization losses</strong>, preferring zero-aux-loss terminal KV sharing (<code>MoLT-KV</code>) where deep loop KV naturally nears a fixed point.</p>
+<p><code>BeNice!</code> (<code>arXiv:2610.31633</code>) embeds GDN/KDA inside loops (plus periodic full attention), cutting 1.3B Parcae memory 66.2% (63.82 → 21.60 GB) and p90 TTFT 83.6%, yet teams resist its extra auxiliary losses and prefer zero-aux-loss <code>Terminal KV Sharing</code> (<code>MoLT-KV</code>).</p>
 <p>Long-tail loop KV variants: Broader loop compression work includes <strong>MELT / LLA / LoopKV / LoopVQ / LoopCache</strong> and zero-retrain 2.19× <strong>Terminal KV Sharing</strong> / <strong>MoLT-KV</strong> (<a href="../looped-moe-topologies-coe-loopie-glm54/">Folded Topologies for Looped MoE</a>).</p>
 <p>Opt-in serving PR boundaries: All cross-pass sharing assumes training alignment and ships <strong>OFF by default</strong> (<code>loop_share_cache=false</code>) across serving stacks; for Inkling 2 Mini, <a href="https://github.com/vllm-project/vllm/pull/69028" target="_blank" rel="noopener">vLLM #69028</a>, <a href="https://github.com/sgl-project/sglang/pull/51926" target="_blank" rel="noopener">SGLang #51926</a> (<code>--inkling2-loop-share-cache</code>), and <a href="https://github.com/huggingface/transformers/pull/51161" target="_blank" rel="noopener">Transformers #51161</a> (<code>recurrent_kv_cache_mode=&quot;last_loop&quot;</code>) require explicit opt-in.</p>
 <p>Chunked WY $C$-term accounting: The linear-attention prefill term $O(N d d_h)$ omits intra-chunk $C \times C$ scoring/value matmuls at $O(N C d)$ and the Delta-rule WY triangular solve at $O(N C^2 n_h)$; both remain subdominant when $C \ll d_h$ (e.g., $C = 16, d_h = 128$).</p>
@@ -1154,23 +1210,21 @@ s &= \frac{\max(\Delta K) - \min(\Delta K)}{2^b - 1}, & b_{\text{eff}} &= b + \f
 </ol>
   </article>
 
-  
-  
+  <nav class="doc-pager" aria-label="Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a>
+    <a class="doc-pager-card is-next" href="../../#archive"><span class="doc-pager-dir">Full Archive →</span><span class="doc-pager-title">All Paper Notes</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="注意力、RoPE、线性混合与稀疏检索" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a>
+    <a class="doc-pager-card is-next" href="../../?lang=zh#archive"><span class="doc-pager-dir">全部归档 →</span><span class="doc-pager-title">论文速览与随笔</span></a>
+  </nav>
 
-  <section class="bibtex-box" aria-label="Citation">
-    <div class="bibtex-head">
-      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
-      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
-      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
-    </div>
-    <pre><code>@misc{liu2026kvefficientarchite,
-  title  = {{Keeping One Copy of KV Cache: YOCO, CLA, GLM-5.4 Reuse, and FlashLoop}},
-  author = {Feiyang Liu},
-  year   = {2026},
-  month  = {nov},
-  url    = {https://zaychikliu.github.io/blog/2026/kv-efficient-architectures-and-loop-cache/}
-}</code></pre>
-  </section>
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
 
   <footer class="foot">
     <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
@@ -1180,7 +1234,7 @@ s &= \frac{\max(\Delta K) - \min(\Delta K)}{2^b - 1}, & b_{\text{eff}} &= b + \f
   (function () {
     var titles = { zh: '如何只存一份 KV Cache：YOCO、CLA、GLM-5.4 稀疏复用与 FlashLoop', en: 'Keeping One Copy of KV Cache: YOCO, CLA, GLM-5.4 Reuse, and FlashLoop' };
     var pills = { zh: 'KV 缓存', en: 'KV Cache' };
-    var pillHrefs = { zh: '../../?cat=llm-arch&topic=KV%20Cache&lang=zh', en: '../../?cat=llm-arch&topic=KV%20Cache' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=KV%20Cache&lang=zh', en: '../../?cat=handbook&topic=KV%20Cache' };
     function show(lang, persist) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

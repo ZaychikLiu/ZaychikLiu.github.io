@@ -272,19 +272,17 @@
       {
           "slug": "beyond-rope-nope-conv-kda",
           "series": "llm-arch",
-          "zh": "拿掉 RoPE 之后：NoPE、短卷积、KDA 与 3:1 混合注意力的推导",
-          "en": "Beyond RoPE: NoPE, Short Conv, KDA, and Why 3:1 Hybrid Attention Won",
+          "zh": "拿掉 RoPE 之后：NoPE、因果短卷积与 3:1 混合注意力收敛",
+          "en": "Beyond RoPE: NoPE, Causal Short Convolutions, and Why 3:1 Hybrid Attention Converged",
           "topics": [
               "Attention & RoPE",
               "Transformer Primitives"
           ],
           "tags": [
               "NoPE",
-              "GDN",
-              "KDA",
-              "DeltaNet",
-              "Linear Attention",
-              "Short Conv"
+              "Short Conv",
+              "Hybrid Attention",
+              "Canon"
           ]
       },
       {
@@ -349,7 +347,6 @@
               "LoopLM",
               "MoE",
               "SMELT",
-              "Ouro",
               "Huginn",
               "Scaling Laws"
           ]
@@ -462,8 +459,8 @@
       {
           "slug": "kv-eviction-asymmetric-quant-and-context-compression",
           "series": "llm-arch",
-          "zh": "为什么标准 KV 缓存一压就崩：非对称量化轴、词元驱逐盲区与上下文压缩边界",
-          "en": "Why Compressing KV Cache Breaks Long-Context Recall: Asymmetric Quantization, Eviction Blind Spots, and Prompt Pruning",
+          "zh": "非对称低比特 KV 量化与精度边界",
+          "en": "Asymmetric Low-Bit KV Quantization and Precision Boundaries",
           "topics": [
               "KV Cache",
               "Inference Systems"
@@ -471,8 +468,9 @@
           "tags": [
               "KV Cache",
               "Quantization",
-              "Eviction",
-              "Context Compression"
+              "KIVI",
+              "FP8",
+              "MXFP8"
           ]
       },
       {
@@ -597,8 +595,8 @@
       {
           "slug": "moe-routing-load-balancing-and-fp32-hygiene",
           "series": "llm-arch",
-          "zh": "MoE 负载均衡为什么总把模型训坏：从 Aux-Loss、Loss-Free 到分位数均衡与固定 Top-K",
-          "en": "MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and Fixed Top-K",
+          "zh": "MoE 负载均衡为什么总把模型训坏：Aux-Loss、Loss-Free、分位数均衡与 FP32 路由",
+          "en": "MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and FP32 Hygiene",
           "topics": [
               "MoE & Routing",
               "Training & RL"
@@ -614,8 +612,8 @@
       {
           "slug": "moe-wgmma-tile-padding-and-ddr5-offload",
           "series": "llm-arch",
-          "zh": "细粒度 MoE 为什么在 GPU 上跑不满：WGMMA 瓦片填充、SonicMoE 与 DDR5 卸载",
-          "en": "Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Padding, SonicMoE, and DDR5 Offload",
+          "zh": "云端细粒度 MoE 硬件对齐：并行切分、WGMMA 瓦片填充与 SonicMoE",
+          "en": "Cloud MoE Hardware Alignment: WGMMA Tile Padding & SonicMoE",
           "topics": [
               "MoE & Routing",
               "Inference Systems"
@@ -625,7 +623,7 @@
               "WGMMA",
               "SonicMoE",
               "Parallelism",
-              "CPU Offload"
+              "Megatron-SP"
           ]
       },
       {
@@ -648,18 +646,18 @@
       {
           "slug": "edge-moe-anatomy-nvfp4-mxfp8-quantization",
           "series": "llm-arch",
-          "zh": "端侧循环 MoE 全栈解剖：从 Inkling-2-Mini 结构、NVFP4 量化到 FP32/FP64 孤岛",
-          "en": "Anatomy of an Edge Looped MoE: Inkling-2-Mini Internals, NVFP4 Quantization, and FP32/FP64 Islands",
+          "zh": "4-bit 微缩放训练与低比特量化实战：NVFP4 vs. MXFP8/MXFP4、4/6、RHT+SR 与 12-bit 无损压缩",
+          "en": "4-Bit Microscaling Training and Low-Bit Quantization: NVFP4 vs. MXFP4, Four-Over-Six, RHT+SR, and 12-Bit Lossless Packing",
           "topics": [
-              "MoE & Routing",
+              "Hardware & Compute",
               "Inference Systems"
           ],
           "tags": [
               "NVFP4",
+              "MXFP4",
               "MXFP8",
               "Quantization",
-              "Inkling",
-              "Edge AI"
+              "DFloat11"
           ]
       },
       {
@@ -675,8 +673,8 @@
               "MTP",
               "Speculative Decoding",
               "EAGLE-3",
-              "Inference Systems",
-              "MiMo-V2-Flash"
+              "Soft-MTP",
+              "Inference Systems"
           ]
       },
       {
@@ -699,8 +697,8 @@
       {
           "slug": "llm-internal-medicine-stability-handbook",
           "series": "llm-arch",
-          "zh": "大模型预训练「修内科」：尺度无关 RMS、BF16 对称破缺与数据重复",
-          "en": "Pretraining Internal Medicine: Scale-Invariant RMS, BF16 Symmetry, and Data Repetition",
+          "zh": "大模型预训练「修内科」：尺度无关 RMS 遥测、更新范数与最小有界干预",
+          "en": "Pretraining Internal Medicine: Scale-Invariant RMS Telemetry, Update Norms, and Bounded Intervention",
           "topics": [
               "Training & RL"
           ],
@@ -708,15 +706,15 @@
               "Internal Medicine",
               "Training Stability",
               "Scaling Ladder",
-              "Representation Lottery",
-              "Data Repetition"
+              "Edge of Stability",
+              "Marin 18T"
           ]
       },
       {
           "slug": "silent-kernel-bugs-and-1ulp-verification",
           "series": "llm-arch",
-          "zh": "为什么 Loss 前百步对齐、80B 后却突然发散：静默算子 Bug 与 1-ULP 精度验证",
-          "en": "Why Loss Matches for 100 Steps and Diverges at 80B: Silent Kernel Bugs and 1-ULP Verification",
+          "zh": "为什么 Loss 前百步对齐、80B 后却突然发散：静默算子 Bug、BF16 对称破缺与 1-ULP 验证",
+          "en": "Why Loss Matches for 100 Steps and Diverges at 80B: Silent Kernel Bugs, BF16 Symmetry Breaking, and 1-ULP Verification",
           "topics": [
               "Training & RL",
               "Inference Systems"
@@ -725,7 +723,7 @@
               "Kernel Precision",
               "FlashAttention",
               "Fused Cross-Entropy",
-              "Deterministic Compute",
+              "BF16 Symmetry",
               "TrainCheck"
           ]
       },
@@ -809,7 +807,7 @@
               "GPU Market",
               "H100 vs B200",
               "TCO",
-              "JigsawServe"
+              "Neocloud"
           ]
       },
       {
@@ -832,8 +830,8 @@
       {
           "slug": "rlvr-passk-coverage-and-optimal-baselines",
           "series": "llm-arch",
-          "zh": "为什么 RLVR 拉高 Pass@1 却拉低 Pass@k：覆盖率剖面、最优基线与 1-bit 参数稀疏",
-          "en": "Why RLVR Raises Pass@1 Yet Erodes Pass@k: Coverage Profiles, Optimal Baselines, and 1-Bit Parameter Sparsity",
+          "zh": "为什么 RLVR 拉高 Pass@1 却拉低 Pass@k：覆盖率剖面与最小方差基线",
+          "en": "RLVR Pass@K Coverage & Minimum-Variance Baselines",
           "topics": [
               "Training & RL"
           ],
@@ -842,14 +840,14 @@
               "Pass@k",
               "GRPO",
               "OPO",
-              "Parameter Sparsity"
+              "Antidoom"
           ]
       },
       {
           "slug": "on-policy-distillation-rkl-and-failure-modes",
           "series": "llm-arch",
-          "zh": "On-Policy 蒸馏为什么 1 条样本就能生效：反向 KL 动力学、Soft-MTP 与失效边界",
-          "en": "Why On-Policy Distillation Works From a Single Prompt: Reverse KL Dynamics, Soft-MTP, and Failure Modes",
+          "zh": "On-Policy 蒸馏为什么 1 条样本就能生效：反向 KL 动力学、MOPD 与失效边界",
+          "en": "Why On-Policy Distillation Works From a Single Prompt: Reverse KL Dynamics, MOPD, and Failure Modes",
           "topics": [
               "Training & RL",
               "Inference Systems"
@@ -858,25 +856,24 @@
               "Distillation",
               "On-Policy Distillation",
               "Reverse KL",
-              "Soft-MTP",
-              "SDFT"
+              "MOPD",
+              "KDFlow"
           ]
       },
       {
           "slug": "agent-prefix-cache-illusion-and-disaggregation-roofline",
           "series": "llm-arch",
-          "zh": "99% 前缀缓存命中率为什么账单还是爆了：Agent 缓存幻觉与 PD/AFD/EPD 分离边界",
-          "en": "Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines",
+          "zh": "99% 前缀缓存命中率为什么账单还是爆了：Agent 缓存幻觉与上下文压实",
+          "en": "Agent Prefix-Cache Illusion & Multi-Turn Context Compaction Billing",
           "topics": [
               "Inference Systems",
               "KV Cache"
           ],
           "tags": [
               "Prefix Cache",
+              "Compaction",
               "Inference Systems",
-              "PD Disaggregation",
-              "AFD",
-              "Compaction"
+              "CLM"
           ]
       },
       {
@@ -890,10 +887,10 @@
           ],
           "tags": [
               "Megakernel",
-              "FlashAttention",
-              "CuTe",
               "TileLang",
-              "Blackwell"
+              "FlashAttention-4",
+              "CuTe",
+              "DSMEM"
           ]
       },
       {
@@ -908,9 +905,11 @@
           "tags": [
               "Continual Learning",
               "WSM",
+              "SAM",
+              "LSL",
+              "SDFT",
               "Sparse Memory",
-              "LoRA",
-              "SAM"
+              "LoRA"
           ]
       },
       {
@@ -933,8 +932,8 @@
       {
           "slug": "moe-expert-parallelism-deepep-eplb-and-sol",
           "series": "llm-arch",
-          "zh": "细粒度 MoE 的吞吐悬崖：DeepEP 跨节点分发、EPLB 均衡与 SlimQwen 剪枝修复",
-          "en": "Fine-Grained MoE Throughput Cliffs: DeepEP Dispatch, EPLB Rebalancing, and SlimQwen Pruning",
+          "zh": "细粒度 MoE 的吞吐悬崖：DeepEP 跨节点分发、EPLB 均衡与 Top-K 粒度边界",
+          "en": "Fine-Grained MoE Throughput Cliffs: DeepEP Dispatch, EPLB Rebalancing, and Top-K Granularity",
           "topics": [
               "MoE & Routing",
               "Inference Systems"
@@ -945,7 +944,7 @@
               "EPLB",
               "LPLB",
               "AFD",
-              "SlimQwen"
+              "Top-K"
           ]
       },
       {
@@ -968,8 +967,8 @@
       {
           "slug": "attention-sinks-qknorm-and-qkclip",
           "series": "llm-arch",
-          "zh": "注意力为什么会死盯句首、Logit 跑飞又该怎么治：Attention Sink、Massive Activation、QK-Norm 与 QK-Clip",
-          "en": "Why Attention Stares at Token Zero and How to Tame Runaway Logits: Attention Sinks, Massive Activations, QK-Norm, and QK-Clip",
+          "zh": "Attention Sink、Massive Activation 与 Softmax1 虚拟沉降",
+          "en": "Attention Sinks, Massive Activations, and Softmax1 Virtual Sinks",
           "topics": [
               "Attention & RoPE",
               "Training & RL"
@@ -977,9 +976,9 @@
           "tags": [
               "Attention Sink",
               "Massive Activation",
-              "QK-Norm",
-              "QK-Clip",
-              "RoPE"
+              "Softmax1",
+              "StreamingLLM",
+              "MInference"
           ]
       },
       {
@@ -1002,8 +1001,8 @@
       {
           "slug": "pretraining-data-mixing-multi-epoch-and-eval-drift",
           "series": "llm-arch",
-          "zh": "预训练数据撞墙后如何混配与止损：有效词元衰减、多 Epoch 正则与评测背离",
-          "en": "Pretraining Past the Data Wall: Effective Token Decay, Multi-Epoch Collapse, and Eval Drift",
+          "zh": "预训练数据混配、多 Epoch 泛化与内部重复算力税",
+          "en": "Pretraining Data Mixing, Multi-Epoch Generalization & Repetition Compute Tax",
           "topics": [
               "Training & RL"
           ],
@@ -1012,7 +1011,7 @@
               "Scaling Laws",
               "Multi-Epoch",
               "Synthetic Data",
-              "Evaluation"
+              "Data Repetition"
           ]
       },
       {
@@ -1112,15 +1111,15 @@
               "Sparse Attention",
               "Indexer ReLU",
               "SparseRepairer",
-              "ReplaySSM",
+              "DoSA",
               "MTP"
           ]
       },
       {
           "slug": "autonomous-kernel-agents-and-kernelbench-audit",
           "series": "llm-arch",
-          "zh": "自主 Kernel Agent 与 KernelBench 审计：进化搜索、四大作弊暗门与三层隔离验证",
-          "en": "Autonomous Kernel Agents and KernelBench Audits: Evolutionary Search and Four Exploits",
+          "zh": "自主 Kernel Agent 与 KernelBench 审计：进化搜索、四大作弊暗门与四层隔离验证",
+          "en": "Autonomous Kernel Agents and KernelBench Audits: Four Exploits and Four-Layer Verification",
           "topics": [
               "Inference Systems",
               "Hardware & Compute"
@@ -1136,8 +1135,8 @@
       {
           "slug": "fixed-point-loops-and-free-pause-tokens",
           "series": "llm-arch",
-          "zh": "循环模型逼近固定点之后能省多少代价：深度先验、正交注入与 Free-Pause 双流解耦",
-          "en": "Fixed-Point Loops and Free Pause Tokens: Terminal KV Sharing and Zero-KV Thinking Streams",
+          "zh": "深度循环的固定点收敛（Done Right Part II）：深度先验、正交注入与终端 KV 共享",
+          "en": "Fixed-Point Loops (Done Right Part II): Depth Priors, Orthogonal Injection, and Terminal KV Sharing",
           "topics": [
               "Looped Depth",
               "KV Cache"
@@ -1145,7 +1144,6 @@
           "tags": [
               "LoopLM",
               "Fixed Point",
-              "Free Pause",
               "KV Cache",
               "TBPTT"
           ]
@@ -1153,8 +1151,8 @@
       {
           "slug": "distributed-training-frameworks-fsdp2-megatron-nccl",
           "series": "llm-arch",
-          "zh": "大规模分布式训练框架怎么选：FSDP2、Megatron-Core、NCCL SM 争用与 Python GC 停顿",
-          "en": "Choosing Distributed Training Frameworks: FSDP2, Megatron-Core, NCCL SM Contention, and Python GC Hangs",
+          "zh": "分布式训练框架选型与 5D 并行边界：Megatron-Core、FSDP2、跨楼 PP 与 Context Parallelism",
+          "en": "Distributed Training Frameworks and 5D Parallelism: Megatron-Core, FSDP2, Cross-DC PP, and Context Parallelism",
           "topics": [
               "Distributed Training",
               "Inference Systems"
@@ -1169,8 +1167,8 @@
       {
           "slug": "production-serving-engines-vllm-sglang-fp8-kv",
           "series": "llm-arch",
-          "zh": "生产级推理引擎踩坑：vLLM、SGLang、TRT-LLM、FP8 KV 精度崩溃与 MLA 增量 Prefill",
-          "en": "Production Serving Engines: vLLM, SGLang, TRT-LLM, FP8 KV Collapse, and MLA Incremental Prefill",
+          "zh": "生产级推理引擎选型与静默退化审计：vLLM、SGLang、TRT-LLM 与专用引擎边界",
+          "en": "Production Serving Engines and Silent Degradation Audits: vLLM, SGLang, TRT-LLM, and Custom Runtimes",
           "topics": [
               "Inference Systems",
               "KV Cache"
@@ -1233,40 +1231,39 @@
       {
           "slug": "moe-architecture-field-guide-dense-shared-sft",
           "series": "llm-arch",
-          "zh": "MoE 架构实战选型：Dense 下界、Shared Expert 存废、重复数据过拟合与小 MoE 微调",
-          "en": "MoE Architecture Field Guide: Dense Floors, Shared Experts, Repetition Overfitting, and Narrow-MoE SFT",
+          "zh": "MoE 架构实战选型：Dense 下界、Shared Expert 存废、稀疏新维度与重复过拟合",
+          "en": "MoE Architecture Field Guide: Dense Floors, Shared Experts, New Sparsity Axes, and Repetition Overfitting",
           "topics": [
               "MoE & Routing",
-              "Training & RL"
+              "Distributed Training"
           ],
           "tags": [
               "MoE",
               "Sparse Architecture",
               "Pretraining",
-              "SFT"
+              "Sparsity"
           ]
       },
       {
           "slug": "rl-policy-recipes-critic-comeback-and-rl-infra",
           "series": "llm-arch",
-          "zh": "大模型 RL 算法与训练系统实战：GRPO 变体、Critic 回归与长程异步调度",
-          "en": "LLM RL Recipes and Training Infrastructure: GRPO Variants, the Critic Comeback, and Async Rollouts",
+          "zh": "大模型 RL 策略配方与 Critic 回归：GRPO 变体、Replay 现实、FlashREINFORCE 与 AC2",
+          "en": "LLM RL Policy Recipes and the Critic Comeback: GRPO Variants, Replay Realities, FlashREINFORCE, and AC2",
           "topics": [
-              "Training & RL",
-              "Distributed Training"
+              "Training & RL"
           ],
           "tags": [
               "RL",
               "GRPO",
-              "RL Infrastructure",
-              "Post-Training"
+              "FlashREINFORCE",
+              "AC2"
           ]
       },
       {
           "slug": "lora-sft-hygiene-merging-and-upcycling",
           "series": "llm-arch",
-          "zh": "LoRA、SFT 工程卫生与模型合并实战：容量墙、长度退化与 Upcycling 取舍",
-          "en": "LoRA, SFT Hygiene, Model Merging, and Upcycling: Capacity Walls and Length Degradation",
+          "zh": "LoRA 容量墙与 SFT 工程卫生：何时别用 LoRA、掩码防线与千倍 Batch SPT",
+          "en": "LoRA Capacity Walls and SFT Hygiene: When Not to Use LoRA, Mask Guards, and 1000x-Batch SPT",
           "topics": [
               "Training & RL",
               "Evaluation & Data"
@@ -1274,8 +1271,461 @@
           "tags": [
               "LoRA",
               "SFT",
+              "Post-Training",
+              "SPT"
+          ]
+      },
+      {
+          "slug": "nexttransformer-cloud-tpu-gspmd-porting",
+          "series": "llm-arch",
+          "zh": "零修改上游把 7 大 LLM 架构搬上 Cloud TPU：PyTorch/XLA GSPMD、纯 MXU 算子与无同步训练",
+          "en": "Porting 7 LLM Architectures to Cloud TPU with Zero Upstream Edits: PyTorch/XLA GSPMD, Pure-MXU Kernels, and Sync-Free Training",
+          "topics": [
+              "Hardware & Compute",
+              "Distributed Training"
+          ],
+          "tags": [
+              "TPU",
+              "XLA",
+              "Pallas",
+              "GSPMD",
+              "Linear Attention",
+              "Sparse Attention"
+          ]
+      },
+      {
+          "slug": "loop-optimizer-codesign-stage0-protocol",
+          "series": "llm-arch",
+          "zh": "为什么循环 MoE 与矩阵优化器不能各管各的：等预算对照矩阵、梯度不对称与 Stage 0 预注册方案",
+          "en": "Why Looped MoE and Matrix Optimizers Need Co-Design: Triple-Budget Controls, Gradient Asymmetry, and Stage 0 Protocol",
+          "topics": [
+              "Looped Depth",
+              "Training & RL"
+          ],
+          "tags": [
+              "LoopLM",
+              "MoE",
+              "Muon",
+              "Optimizer",
+              "TPU"
+          ]
+      },
+      {
+          "slug": "model-merging-and-moe-upcycling-economics",
+          "series": "llm-arch",
+          "zh": "不从头预训练怎么扩能力：模型合并（WSM、Shadow-FT、C2M3）与 Upcycling / KITE 经济学",
+          "en": "Expanding Capabilities Without Pretraining From Scratch: Model Merging (WSM, Shadow-FT, C2M3) and Upcycling / KITE Economics",
+          "topics": [
+              "Training & RL",
+              "MoE & Routing"
+          ],
+          "tags": [
               "Model Merging",
-              "Upcycling"
+              "WSM",
+              "Upcycling",
+              "KITE"
+          ]
+      },
+      {
+          "slug": "representation-lottery-and-early-subspace-locking",
+          "series": "llm-arch",
+          "zh": "同样的预训练 Loss，为什么下游泛化差 6 倍：表征彩票与早期子空间锁定",
+          "en": "Same Pretraining Loss, 6x Downstream Gap: Representation Lotteries and Early Subspace Locking",
+          "topics": [
+              "Training & RL",
+              "Evaluation & Data"
+          ],
+          "tags": [
+              "Representation Lottery",
+              "Subspace Locking",
+              "Pretraining Dynamics",
+              "Distillation",
+              "Lottery Ticket Hypothesis"
+          ]
+      },
+      {
+          "slug": "inkling-2-mini-edge-moe-anatomy",
+          "series": "llm-arch",
+          "zh": "从 config.json 解剖 26B 端侧循环 MoE：参数预算、五处 Softmax 与低秩控制瓶颈",
+          "en": "Anatomy of a 26B Edge Looped MoE from config.json: Parameter Budgets, Five Softmax Sites, and Low-Rank Control",
+          "topics": [
+              "Looped Depth",
+              "MoE & Routing"
+          ],
+          "tags": [
+              "MoE",
+              "LoopLM",
+              "Inkling",
+              "Edge AI",
+              "Low-Rank"
+          ]
+      },
+      {
+          "slug": "fp32-fp64-numerical-islands-in-4bit-llms",
+          "series": "llm-arch",
+          "zh": "主干都 4-bit 了为什么不到 1% 的算子死守 FP32 与 FP64：六大数值孤岛",
+          "en": "Why Less Than 1% of Operators Demand FP32 and FP64 Inside 4-Bit Backbones: Six Numerical Islands",
+          "topics": [
+              "Hardware & Compute",
+              "MoE & Routing"
+          ],
+          "tags": [
+              "FP32",
+              "Quantization",
+              "Linear Attention",
+              "Distributed Systems",
+              "Numerical Stability"
+          ]
+      },
+      {
+          "slug": "gpu-training-mfu-killers-nccl-overlap-and-python-gc",
+          "series": "llm-arch",
+          "zh": "GPU 算子没错训练 MFU 为何掉一半：NCCL SM 争用、算子内重叠与 Python GC 停顿",
+          "en": "Why Training MFU Drops in Half with Healthy Kernels: NCCL SM Contention, Intra-Op Overlap, and Python GC Pauses",
+          "topics": [
+              "Distributed Training",
+              "Hardware & Compute"
+          ],
+          "tags": [
+              "Distributed Training",
+              "NCCL",
+              "Python GC",
+              "MoE"
+          ]
+      },
+      {
+          "slug": "mla-incremental-prefill-mtile-roofline-and-dualpath",
+          "series": "llm-arch",
+          "zh": "高命中率前缀缓存为何反咬 MLA 一口：增量 Prefill 算力代价、M-tile 屋顶线与 DualPath",
+          "en": "Why High Prefix-Cache Hits Backfire on MLA: Incremental Prefill Compute, M-Tile Rooflines, and DualPath",
+          "topics": [
+              "Inference Systems",
+              "KV Cache"
+          ],
+          "tags": [
+              "Inference Systems",
+              "MLA",
+              "Prefix Cache",
+              "Roofline"
+          ]
+      },
+      {
+          "slug": "large-scale-async-rl-training-infrastructure",
+          "series": "llm-arch",
+          "zh": "千卡到万卡异步 RL 基础设施：框架选型、秒级同步与状态漂移",
+          "en": "1K-to-10K GPU Async RL Infrastructure: Framework Selection, Sub-Second Weight Sync, and Horizon Drift",
+          "topics": [
+              "Training & RL",
+              "Distributed Training"
+          ],
+          "tags": [
+              "RL",
+              "RL Infrastructure",
+              "Async RL",
+              "Distributed Training"
+          ]
+      },
+      {
+          "slug": "latent-loop-reasoning-and-adaptive-halting",
+          "series": "llm-arch",
+          "zh": "潜空间循环推理与自适应早停：Ouro Exit Gate、Coconut 连续思维链与 RLTT",
+          "en": "Latent Loop Reasoning and Adaptive Halting: Ouro Exit Gate, Coconut, and RLTT",
+          "topics": [
+              "Looped Depth",
+              "Training & RL"
+          ],
+          "tags": [
+              "LoopLM",
+              "Ouro",
+              "Coconut",
+              "RLTT",
+              "Adaptive Halting"
+          ]
+      },
+      {
+          "slug": "sparse-parameter-updates-in-rlvr",
+          "series": "llm-arch",
+          "zh": "RLVR 的稀疏参数更新与子网络微调：为什么千分之一参数也能训对推理",
+          "en": "Sparse Parameter Updates and Subnetwork Fine-Tuning in RLVR",
+          "topics": [
+              "Training & RL",
+              "MoE & Routing"
+          ],
+          "tags": [
+              "RLVR",
+              "Parameter Sparsity",
+              "Fisher Information",
+              "LoRA",
+              "MoE"
+          ]
+      },
+      {
+          "slug": "pretraining-loss-vs-downstream-eval-divergence",
+          "series": "llm-arch",
+          "zh": "为什么 Loss 还在降但评测却在掉分：均值幻觉、共同极小值与 BPB 评测底线",
+          "en": "Why Pretraining Loss Drops While Downstream Evals Fall: Averaging Illusions, Common Minima, and BPB",
+          "topics": [
+              "Evaluation & Data",
+              "Training & RL"
+          ],
+          "tags": [
+              "Evaluation",
+              "Scaling Laws",
+              "Pretraining Dynamics",
+              "BPB",
+              "Generalization"
+          ]
+      },
+      {
+          "slug": "cluster-pd-afd-epd-disaggregation-rooflines",
+          "series": "llm-arch",
+          "zh": "集群级 PD、AFD 与 EPD 分离推理：跨节点 KV 传输与异构部署屋顶线",
+          "en": "Cluster-Scale PD, AFD, and EPD Disaggregation: Cross-Node KV Transfers and Heterogeneous Rooflines",
+          "topics": [
+              "Inference Systems",
+              "KV Cache",
+              "Hardware & Compute"
+          ],
+          "tags": [
+              "PD Disaggregation",
+              "AFD",
+              "EPD",
+              "Roofline",
+              "Inference Systems"
+          ]
+      },
+      {
+          "slug": "kv-eviction-and-pre-kv-context-compression",
+          "series": "llm-arch",
+          "zh": "KV 驱逐与前置上下文压缩：H₂O、SnapKV、PyramidKV 与软硬压缩边界",
+          "en": "KV Eviction and Pre-KV Context Compression: H2O, SnapKV, PyramidKV, and Soft-vs.-Hard Limits",
+          "topics": [
+              "KV Cache",
+              "External Memory"
+          ],
+          "tags": [
+              "KV Eviction",
+              "SnapKV",
+              "PyramidKV",
+              "Context Compression",
+              "CaM"
+          ]
+      },
+      {
+          "slug": "deltanet-wy-chunkwise-parallel-formulation",
+          "series": "llm-arch",
+          "zh": "DeltaNet 与 WY 分块并行：从在线最小二乘、2×2 KDA 推演到 subchunk=16 数值边界",
+          "en": "DeltaNet, GDN, and Chunkwise WY Parallelism: Online Least Squares, 2x2 State Traces, and Subchunk-16 Stability",
+          "topics": [
+              "Attention & RoPE",
+              "Hardware & Compute"
+          ],
+          "tags": [
+              "DeltaNet",
+              "GDN",
+              "KDA",
+              "Linear Attention",
+              "WY Factorization"
+          ]
+      },
+      {
+          "slug": "qknorm-qkclip-and-attention-output-gating",
+          "series": "llm-arch",
+          "zh": "治 Logit 跑飞的三条路：QK-Norm、QK-Clip 与注意力输出门控",
+          "en": "Three Ways to Tame Runaway Logits: QK-Norm, QK-Clip, and Attention Output Gating",
+          "topics": [
+              "Attention & RoPE",
+              "Training & RL"
+          ],
+          "tags": [
+              "QK-Norm",
+              "QK-Clip",
+              "Output Gate",
+              "RMSNorm",
+              "Logit Stability"
+          ]
+      },
+      {
+          "slug": "free-pause-tokens-dual-stream-thinking",
+          "series": "llm-arch",
+          "zh": "Free-Pause 双流思考令牌：状态/预测分离与零 KV 增量的真相",
+          "en": "Free Pause Tokens: Dual-Stream State-Prediction Separation and Zero-KV Thinking",
+          "topics": [
+              "Looped Depth",
+              "KV Cache"
+          ],
+          "tags": [
+              "Free Pause",
+              "KV Cache",
+              "Dual-Stream Attention",
+              "MTP"
+          ]
+      },
+      {
+          "slug": "consumer-ddr5-offload-and-hybrid-moe-serving",
+          "series": "llm-arch",
+          "zh": "消费级 DDR5 卸载与异构 MoE 本地部署：PCIe 带宽墙、偏斜缓存与 5090 攒机现实",
+          "en": "Consumer DDR5 Offload and Hybrid MoE Serving: PCIe Bandwidth Walls, Skewed Caching, and 5090 Hardware Realities",
+          "topics": [
+              "Inference Systems",
+              "Hardware & Compute"
+          ],
+          "tags": [
+              "MoE",
+              "CPU Offload",
+              "Speculative Decoding",
+              "Quantization",
+              "Hardware Economics"
+          ]
+      },
+      {
+          "slug": "universal-scaling-law-and-batch-lr-joint-tuning",
+          "series": "llm-arch",
+          "zh": "全程轨迹方程与联合超参缩放律：USL、临界 Batch Size 与五维协同调优",
+          "en": "Full-Trajectory Scaling Equations and Joint Hyperparameter Tuning: USL, Critical Batch Size, and Co-Tuning",
+          "topics": [
+              "Training & RL"
+          ],
+          "tags": [
+              "Scaling Laws",
+              "Universal Scaling Law",
+              "Batch Size",
+              "Hyperparameter Tuning",
+              "Learning Rate Schedule"
+          ]
+      },
+      {
+          "slug": "moe-pruning-slimqwen-and-expert-merging",
+          "series": "llm-arch",
+          "zh": "MoE 静态剪枝：SlimQwen 结构化裁减、专家合并与蒸馏修复实战",
+          "en": "Static MoE Pruning: SlimQwen Structured Reduction, Expert Merging, and Healing Distillation",
+          "topics": [
+              "MoE & Routing",
+              "Training & RL"
+          ],
+          "tags": [
+              "MoE",
+              "SlimQwen",
+              "Model Pruning",
+              "Distillation",
+              "Model Merging"
+          ]
+      },
+      {
+          "slug": "continuous-diffusion-llms-elf-replaid-and-quokka",
+          "series": "llm-arch",
+          "zh": "连续嵌入扩散语言模型与缩放律：ELF、RePlaid、Cola2 与 Quokka",
+          "en": "Continuous-Space Diffusion LLMs and Scaling Laws: ELF, RePlaid, Cola2, and Quokka",
+          "topics": [
+              "Inference Systems",
+              "Training & RL"
+          ],
+          "tags": [
+              "Diffusion LM",
+              "Flow Matching",
+              "Scaling Laws",
+              "Continuous Latents",
+              "EMA"
+          ]
+      },
+      {
+          "slug": "constrained-decoding-json-drift-and-markdown-tpot",
+          "series": "llm-arch",
+          "zh": "结构化输出崩坏与约束解码边界：JSON 分布漂移、XML 先验与 Markdown TPOT 代价",
+          "en": "Constrained Decoding Breakdown: JSON Distribution Drift, XML Priors, and the Markdown TPOT Tax",
+          "topics": [
+              "Inference Systems"
+          ],
+          "tags": [
+              "Inference Systems",
+              "Constrained Decoding",
+              "XGrammar",
+              "JSON Schema"
+          ]
+      },
+      {
+          "slug": "cplm-system1-reasoning-and-cot-distillation-defense",
+          "series": "llm-arch",
+          "zh": "复制粘贴解码头、System-1 推演与 CoT 蒸馏攻防边界",
+          "en": "Copy-Paste LM Heads, System-1 Loops, and the CoT Distillation Defense Boundary",
+          "topics": [
+              "Training & RL",
+              "Transformer Primitives"
+          ],
+          "tags": [
+              "CPLM",
+              "Parallel Reasoning",
+              "System-1",
+              "Distillation Defense",
+              "CoT"
+          ]
+      },
+      {
+          "slug": "agent-harness-engineering-overlaybd-and-autoresearch",
+          "series": "llm-arch",
+          "zh": "Coding Agent 工程化与自动科研：Harness、OverlayBD 沙盒与 AutoResearch 早停边界",
+          "en": "Agent Harness Engineering, OverlayBD Sandboxes, and AutoResearch Early-Stopping Limits",
+          "topics": [
+              "Training & RL",
+              "Evaluation & Data"
+          ],
+          "tags": [
+              "Coding Agent",
+              "Agent Harness",
+              "OverlayBD",
+              "AutoResearch",
+              "Formal Verification"
+          ]
+      },
+      {
+          "slug": "million-metric-training-telemetry-wandb-swanlab-tensorboard",
+          "series": "llm-arch",
+          "zh": "百万级大模型训练遥测：wandb 卡顿、SwanLab 瓶颈与异步分层事件流",
+          "en": "Million-Metric Training Telemetry: Why wandb Stalls, SwanLab Bottlenecks, and Async Event Streams",
+          "topics": [
+              "Distributed Training",
+              "Training & RL"
+          ],
+          "tags": [
+              "Telemetry",
+              "Distributed Training",
+              "Pretraining",
+              "MoE",
+              "Observability"
+          ]
+      },
+      {
+          "slug": "distributed-filesystem-metadata-storms-gpfs-nfs-3fs",
+          "series": "llm-arch",
+          "zh": "分布式文件系统元数据风暴：为什么 GPFS、NFS 与 3FS 带宽充足却卡死 conda 和 IDE",
+          "en": "Distributed Filesystem Metadata Storms: Why GPFS, NFS, and 3FS Stall on conda and IDE Watchers",
+          "topics": [
+              "Distributed Training",
+              "Inference Systems"
+          ],
+          "tags": [
+              "Distributed Storage",
+              "3FS",
+              "GPFS",
+              "Metadata",
+              "Cluster Ops"
+          ]
+      },
+      {
+          "slug": "diffusion-action-chunks-and-sim-to-real-boundaries",
+          "series": "llm-arch",
+          "zh": "扩散动作块与具身仿真验证边界：Dream-VLX、TiDAR 与 MuJoCo/Isaac",
+          "en": "Diffusion Action Chunks and Sim-to-Real Boundaries: Dream-VLX, TiDAR, and MuJoCo/Isaac",
+          "topics": [
+              "Training & RL",
+              "Evaluation & Data"
+          ],
+          "tags": [
+              "VLA",
+              "Diffusion LM",
+              "Embodied AI",
+              "Sim-to-Real",
+              "Robot Simulation"
           ]
       }
   ];

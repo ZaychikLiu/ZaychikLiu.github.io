@@ -1,0 +1,972 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <title>KV Eviction and Pre-KV Context Compression: H2O, SnapKV, PyramidKV, and Soft-vs.-Hard Limits · Feiyang Liu</title>
+  <meta name="description" content="Lossy KV eviction (H2O seniority bias, SnapKV windows, PyramidKV funnels, CaM softmax denominator drift) and pre-KV hard vs. soft compression (LLMLingua, AutoCompressor, Gist).">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="KV Eviction and Pre-KV Context Compression: H2O, SnapKV, PyramidKV, and Soft-vs.-Hard Limits">
+  <meta property="og:description" content="Lossy KV eviction (H2O seniority bias, SnapKV windows, PyramidKV funnels, CaM softmax denominator drift) and pre-KV hard vs. soft compression (LLMLingua, AutoCompressor, Gist).">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/kv-eviction-and-pre-kv-context-compression/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/kv-eviction-and-pre-kv-context-compression.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="KV Eviction">
+  <meta property="article:tag" content="SnapKV">
+  <meta property="article:tag" content="PyramidKV">
+  <meta property="article:tag" content="Context Compression">
+  <meta property="article:tag" content="CaM">
+  <meta property="article:tag" content="KV Cache">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="KV Eviction and Pre-KV Context Compression: H2O, SnapKV, PyramidKV, and Soft-vs.-Hard Limits">
+  <meta name="twitter:description" content="Lossy KV eviction (H2O seniority bias, SnapKV windows, PyramidKV funnels, CaM softmax denominator drift) and pre-KV hard vs. soft compression (LLMLingua, AutoCompressor, Gist).">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/kv-eviction-and-pre-kv-context-compression.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/kv-eviction-and-pre-kv-context-compression/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "KV Eviction and Pre-KV Context Compression: H2O, SnapKV, PyramidKV, and Soft-vs.-Hard Limits", "alternativeHeadline": "KV 驱逐与前置上下文压缩：H₂O、SnapKV、PyramidKV 与软硬压缩边界", "description": "Analyzing lossy KV eviction (H2O seniority bias, SnapKV windows, PyramidKV funnels, CaM denominator drift) and pre-KV hard/soft compression (LLMLingua vs. AutoCompressor / Gist) at 128K.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/kv-eviction-and-pre-kv-context-compression/"}, "image": ["https://zaychikliu.github.io/assets/img/og/kv-eviction-and-pre-kv-context-compression.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["KV Eviction", "SnapKV", "PyramidKV", "Context Compression", "CaM"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li class="is-active"><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li class="is-active"><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=KV%20Cache">KV Cache</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">KV Eviction and Pre-KV Context Compression: H2O, SnapKV, PyramidKV, and Soft-vs.-Hard Limits</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="5 min read" data-read-zh="约 6 分钟"><time datetime="2026-12-07">7 December 2026</time> · 5 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=KV%20Eviction" data-tag="KV Eviction">#KV Eviction</a> <a class="post-tag-pill" href="../../?tag=SnapKV" data-tag="SnapKV">#SnapKV</a> <a class="post-tag-pill" href="../../?tag=PyramidKV" data-tag="PyramidKV">#PyramidKV</a> <a class="post-tag-pill" href="../../?tag=Context%20Compression" data-tag="Context Compression">#Context Compression</a> <a class="post-tag-pill" href="../../?tag=CaM" data-tag="CaM">#CaM</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>H2O's cumulative scores suffer seniority bias and fight FlashAttention I/O, while SnapKV tail-window voting and PyramidKV layer funnels concentrate top-layer evidence.</li>
+      <li>CaM merges Values without Keys, shifting Softmax denominators for future queries; multi-turn coding agents disable lossy KV eviction by default.</li>
+      <li>Pre-KV compression contrasts LLMLingua hard pruning (which breaks code/JSON and prefix hits) against AutoCompressor and Gist soft vectors across 128K budgets.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>H2O 累计得分天生存在早期资历偏置且难直插 FlashAttention；SnapKV 用末尾观测窗投票、PyramidKV 逐层漏斗聚焦顶层 10% 证据。</li>
+      <li>CaM 只合并 Value 而丢弃 Key 会破坏新 Query 的 Softmax 分母，造成不可逆注意力漂移；多轮编程 Agent 严禁默认开启有损 KV 驱逐。</li>
+      <li>前置上下文压缩分为 LLMLingua 硬剪枝（易打断前缀缓存并破损 JSON/代码）与 AutoCompressor / Gist 软压缩，均把 128K 16.0 GiB 不可逆压至 0.8–8.0 GiB。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 有损 KV 驱逐：H₂O 资历偏置、SnapKV 尾窗投票与 PyramidKV 金字塔</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 H₂O 的资历偏置与 FlashAttention HBM 墙</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 SnapKV 尾窗投票与 PyramidKV 逐层漏斗</a></li>
+      <li><a href="#zh-s2">2. CaM 值合并与 Softmax 分母漂移</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 为什么 CaM 无法做到绝对无损输出还原？</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 PyTorch 算例：H₂O 资历偏置与 CaM Softmax 漂移</a></li>
+      <li><a href="#zh-s3">3. 前置上下文压缩：硬剪枝与两类软压缩路线</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 硬提示压缩（LLMLingua）与前缀缓存断裂</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 软压缩的双重路径：AutoCompressor vs. Gist Tokens</a></li>
+      <li><a href="#zh-s4">4. 128K 显存开销与架构替代对照</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Lossy KV Eviction: H₂O Seniority Bias, SnapKV Windows, and PyramidKV Funnels</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 H₂O&#x27;s Seniority Bias and FlashAttention HBM Friction</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 SnapKV Trailing-Window Voting and PyramidKV Depth Allocation</a></li>
+      <li><a href="#en-s2">2. CaM Value Merging and Softmax Denominator Drift</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Why Dropping Keys Prevents Exact Output Recovery</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Executable Check: Seniority Bias and CaM Denominator Drift</a></li>
+      <li><a href="#en-s3">3. Pre-KV Context Compression: Hard Pruning vs. Soft Compression</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Hard Prompt Pruning (LLMLingua) and Prefix-Cache Invalidation</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Soft Compression Paths: AutoCompressor vs. Gist Tokens</a></li>
+      <li><a href="#en-s4">4. Uniform 128K Footprint Comparison and Method Selection</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 有损 KV 驱逐：H₂O 资历偏置、SnapKV 尾窗投票与 PyramidKV 金字塔</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 H₂O 的资历偏置与 FlashAttention HBM 墙</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 SnapKV 尾窗投票与 PyramidKV 逐层漏斗</a></li>
+      <li><a href="#zh-s2">2. CaM 值合并与 Softmax 分母漂移</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 为什么 CaM 无法做到绝对无损输出还原？</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 PyTorch 算例：H₂O 资历偏置与 CaM Softmax 漂移</a></li>
+      <li><a href="#zh-s3">3. 前置上下文压缩：硬剪枝与两类软压缩路线</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 硬提示压缩（LLMLingua）与前缀缓存断裂</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 软压缩的双重路径：AutoCompressor vs. Gist Tokens</a></li>
+      <li><a href="#zh-s4">4. 128K 显存开销与架构替代对照</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Lossy KV Eviction: H₂O Seniority Bias, SnapKV Windows, and PyramidKV Funnels</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 H₂O&#x27;s Seniority Bias and FlashAttention HBM Friction</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 SnapKV Trailing-Window Voting and PyramidKV Depth Allocation</a></li>
+      <li><a href="#en-s2">2. CaM Value Merging and Softmax Denominator Drift</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Why Dropping Keys Prevents Exact Output Recovery</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Executable Check: Seniority Bias and CaM Denominator Drift</a></li>
+      <li><a href="#en-s3">3. Pre-KV Context Compression: Hard Pruning vs. Soft Compression</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Hard Prompt Pruning (LLMLingua) and Prefix-Cache Invalidation</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Soft Compression Paths: AutoCompressor vs. Gist Tokens</a></li>
+      <li><a href="#en-s4">4. Uniform 128K Footprint Comparison and Method Selection</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>当低比特原位量化依然塞不下长上下文 KV Cache 时（量化边界见《<a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh">非对称低比特 KV 量化与精度边界</a>》，基础字节算术见《<a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh">大模型显存算术</a>》），系统通常转向两类有损删减路径：<strong>在注意图上直接淘汰历史 KV 槽位（Token Eviction / Merging）</strong>，或<strong>在送入主力模型生成 KV 之前就先缩短提示词（Pre-KV Context Compression）</strong>。</p>
+
+<p>这两类方案纸面上都能把 128K KV 压进 2–8 GiB，但一旦迈入多轮代码检索、结构化 JSON 解析或长程工具调用，它们的不可逆丢弃特性会立刻显现。拆清每种算法的投票依据、分母漂移与前缀缓存断裂边界，才能避开“单轮评测不掉分、线上多轮全漏针”的盲区。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 有损 KV 驱逐：H₂O 资历偏置、SnapKV 尾窗投票与 PyramidKV 金字塔<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s1-1">1.1 H₂O 的资历偏置与 FlashAttention HBM 墙<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p><strong>H₂O（Heavy-Hitter Oracle, Zhang et al., 2023，<a href="https://arxiv.org/abs/2306.14048" target="_blank" rel="noopener">arXiv:2306.14048</a>）</strong> 利用预训练注意力概率矩阵的幂律稀疏性（约 5% 的高频“重击手”承载主要概率质量），在固定容量下同时维护“近期局部滑窗”与“累计历史注意力总分最高的 Heavy Hitters”：</p>
+
+<p>$$s_j(t) = \sum_{i=j}^{t} a_{ij}$$</p>
+
+<p>H₂O 在工程上有两条容易被忽视的制约：</p>
+
+<ul>
+  <li><strong>资历偏置（Seniority Bias）</strong>：早期出现的词元参与累加的步数 $t - j + 1$ 远多于新词元，哪怕单步相关性平平，总分也能靠资历累积把中段新出现的实体挤出缓存。</li>
+  <li><strong>标准 FlashAttention HBM 接口限制</strong>：单步解码对每个查询头只产生一行 $O(T)$ 分数，定制核函数可顺手累加统计；但常规融合 FlashAttention 不会把完整注意力分数写回 HBM，无法与无修改的标准内核即插即用。</li>
+</ul>
+
+<h3 id="zh-s1-2">1.2 SnapKV 尾窗投票与 PyramidKV 逐层漏斗<a class="heading-anchor" href="#zh-s1-2" aria-label="复制小节链接">#</a></h3>
+
+<p><strong>SnapKV（Li et al., 2024，<a href="https://arxiv.org/abs/2404.14469" target="_blank" rel="noopener">arXiv:2404.14469</a>）</strong> 观察到模型在 Prefill 末端已经暴露出后续解码的关注区域。它截取提示词最末尾一段 <strong>Observation Window（16–32 个词元）</strong> 统计对前文 Prefix 的注意力投票，经一维池化把连续邻域一并保留，<strong>在进入 Decode 前一次性抽出压缩 KV</strong>（一维池化仅偏向局部连续性，并不严格保证短语完整或必留句首 Attention Sink，见 <strong>图 1</strong>）。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/kv-eviction-and-pre-kv-context-compression/li2024-snapkv.png" alt="原论文图（Li et al., 2024, Fig. 1）：SnapKV 在 Prefill 末段利用局部 Observation Window 对前文 Prefix 投票并一维池化，在解码开始前完成一次性的压缩 KV 提取（arXiv:2404.14469）。" width="1236" height="382" style="aspect-ratio: 1236 / 382;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：SnapKV 在 Prefill 末段利用局部 Observation Window 对前文 Prefix 投票并一维池化，在解码开始前完成一次性的压缩 KV 提取（<a href="https://arxiv.org/abs/2404.14469" target="_blank" rel="noopener">arXiv:2404.14469</a>）。（原论文 Li et al., 2024, Fig. 1）</figcaption>
+</figure>
+
+<p><strong>PyramidKV（Cai et al., 2024，<a href="https://arxiv.org/abs/2406.02069" target="_blank" rel="noopener">arXiv:2406.02069</a>）</strong> 进一步把视角拉到整网层深。H₂O 与 SnapKV 对每层配相同预算，而 <strong>图 2</strong> 对比了 <strong>StreamingLLM</strong>（<a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">arXiv:2309.17453</a>，沉降机理详见《<a href="../attention-sinks-qknorm-and-qkclip/?lang=zh">Attention Sink、Massive Activation 与 Softmax1 虚拟沉降</a>》）、等长配额与 PyramidKV 的结构差异：浅层（如 Layer 0）注意力广泛分散收集背景，深层才收窄到少数精确证据。因此 PyramidKV 采用<strong>底层宽、顶层窄的金字塔配额</strong>，在 10% 总预算下保住浅层多文档聚合。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/kv-eviction-and-pre-kv-context-compression/cai2024-pyramidkv.png" alt="原论文图（Cai et al., 2024, Fig. 1）：四种 KV 管理模式对比——全量 KV（a）、StreamingLLM 固定位置滑窗（b）、SnapKV/H₂O 跨层等长选择（c）与 PyramidKV 随层深递减的动态金字塔预算分配（d）（arXiv:2406.02069）。" width="1236" height="411" style="aspect-ratio: 1236 / 411;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：四种 KV 管理模式对比——全量 KV（a）、StreamingLLM 固定位置滑窗（b）、SnapKV/H₂O 跨层等长选择（c）与 PyramidKV 随层深递减的动态金字塔预算分配（d）（<a href="https://arxiv.org/abs/2406.02069" target="_blank" rel="noopener">arXiv:2406.02069</a>）。（原论文 Cai et al., 2024, Fig. 1）</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s2">2. CaM 值合并与 Softmax 分母漂移<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s2-1">2.1 为什么 CaM 无法做到绝对无损输出还原？<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>直接丢弃被驱逐槽位的 Value 会改变注意力输出分布。<strong>CaM（Cache Merging, Zhang et al., 2024）</strong> 按累积注意力分布采样合并门控 $M$，把要淘汰的 $V_i$ 按 $M V_i / m$ 加进最近的 $m$ 个保留 Value 槽中，同时不合并无关 Key 以免扭曲后续打分方向。</p>
+
+<p>但 CaM 只能做到<strong>依赖未来 Query 的近似补偿</strong>，无法保证 $\sum \alpha_i v_i$ 严格保真：一旦被驱逐词元的 <strong>Key</strong> 离开缓存，未来新 Query 只能在剩余 Key 上重新归一化 Softmax 分母 $\sum_{j \in \mathcal{K}} \exp(q^\top k_j / \sqrt{d})$，所有保留 Value 的相对权重都会随之改变。</p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>为什么生产级长上下文 Agent 很少默认开启 H₂O / SnapKV？</strong> 在 Repo 级代码检索与多轮工具调用中，第 1 轮的尾窗投票无法预知第 4 轮追问会突然点名哪行冷门日志；首轮静默驱逐即造成永久失忆。生产主线更倾向通过 <strong>FP8 MLA / GDN 混合</strong>配合 PagedAttention 与前缀树复用（<strong>RadixAttention</strong>，见《<a href="../prefill-activations-and-chunked-io/?lang=zh">32K Prefill 显存峰值与 Chunked Prefill 代价</a>》）守住无损前提。</p>
+</div>
+
+<h3 id="zh-s2-2">2.2 PyTorch 算例：H₂O 资历偏置与 CaM Softmax 漂移<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>下面这段独立 Python 脚本演示两项定量机制：（1）早期平庸词元凭借更长累加步数在 $s_j(t)$ 上反超晚到的高相关针尖；（2）丢掉 Key 并将 Value 合并进邻槽后，新 Query 在剩余 Key 上重归一化导致的输出漂移：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">torch</span>
+<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
+
+<span class="tok-com"># 1. H2O seniority bias: early filler outscores late high-attn token</span>
+a_early = <span class="tok-num">0.08</span> * <span class="tok-num">200</span>  <span class="tok-com"># 200 steps accumulated</span>
+a_late = <span class="tok-num">0.65</span> * <span class="tok-num">10</span>    <span class="tok-com"># 10 steps accumulated (stronger per step!)</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;H2O cum score: early={a_early:.1f} &gt; late={a_late:.1f}&quot;</span>)
+
+<span class="tok-com"># 2. CaM merge cannot undo Softmax denominator shift</span>
+logits = <span class="tok-bi">torch</span>.tensor([<span class="tok-num">2.5</span>, <span class="tok-num">2.0</span>, <span class="tok-num">0.5</span>])  <span class="tok-com"># keep k0, k2; drop k1</span>
+V = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">5.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>]])
+w_full = F.softmax(logits, dim=<span class="tok-num">0</span>)
+out_full = w_full @ V
+
+<span class="tok-com"># Drop k1, fold m_gate * V[1] into V[0]; renormalize over {k0, k2}</span>
+w_kept = F.softmax(logits[[<span class="tok-num">0</span>, <span class="tok-num">2</span>]], dim=<span class="tok-num">0</span>)
+m_gate = w_full[<span class="tok-num">1</span>] / w_kept[<span class="tok-num">0</span>]
+V_merged = V[[<span class="tok-num">0</span>, <span class="tok-num">2</span>]].clone()
+V_merged[<span class="tok-num">0</span>] = V_merged[<span class="tok-num">0</span>] + m_gate * V[<span class="tok-num">1</span>]
+out_cam = w_kept @ V_merged
+err_exact = (out_cam - out_full).norm().item()
+
+<span class="tok-com"># Same merged cache under a shifted future query</span>
+logits_new = <span class="tok-bi">torch</span>.tensor([<span class="tok-num">0.5</span>, <span class="tok-num">2.8</span>, <span class="tok-num">2.2</span>])
+w_full_new = F.softmax(logits_new, dim=<span class="tok-num">0</span>)
+w_kept_new = F.softmax(logits_new[[<span class="tok-num">0</span>, <span class="tok-num">2</span>]], dim=<span class="tok-num">0</span>)
+err_new = ((w_kept_new @ V_merged) - (w_full_new @ V)).norm().item()
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;CaM L2 err: orig_q={err_exact:.4f}, new_q={err_new:.4f}&quot;</span>)</code></pre>
+</div>
+
+<hr>
+
+<h2 id="zh-s3">3. 前置上下文压缩：硬剪枝与两类软压缩路线<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>相比等 KV Cache 生成后再裁剪，前置上下文压缩选择在进入主力模型之前先压短输入序列长度 $N$。</p>
+
+<h3 id="zh-s3-1">3.1 硬提示压缩（<code>LLMLingua</code>）与前缀缓存断裂<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<p><strong>LLMLingua（Jiang et al., 2023，<a href="https://arxiv.org/abs/2310.05736" target="_blank" rel="noopener">arXiv:2310.05736</a>）</strong> 用 1B–7B 小辅助模型计算长文各词元的条件困惑度（Perplexity）。条件困惑度极低代表该词高度可预测、信息增量小（多为虚词或填充修饰），删去后主模型仍可恢复主旨；高困惑度词则多为关键实体。</p>
+
+<p>硬剪枝免改主模型权重，但有两道明确短板：极易误删严格的代码括号与 JSON 键名导致结构解析失败，而且每次按新请求重写提示词都会打断下游前缀复用（Agent 压缩与前缀缓存失效拐点详见《<a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh">99% 前缀缓存命中率为什么账单还是爆了</a>》）。</p>
+
+<h3 id="zh-s3-2">3.2 软压缩的双重路径：<code>AutoCompressor</code> vs. <code>Gist Tokens</code><a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
+
+<p>文献中常被一并提及的两类软压缩，适用场景与训练机理截然不同：</p>
+
+<ul>
+  <li><strong>分段递进摘要（<code>AutoCompressor</code>，Chevalier et al., 2023，<a href="https://arxiv.org/abs/2305.14788" target="_blank" rel="noopener">arXiv:2305.14788</a>）</strong>：沿着超长文档<strong>分段递进地把前一段生成的软摘要向量（summary vectors）累积传进下一段</strong>，主攻超长上下文接力摘要与全局记忆压缩。</li>
+  <li><strong>未见指令压缩与复用摊薄（<code>Gist Tokens</code>，<a href="https://arxiv.org/abs/2304.08467" target="_blank" rel="noopener">arXiv:2304.08467</a>）</strong>：做<strong>带掩码注意力的微调</strong>，把未见过的新提示压进少数 <code>&lt;gist&gt;</code> 槽位，靠高频复用摊薄压缩开销。</li>
+</ul>
+
+<p>若要把这种“将重复上下文离线压缩进小型 KV 胶囊”的思路进一步推进到无需微调权重的持续学习与局部稀疏复用，可对照阅读《<a href="../external-kv-memory-cartridges-and-lola/?lang=zh">无改架构的外挂记忆：Cartridges 离线蒸馏、LoLA 稀疏缓存与分段拐点</a>》。</p>
+
+<hr>
+
+<h2 id="zh-s4">4. 128K 显存开销与架构替代对照<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>将前述驱逐、合并与前置压缩方案放入统一 <strong>128K 长上下文基线</strong>核算（32 层、8 KV 头、头维 128 的 BF16 GQA 模型，原生单 token 占 $128\text{ KiB}$，128K 合 <strong>16.0 GiB</strong>）：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>压缩路线（128K 基线）</th><th>等效字节 / token（对比 128 KiB/tok）</th><th>状态可逆性</th><th>核心失效模式与成本边界</th></tr></thead>
+    <tbody>
+      <tr><td><strong>稀疏驱逐（H₂O / SnapKV / PyramidKV, 10%–50%）</strong></td><td><strong>12.8–64 KiB/tok</strong>（1.6–8.0 GiB）</td><td><strong>不可逆</strong></td><td>H₂O 资历偏置且难直插 FlashAttention；多轮冷门追问易永久漏针</td></tr>
+      <tr><td><strong>缓存合并（CaM, 10%–50%）</strong></td><td><strong>12.8–64 KiB/tok</strong>（1.6–8.0 GiB）</td><td><strong>不可逆</strong>（删 Key 混 V）</td><td>未来新 Query 触发 Softmax 分母重归一化，无法绝对还原权重</td></tr>
+      <tr><td><strong>硬提示剪枝（LLMLingua, 3–20×）</strong></td><td><strong>6.4–42.7 KiB/tok</strong>（0.8–5.3 GiB）</td><td><strong>不可逆</strong></td><td>易损代码/JSON 语法；每次重写均导致下游前缀缓存失效</td></tr>
+      <tr><td><strong>软潜在压缩（AutoCompressor / Gist）</strong></td><td><strong>6.4–42.7 KiB/tok</strong>（0.8–5.3 GiB）</td><td><strong>不可逆</strong>（摘要态）</td><td>需模型适配微调；AutoCompressor 分段接力 vs. Gist 靠复用摊薄</td></tr>
+      <tr><td><strong>低比特原位量化（<code>K8V4</code> / <code>KIVI</code>）</strong></td><td><strong>16–48 KiB/tok</strong>（2.0–6.0 GiB）</td><td><strong>原地保留全槽位</strong></td><td>保留全序列 Key 索引；受限于尾部缓冲、温控与旋转通道精度</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p><strong>图 3</strong> 总结了 H₂O 资历累积、SnapKV 尾窗投票、PyramidKV 分层漏斗以及软硬前置压缩之间的作用环节与不可逆拐点：</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="左：H₂O / SnapKV / PyramidKV / CaM 驱逐链路与分母漂移；右：前置硬/软压缩对比">
+      <defs>
+      <marker id="j17f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j17f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j17f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j17f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j17f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：H₂O / SnapKV / PyramidKV / CaM 驱逐链路与分母漂移；右：前置硬/软压缩对比</text>
+      <rect class="tz-inner" x="24" y="48" width="370" height="192" rx="12"/>
+      <text class="tz-label" x="209" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. 有损 KV 驱逐机制与 CaM 分母漂移</text>
+      <rect class="tz-node" x="38" y="80" width="342" height="40" rx="6"/>
+      <text class="tz-label" x="209" y="96" text-anchor="middle" font-size="9.8" font-weight="600">H₂O 累计得分 s_j(t)</text>
+      <text class="tz-sub" x="209" y="112" text-anchor="middle" font-size="9.2">早期词元资历偏置 + 难直插 FA HBM</text>
+      <rect class="tz-op" x="38" y="126" width="342" height="40" rx="6"/>
+      <text class="tz-op-text" x="209" y="142" text-anchor="middle" font-size="9.8" font-weight="600">SnapKV 尾窗 → PyramidKV 漏斗</text>
+      <text class="tz-sub" x="209" y="158" text-anchor="middle" font-size="9.2">底层宽聚背景 · 顶层窄聚 10% 证据</text>
+      <rect class="tz-warn" x="38" y="172" width="342" height="40" rx="6"/>
+      <text class="tz-warn-text" x="209" y="188" text-anchor="middle" font-size="9.8" font-weight="600">CaM Value 合并 (删 Key 留 V)</text>
+      <text class="tz-sub" x="209" y="204" text-anchor="middle" font-size="9.2">新 Query 重算分母 Σexp 导致权重漂移!</text>
+      <text class="tz-sub" x="209" y="229" text-anchor="middle" font-size="9.3">多轮 Agent 禁用默认驱逐: 首轮无法预知第 4 轮冷门查询</text>
+      <rect class="tz-inner" x="406" y="48" width="370" height="192" rx="12"/>
+      <text class="tz-label" x="591" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. 前置上下文压缩与 128K 字节账单</text>
+      <rect class="tz-warn" x="420" y="80" width="342" height="40" rx="6"/>
+      <text class="tz-warn-text" x="591" y="96" text-anchor="middle" font-size="9.8" font-weight="600">硬剪枝 LLMLingua (1B–7B PPL)</text>
+      <text class="tz-sub" x="591" y="112" text-anchor="middle" font-size="9.2">易误删代码/JSON · 打断前缀缓存复用</text>
+      <rect class="tz-node" x="420" y="126" width="342" height="40" rx="6"/>
+      <text class="tz-label" x="591" y="142" text-anchor="middle" font-size="9.8" font-weight="600">AutoCompressor 分段摘要</text>
+      <text class="tz-sub" x="591" y="158" text-anchor="middle" font-size="9.2">逐段接力传向量 · 适超长文档接力压缩</text>
+      <rect class="tz-op" x="420" y="172" width="342" height="40" rx="6"/>
+      <text class="tz-op-text" x="591" y="188" text-anchor="middle" font-size="9.8" font-weight="600">Gist Tokens 掩码微调</text>
+      <text class="tz-sub" x="591" y="204" text-anchor="middle" font-size="9.2">压缩未见新指令 · 靠高频复用摊薄开销</text>
+      <text class="tz-sub" x="591" y="229" text-anchor="middle" font-size="9.3">128K 基线 16.0 GiB → 驱逐/压缩 0.8–8.0 GiB (均不可逆)</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 3</strong>：有损 KV 驱逐机制（H₂O 资历偏置、SnapKV/PyramidKV、CaM Softmax 分母漂移）与前置硬/软压缩对比。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Zhenyu Zhang, Ying Sheng, Tianyi Zhou et al. (2023). <em>H₂O: Heavy-Hitter Oracle for Efficient Generative Inference of Large Language Models</em>. <a href="https://arxiv.org/abs/2306.14048" target="_blank" rel="noopener">arXiv:2306.14048</a></li>
+  <li>Guangxuan Xiao et al. (2023). <em>Efficient Streaming Language Models with Attention Sinks</em> (StreamingLLM). <a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">arXiv:2309.17453</a></li>
+  <li>Yuhong Li, Yingbing Huang, Bowen Yang et al. (2024). <em>SnapKV: LLM Knows What You are Looking for Before Generation</em>. <a href="https://arxiv.org/abs/2404.14469" target="_blank" rel="noopener">arXiv:2404.14469</a></li>
+  <li>Zefan Cai, Yichi Zhang, Bofei Gao et al. (2024). <em>PyramidKV: Dynamic KV Cache Compression based on Pyramidal Information Funneling</em>. <a href="https://arxiv.org/abs/2406.02069" target="_blank" rel="noopener">arXiv:2406.02069</a></li>
+  <li>Yuxin Zhang et al. (2024). <em>CaM: Cache Merging for Memory-efficient LLMs Inference</em>. <a href="https://proceedings.mlr.press/v235/zhang24n.html" target="_blank" rel="noopener">PMLR ICML 2024</a></li>
+  <li>Huiqiang Jiang et al. (2023). <em>LLMLingua: Compressing Prompts for Accelerated Inference of Large Language Models</em>. <a href="https://arxiv.org/abs/2310.05736" target="_blank" rel="noopener">arXiv:2310.05736</a></li>
+  <li>Alexis Chevalier et al. (2023). <em>Adapting Language Models to Compress Contexts</em> (AutoCompressor). <a href="https://arxiv.org/abs/2305.14788" target="_blank" rel="noopener">arXiv:2305.14788</a> · Jesse Mu et al. (2023). <em>Learning to Compress Prompts with Gist Tokens</em>. <a href="https://arxiv.org/abs/2304.08467" target="_blank" rel="noopener">arXiv:2304.08467</a></li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>When in-place low-bit quantization still exceeds available VRAM (see <a href="../kv-eviction-asymmetric-quant-and-context-compression/">Asymmetric Low-Bit KV Quantization and Precision Boundaries</a> and baseline memory arithmetic in <a href="../llm-memory-arithmetic-and-loop-bandwidth/">LLM Memory Arithmetic</a>), two lossy alternatives remain: <strong>evicting or merging historical KV slots</strong> based on attention sparsity, or <strong>shortening the prompt before KV materialization</strong> via hard or soft context compression.</p>
+
+<p>Both routes shrink a 128K KV Cache down to 2–8 GiB on paper, yet both break predictably in multi-turn coding agents, strict JSON generation, and long-horizon tool calling. Separating how each scheme votes, renormalizes denominators, or invalidates prefix caches makes clear where each belongs.</p>
+
+<hr>
+
+<h2 id="en-s1">1. Lossy KV Eviction: H₂O Seniority Bias, SnapKV Windows, and PyramidKV Funnels<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s1-1">1.1 H₂O's Seniority Bias and FlashAttention HBM Friction<a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p><strong>H₂O (Heavy-Hitter Oracle, Zhang et al., 2023, <a href="https://arxiv.org/abs/2306.14048" target="_blank" rel="noopener">arXiv:2306.14048</a>)</strong> exploits power-law attention sparsity (~5% heavy-hitter tokens hold most probability mass) by keeping a local sliding window plus the highest cumulative-attention tokens:</p>
+
+<p>$$s_j(t) = \sum_{i=j}^{t} a_{ij}$$</p>
+
+<p>Two practical constraints follow immediately:</p>
+
+<ul>
+  <li><strong>Seniority bias</strong>: Earlier tokens accumulate over far more decoding steps $t - j + 1$, letting middling early tokens outscore high-relevance entities introduced late in the prompt.</li>
+  <li><strong>Unmodified FlashAttention incompatibility</strong>: While decode emits one $O(T)$ score row per head—allowing custom kernels to accumulate statistics—standard <strong>fused FlashAttention never writes the $N \times N$ score matrix to HBM</strong>, preventing zero-modification drop-in deployment.</li>
+</ul>
+
+<h3 id="en-s1-2">1.2 SnapKV Trailing-Window Voting and PyramidKV Depth Allocation<a class="heading-anchor" href="#en-s1-2" aria-label="Copy section link">#</a></h3>
+
+<p><strong>SnapKV (Li et al., 2024, <a href="https://arxiv.org/abs/2404.14469" target="_blank" rel="noopener">arXiv:2404.14469</a>)</strong> observes that by prefill completion, the model already reveals which prefix regions matter. Pooling attention votes from a short <strong>trailing Observation Window</strong> (16–32 prompt tokens) with 1D pooling compacts prefix KVs once before decode begins (<strong>Figure 1</strong>), though 1D pooling favors contiguous neighborhoods rather than strictly guaranteeing intact phrases or <strong>Attention Sink</strong> retention.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/kv-eviction-and-pre-kv-context-compression/li2024-snapkv.png" alt="Original figure (Li et al., 2024, Fig. 1): SnapKV workflow pooling attention importance over a trailing prompt Observation Window at prefill completion to compact prefix KV cache before decoding starts (arXiv:2404.14469)." width="1236" height="382" style="aspect-ratio: 1236 / 382;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: SnapKV workflow pooling attention importance over a trailing prompt Observation Window at prefill completion to compact prefix KV cache before decoding starts (<a href="https://arxiv.org/abs/2404.14469" target="_blank" rel="noopener">arXiv:2404.14469</a>). (Source: Li et al., 2024, Fig. 1)</figcaption>
+</figure>
+
+<p><strong>PyramidKV (Cai et al., 2024, <a href="https://arxiv.org/abs/2406.02069" target="_blank" rel="noopener">arXiv:2406.02069</a>)</strong> extends the analysis across network depth. Whereas H₂O and SnapKV assign uniform budgets per layer, <strong>Figure 2</strong> contrasts <strong>StreamingLLM</strong> (<a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">arXiv:2309.17453</a>; sink mechanics analyzed in <a href="../attention-sinks-qknorm-and-qkclip/">Attention Sinks, Massive Activations, and Softmax1 Virtual Sinks</a>), uniform eviction, and PyramidKV: shallow layers (e.g., Layer 0) scatter attention broadly to aggregate background while deeper layers lock onto sparse evidence, making a <strong>wide-bottom, narrow-top pyramid</strong> vital at extreme 10% KV budgets.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/kv-eviction-and-pre-kv-context-compression/cai2024-pyramidkv.png" alt="Original figure (Cai et al., 2024, Fig. 1): Structural comparison across Full KV (a), StreamingLLM fixed positional windows (b), uniform SnapKV/H₂O quotas (c), and PyramidKV dynamic pyramidal per-layer budgets (d) (arXiv:2406.02069)." width="1236" height="411" style="aspect-ratio: 1236 / 411;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Structural comparison across Full KV (a), StreamingLLM fixed positional windows (b), uniform SnapKV/H₂O quotas (c), and PyramidKV dynamic pyramidal per-layer budgets (d) (<a href="https://arxiv.org/abs/2406.02069" target="_blank" rel="noopener">arXiv:2406.02069</a>). (Source: Cai et al., 2024, Fig. 1)</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s2">2. CaM Value Merging and Softmax Denominator Drift<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s2-1">2.1 Why Dropping Keys Prevents Exact Output Recovery<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>Dropping evicted Values outright perturbs attention outputs. <strong>CaM (Cache Merging, Zhang et al., 2024)</strong> samples a merge gate $M$ from cumulative attention and folds $M V_i / m$ into the $m$ nearest retained Value slots while leaving Keys untouched so query-key scoring directions stay undistorted.</p>
+
+<p>Even so, CaM gives <strong>approximate, query-dependent perturbation mitigation</strong> rather than exact $\sum \alpha_i v_i$ preservation: once an evicted Key is discarded, future queries renormalize Softmax denominators over the surviving Keys alone, shifting relative weights across every retained Value.</p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>Why Frontier Multi-Turn Agents Avoid Default Eviction</strong> Turn 1's Observation Window cannot predict which obscure log line turn 4 will retrieve. Silent eviction causes permanent amnesia on multi-turn debugging, pushing production stacks toward structural KV compression (<strong>FP8 MLA / GDN hybrids</strong>) paired with <strong>RadixAttention</strong> prefix reuse (<a href="../prefill-activations-and-chunked-io/">32K Prefill Activations and Chunked Prefill I/O</a>).</p>
+</div>
+
+<h3 id="en-s2-2">2.2 Executable Check: Seniority Bias and CaM Denominator Drift<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>This short PyTorch check demonstrates both pitfalls: early low-attention filler outscoring a sharper recent token in H₂O, and merged Value caches drifting once a subsequent query shifts scores over the remaining Keys:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">torch</span>
+<span class="tok-kw">import</span> <span class="tok-bi">torch</span>.nn.functional <span class="tok-kw">as</span> F
+
+<span class="tok-com"># 1. H2O seniority bias: early filler outscores late high-attn token</span>
+a_early = <span class="tok-num">0.08</span> * <span class="tok-num">200</span>  <span class="tok-com"># 200 steps accumulated</span>
+a_late = <span class="tok-num">0.65</span> * <span class="tok-num">10</span>    <span class="tok-com"># 10 steps accumulated (stronger per step!)</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;H2O cum score: early={a_early:.1f} &gt; late={a_late:.1f}&quot;</span>)
+
+<span class="tok-com"># 2. CaM merge cannot undo Softmax denominator shift</span>
+logits = <span class="tok-bi">torch</span>.tensor([<span class="tok-num">2.5</span>, <span class="tok-num">2.0</span>, <span class="tok-num">0.5</span>])  <span class="tok-com"># keep k0, k2; drop k1</span>
+V = <span class="tok-bi">torch</span>.tensor([[<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>], [<span class="tok-num">0.0</span>, <span class="tok-num">5.0</span>], [<span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>]])
+w_full = F.softmax(logits, dim=<span class="tok-num">0</span>)
+out_full = w_full @ V
+
+<span class="tok-com"># Drop k1, fold m_gate * V[1] into V[0]; renormalize over {k0, k2}</span>
+w_kept = F.softmax(logits[[<span class="tok-num">0</span>, <span class="tok-num">2</span>]], dim=<span class="tok-num">0</span>)
+m_gate = w_full[<span class="tok-num">1</span>] / w_kept[<span class="tok-num">0</span>]
+V_merged = V[[<span class="tok-num">0</span>, <span class="tok-num">2</span>]].clone()
+V_merged[<span class="tok-num">0</span>] = V_merged[<span class="tok-num">0</span>] + m_gate * V[<span class="tok-num">1</span>]
+out_cam = w_kept @ V_merged
+err_exact = (out_cam - out_full).norm().item()
+
+<span class="tok-com"># Same merged cache under a shifted future query</span>
+logits_new = <span class="tok-bi">torch</span>.tensor([<span class="tok-num">0.5</span>, <span class="tok-num">2.8</span>, <span class="tok-num">2.2</span>])
+w_full_new = F.softmax(logits_new, dim=<span class="tok-num">0</span>)
+w_kept_new = F.softmax(logits_new[[<span class="tok-num">0</span>, <span class="tok-num">2</span>]], dim=<span class="tok-num">0</span>)
+err_new = ((w_kept_new @ V_merged) - (w_full_new @ V)).norm().item()
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;CaM L2 err: orig_q={err_exact:.4f}, new_q={err_new:.4f}&quot;</span>)</code></pre>
+</div>
+
+<hr>
+
+<h2 id="en-s3">3. Pre-KV Context Compression: Hard Pruning vs. Soft Compression<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Intervening upstream of KV allocation trims the sequence length $N$ itself before any layer caches activate.</p>
+
+<h3 id="en-s3-1">3.1 Hard Prompt Pruning (<code>LLMLingua</code>) and Prefix-Cache Invalidation<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<p><strong>LLMLingua (Jiang et al., 2023, <a href="https://arxiv.org/abs/2310.05736" target="_blank" rel="noopener">arXiv:2310.05736</a>)</strong> scores tokens with a small 1B–7B auxiliary LM: <strong>low conditional perplexity marks predictable filler</strong> that can be dropped without retraining while preserving high-surprise entities.</p>
+
+<p>Its two practical limits are syntax fragility—dropped punctuation or JSON keys break strict parsers—and <strong>prefix-cache invalidation</strong>, because rewriting prefixes per turn breaks shared prefix trees (see <a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/">Agent Prefix Cache Illusions</a>).</p>
+
+<h3 id="en-s3-2">3.2 Soft Compression Paths: <code>AutoCompressor</code> vs. <code>Gist Tokens</code><a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<p>Often lumped together under "soft prompt compression," these two methods optimize orthogonal regimes:</p>
+
+<ul>
+  <li><strong>Recursive document summaries (<code>AutoCompressor</code>, Chevalier et al., 2023, <a href="https://arxiv.org/abs/2305.14788" target="_blank" rel="noopener">arXiv:2305.14788</a>)</strong>: Accumulates soft summary vectors <strong>segment by segment</strong> across ultra-long documents so past segments compress progressively into the next window.</li>
+  <li><strong>Unseen-instruction caching (<code>Gist Tokens</code>, Mu et al., 2023, <a href="https://arxiv.org/abs/2304.08467" target="_blank" rel="noopener">arXiv:2304.08467</a>)</strong>: Uses masked-attention finetuning so a base model compresses <strong>unseen instructions</strong> into <code>&lt;gist&gt;</code> KV slots, amortizing overhead across repeated prompt calls.</li>
+</ul>
+
+<p>For extending offline context distillation into weight-free continual capsules and sparse hybrid memory without modifying attention weights, see <a href="../external-kv-memory-cartridges-and-lola/">Weight-Free External Memory: Cartridges Self-Study, LoLA Hybrid Caching, and Segment Crossovers</a>.</p>
+
+<hr>
+
+<h2 id="en-s4">4. Uniform 128K Footprint Comparison and Method Selection<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>Evaluating eviction, merging, and pre-KV compression on a uniform <strong>128K-token baseline</strong> (32 layers, 8 KV heads, $d_{\text{head}}=128$ BF16 GQA = $128\text{ KiB/token}$, <strong>16.0 GiB</strong> total):</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Compression Route (128K Baseline)</th><th>Effective Bytes / Token</th><th>Reversibility</th><th>Primary Failure Mode</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Sparse Eviction (H₂O / SnapKV / PyramidKV, 10%–50%)</strong></td><td><strong>12.8–64 KiB/tok</strong> (1.6–8.0 GiB)</td><td><strong>Irreversible</strong></td><td>H₂O seniority bias &amp; FlashAttention wall; silent multi-turn misses</td></tr>
+      <tr><td><strong>Cache Merging (CaM, 10%–50%)</strong></td><td><strong>12.8–64 KiB/tok</strong> (1.6–8.0 GiB)</td><td><strong>Irreversible</strong> (Keys dropped)</td><td>Future queries renormalize Softmax over surviving Keys</td></tr>
+      <tr><td><strong>Hard Prompt Pruning (LLMLingua, 3–20×)</strong></td><td><strong>6.4–42.7 KiB/tok</strong> (0.8–5.3 GiB)</td><td><strong>Irreversible</strong></td><td>Breaks code/JSON syntax and invalidates downstream prefix cache</td></tr>
+      <tr><td><strong>Soft Latent Compression (AutoCompressor / Gist)</strong></td><td><strong>6.4–42.7 KiB/tok</strong> (0.8–5.3 GiB)</td><td><strong>Irreversible</strong> (summary state)</td><td>Requires model finetuning; segment carry-over vs. amortized reuse</td></tr>
+      <tr><td><strong>Low-Bit In-Place Quantization (<code>K8V4</code> / <code>KIVI</code>)</strong></td><td><strong>16–48 KiB/tok</strong> (2.0–6.0 GiB)</td><td><strong>All slots retained</strong></td><td>Preserves every Key slot; bounded by tail buffers and <code>temp=1</code> / RoPE</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Figure 3 maps where each eviction, merging, and pre-KV compression stage operates and why multi-turn recall drops once Keys leave the cache:</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="Left: H₂O / SnapKV / PyramidKV / CaM Eviction; Right: Pre-KV Hard vs. Soft Compression">
+      <defs>
+      <marker id="j17f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j17f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j17f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j17f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j17f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: H₂O / SnapKV / PyramidKV / CaM Eviction; Right: Pre-KV Hard vs. Soft Compression</text>
+      <rect class="tz-inner" x="24" y="48" width="370" height="192" rx="12"/>
+      <text class="tz-label" x="209" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. Lossy KV Eviction &amp; CaM Denominator Drift</text>
+      <rect class="tz-node" x="38" y="80" width="342" height="40" rx="6"/>
+      <text class="tz-label" x="209" y="96" text-anchor="middle" font-size="9.8" font-weight="600">H₂O Cumulative Score s_j(t)</text>
+      <text class="tz-sub" x="209" y="112" text-anchor="middle" font-size="9.2">Seniority bias + no vanilla FlashAttn HBM scores</text>
+      <rect class="tz-op" x="38" y="126" width="342" height="40" rx="6"/>
+      <text class="tz-op-text" x="209" y="142" text-anchor="middle" font-size="9.8" font-weight="600">SnapKV Window → PyramidKV Funnel</text>
+      <text class="tz-sub" x="209" y="158" text-anchor="middle" font-size="9.2">Wide bottom layers · 10% narrow top evidence</text>
+      <rect class="tz-warn" x="38" y="172" width="342" height="40" rx="6"/>
+      <text class="tz-warn-text" x="209" y="188" text-anchor="middle" font-size="9.8" font-weight="600">CaM Value Merge (Drop Key)</text>
+      <text class="tz-sub" x="209" y="204" text-anchor="middle" font-size="9.2">Future queries renormalize Softmax Σexp &amp; drift!</text>
+      <text class="tz-sub" x="209" y="229" text-anchor="middle" font-size="9.3">Coding agents disable eviction: Turn 1 misses Turn 4 needles</text>
+      <rect class="tz-inner" x="406" y="48" width="370" height="192" rx="12"/>
+      <text class="tz-label" x="591" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. Pre-KV Compression &amp; 128K Byte Cost</text>
+      <rect class="tz-warn" x="420" y="80" width="342" height="40" rx="6"/>
+      <text class="tz-warn-text" x="591" y="96" text-anchor="middle" font-size="9.8" font-weight="600">Hard Pruning: LLMLingua (PPL)</text>
+      <text class="tz-sub" x="591" y="112" text-anchor="middle" font-size="9.2">Breaks code/JSON syntax &amp; prefix cache hits</text>
+      <rect class="tz-node" x="420" y="126" width="342" height="40" rx="6"/>
+      <text class="tz-label" x="591" y="142" text-anchor="middle" font-size="9.8" font-weight="600">AutoCompressor Segment Carry</text>
+      <text class="tz-sub" x="591" y="158" text-anchor="middle" font-size="9.2">Passes summary vectors segment-by-segment</text>
+      <rect class="tz-op" x="420" y="172" width="342" height="40" rx="6"/>
+      <text class="tz-op-text" x="591" y="188" text-anchor="middle" font-size="9.8" font-weight="600">Gist Tokens Masked Finetune</text>
+      <text class="tz-sub" x="591" y="204" text-anchor="middle" font-size="9.2">Compresses unseen instructions · amortized reuse</text>
+      <text class="tz-sub" x="591" y="229" text-anchor="middle" font-size="9.3">128K baseline 16.0 GiB → 0.8–8.0 GiB (all irreversible)</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Lossy KV eviction (H2O seniority bias, SnapKV/PyramidKV, CaM denominator drift) vs. pre-KV hard/soft context compression.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Zhenyu Zhang, Ying Sheng, Tianyi Zhou et al. (2023). <em>H₂O: Heavy-Hitter Oracle for Efficient Generative Inference of Large Language Models</em>. <a href="https://arxiv.org/abs/2306.14048" target="_blank" rel="noopener">arXiv:2306.14048</a></li>
+  <li>Guangxuan Xiao et al. (2023). <em>Efficient Streaming Language Models with Attention Sinks</em> (StreamingLLM). <a href="https://arxiv.org/abs/2309.17453" target="_blank" rel="noopener">arXiv:2309.17453</a></li>
+  <li>Yuhong Li, Yingbing Huang, Bowen Yang et al. (2024). <em>SnapKV: LLM Knows What You are Looking for Before Generation</em>. <a href="https://arxiv.org/abs/2404.14469" target="_blank" rel="noopener">arXiv:2404.14469</a></li>
+  <li>Zefan Cai, Yichi Zhang, Bofei Gao et al. (2024). <em>PyramidKV: Dynamic KV Cache Compression based on Pyramidal Information Funneling</em>. <a href="https://arxiv.org/abs/2406.02069" target="_blank" rel="noopener">arXiv:2406.02069</a></li>
+  <li>Yuxin Zhang et al. (2024). <em>CaM: Cache Merging for Memory-efficient LLMs Inference</em>. <a href="https://proceedings.mlr.press/v235/zhang24n.html" target="_blank" rel="noopener">PMLR ICML 2024</a></li>
+  <li>Huiqiang Jiang et al. (2023). <em>LLMLingua: Compressing Prompts for Accelerated Inference of Large Language Models</em>. <a href="https://arxiv.org/abs/2310.05736" target="_blank" rel="noopener">arXiv:2310.05736</a></li>
+  <li>Alexis Chevalier et al. (2023). <em>Adapting Language Models to Compress Contexts</em> (AutoCompressor). <a href="https://arxiv.org/abs/2305.14788" target="_blank" rel="noopener">arXiv:2305.14788</a> · Jesse Mu et al. (2023). <em>Learning to Compress Prompts with Gist Tokens</em>. <a href="https://arxiv.org/abs/2304.08467" target="_blank" rel="noopener">arXiv:2304.08467</a></li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="External Memory, KV Compression &amp; Context Offload" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">Asymmetric Low-Bit KV Quantization Bounds</span></a>
+    <a class="doc-pager-card is-next" href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">Continual Learning, WSM &amp; Sparse Memory</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="外部记忆、KV 压缩与持续学习" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">非对称低比特 KV 量化与精度边界</span></a>
+    <a class="doc-pager-card is-next" href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a>
+  </nav>
+
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: 'KV 驱逐与前置上下文压缩：H₂O、SnapKV、PyramidKV 与软硬压缩边界', en: 'KV Eviction and Pre-KV Context Compression: H2O, SnapKV, PyramidKV, and Soft-vs.-Hard Limits' };
+    var pills = { zh: 'KV 缓存', en: 'KV Cache' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=KV%20Cache&lang=zh', en: '../../?cat=handbook&topic=KV%20Cache' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

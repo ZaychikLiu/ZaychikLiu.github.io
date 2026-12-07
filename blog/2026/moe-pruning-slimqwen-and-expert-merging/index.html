@@ -1,0 +1,968 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <title>Static MoE Pruning: SlimQwen Structured Reduction, Expert Merging, and Healing Distillation · Feiyang Liu</title>
+  <meta name="description" content="Static MoE pruning when EP bandwidth cannot be hidden: working-set limits, dead-expert advantage, SlimQwen 2-step reduction (80A3B-&gt;23A2B), REAP vs. merging, and KL+LM healing.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Static MoE Pruning: SlimQwen Structured Reduction, Expert Merging, and Healing Distillation">
+  <meta property="og:description" content="Static MoE pruning when EP bandwidth cannot be hidden: working-set limits, dead-expert advantage, SlimQwen 2-step reduction (80A3B-&gt;23A2B), REAP vs. merging, and KL+LM healing.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/moe-pruning-slimqwen-and-expert-merging/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/moe-pruning-slimqwen-and-expert-merging.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="MoE">
+  <meta property="article:tag" content="SlimQwen">
+  <meta property="article:tag" content="Model Pruning">
+  <meta property="article:tag" content="Distillation">
+  <meta property="article:tag" content="Model Merging">
+  <meta property="article:tag" content="MoE &amp; Routing">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Static MoE Pruning: SlimQwen Structured Reduction, Expert Merging, and Healing Distillation">
+  <meta name="twitter:description" content="Static MoE pruning when EP bandwidth cannot be hidden: working-set limits, dead-expert advantage, SlimQwen 2-step reduction (80A3B-&gt;23A2B), REAP vs. merging, and KL+LM healing.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/moe-pruning-slimqwen-and-expert-merging.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/moe-pruning-slimqwen-and-expert-merging/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Static MoE Pruning: SlimQwen Structured Reduction, Expert Merging, and Healing Distillation", "alternativeHeadline": "MoE 静态剪枝：SlimQwen 结构化裁减、专家合并与蒸馏修复实战", "description": "Static MoE reduction when EP bandwidth cannot be hidden: why dead experts make pruning beat training from scratch, SlimQwen progressive pruning and Partial-Preservation Merging vs. REAP, KL+LM healing, and WSM/KITE contrast.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/moe-pruning-slimqwen-and-expert-merging/"}, "image": ["https://zaychikliu.github.io/assets/img/og/moe-pruning-slimqwen-and-expert-merging.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["MoE", "SlimQwen", "Model Pruning", "Distillation", "Model Merging"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li class="is-active"><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li class="is-active"><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=MoE%20%26%20Routing">MoE &amp; Routing</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Static MoE Pruning: SlimQwen Structured Reduction, Expert Merging, and Healing Distillation</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="7 min read" data-read-zh="约 8 分钟"><time datetime="2026-12-07">7 December 2026</time> · 7 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a> <a class="post-tag-pill" href="../../?tag=SlimQwen" data-tag="SlimQwen">#SlimQwen</a> <a class="post-tag-pill" href="../../?tag=Model%20Pruning" data-tag="Model Pruning">#Model Pruning</a> <a class="post-tag-pill" href="../../?tag=Distillation" data-tag="Distillation">#Distillation</a> <a class="post-tag-pill" href="../../?tag=Model%20Merging" data-tag="Model Merging">#Model Merging</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Shrinking active pools from 128 to 98 trims B=16 loads from 81.1 to 71.6 yet saturates 100% at B=4096; dead experts from wide pretraining let 80B-&gt;23B pruning beat 23B from scratch.</li>
+      <li>SlimQwen combines calibration profiling, 2-3 stage progressive cuts (80A3B-&gt;23A2B), and REAP or Partial-Preservation Merging healed with joint teacher KL + LM distillation.</li>
+      <li>Vertical pruning requires guarding shared math/code cores and complements upward capacity expansion via WSM or KITE upcycling.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>低并发下把活跃池从 128 缩到 98 可把搬运数从 81.1 降到 71.6，但 B=4096 下两池均 100% 饱和；大规模预训练留下的死专家与软标签底子使“大剪小”胜过同算力从零训。</li>
+      <li>SlimQwen 用校准画像 + 2–3 阶段渐进裁减（80A3B to 23A2B）结合 REAP 或部分保留合并，再以教师 KL + LM 联合蒸馏拉回代码与数学长尾。</li>
+      <li>垂域剪枝须警惕共享与推理核心退化，并与 WSM / KITE 等冻结扩参或模型合并路径反向对照选型。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 无损缓存的边界，以及“死专家”为何变成剪枝红利</a></li>
+      <li><a href="#zh-s2">2. SlimQwen 两步剪枝：渐进裁减、REAP 对比与部分保留合并</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 第一步：校准画像与 2–3 阶段渐进缩减</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 第二步：REAP 单步剪枝 vs. 部分保留合并（Partial-Preservation Merging）</a></li>
+      <li><a href="#zh-s3">3. 联合蒸馏修复配方、垂域压缩与双向模型演进对照</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 联合损失公式与三组修复设定</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 垂域极低成本剪枝，以及与 WSM / KITE 扩参合并的对照</a></li>
+      <li><a href="#zh-s4">4. 代码验证：工作集收缩、渐进剪枝曲线与 L_heal 梯度混合</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Lossless Caching Limits and Why Dead Experts Turn Pruning Into a Win</a></li>
+      <li><a href="#en-s2">2. SlimQwen Two-Step Pruning: Progressive Reduction, REAP, and Merging</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Step 1: Calibration Profiling and 2–3 Stage Progressive Reduction</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Step 2: REAP One-Shot Pruning vs. Partial-Preservation Merging</a></li>
+      <li><a href="#en-s3">3. Joint Healing Distillation, Vertical Pruning, and WSM / KITE Contrast</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Joint KL + LM Healing Loss and Three Practical Settings</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Vertical-Domain Economics and Symmetry with WSM / KITE</a></li>
+      <li><a href="#en-s4">4. Executable Check: Working-Set Shrinkage, Progressive Schedule, and L_heal</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 无损缓存的边界，以及“死专家”为何变成剪枝红利</a></li>
+      <li><a href="#zh-s2">2. SlimQwen 两步剪枝：渐进裁减、REAP 对比与部分保留合并</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 第一步：校准画像与 2–3 阶段渐进缩减</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 第二步：REAP 单步剪枝 vs. 部分保留合并（Partial-Preservation Merging）</a></li>
+      <li><a href="#zh-s3">3. 联合蒸馏修复配方、垂域压缩与双向模型演进对照</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 联合损失公式与三组修复设定</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 垂域极低成本剪枝，以及与 WSM / KITE 扩参合并的对照</a></li>
+      <li><a href="#zh-s4">4. 代码验证：工作集收缩、渐进剪枝曲线与 L_heal 梯度混合</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Lossless Caching Limits and Why Dead Experts Turn Pruning Into a Win</a></li>
+      <li><a href="#en-s2">2. SlimQwen Two-Step Pruning: Progressive Reduction, REAP, and Merging</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Step 1: Calibration Profiling and 2–3 Stage Progressive Reduction</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Step 2: REAP One-Shot Pruning vs. Partial-Preservation Merging</a></li>
+      <li><a href="#en-s3">3. Joint Healing Distillation, Vertical Pruning, and WSM / KITE Contrast</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Joint KL + LM Healing Loss and Three Practical Settings</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Vertical-Domain Economics and Symmetry with WSM / KITE</a></li>
+      <li><a href="#en-s4">4. Executable Check: Working-Set Shrinkage, Progressive Schedule, and L_heal</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>当大参数稀疏 MoE 在千卡集群上跑满时，工程师可以用 <code>EPLB</code> 副本放置与 <code>DeepEP</code> 双微批重叠把路由不均和跨卡网络传输藏进计算流水（详见《<a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh">细粒度 MoE 的吞吐悬崖：DeepEP 跨节点分发、EPLB 均衡与 Top-K 粒度边界</a>》）。可一旦模型需要塞进端侧工作站、单机多卡或带宽受限的垂域服务器，跨节点 <code>All-to-All</code> 无处可藏，总显存预算也装不下动辄上百 B 的冷门专家。</p>
+
+<p>此时工程上摆在桌面的问题非常直接：是靠运行时无损缓存把热专家钉在显存、冷专家扔进内存，还是直接拿一把结构化剪刀把大 MoE 剪瘦？更进一步，如果直接拿 80B 底座剪成 23B，为什么在相同续训算力预算下，它往往比把 23B 小 MoE 从零预训练还要强？</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 无损缓存的边界，以及“死专家”为何变成剪枝红利<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>先在工作集尺度上算一算缩减专家池能省多少真实带宽。假设 128 个专家常驻 HBM，在低并发 <code>B = 16</code>、Top-8（每层共 128 次近似独立抽样）的解码步下，期望搬运的不同专家数为：</p>
+
+<p>$$\mathbb{E}[\text{活跃专家数}] = 128 \times \left[1 - \left(1 - \frac{1}{128}\right)^{128}\right] \approx 81.1$$</p>
+
+<p>如果通过工作集限制或领域倾斜把抽取范围收敛到 98 个活跃专家内，期望搬运数会降到 $98 \times (1 - (97/98)^{128}) \approx 71.6$ 个；但只要批并发推高到 <code>B = 4096</code>（32,768 次抽取），98 池与 128 池都会 100% 被全部打满，此时单纯缩减池子不但省不出读取带宽，反而会把所有并发挤压到更少专家里加剧排队。</p>
+
+<p>这就把推理加速划成了三条截然不同的路线：</p>
+
+<ol>
+  <li><strong>运行时无损缓存（不动数学结果）</strong>：<code>KTransformers</code> 与 <code>llama.cpp</code> 将热点专家钉在 VRAM、冷专家配合 4-bit 量化放主机内存，路由输出完全等价（本地带宽算术见《<a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh">消费级 DDR5 卸载与异构 MoE 本地部署</a>》）。</li>
+  <li><strong>不补训硬丢弃专家（必定损伤长尾任务）</strong>：为了省搬运直接在推理期屏蔽冷门专家或未命中缓存的专家，日常闲聊或许勉强遮掩，一旦碰到写代码、数学推导或冷门 API 与事实查询，负责对应知识的专家缺席就会当场答错。</li>
+  <li><strong>结构化永久剪枝 + 蒸馏修复（SlimQwen 路线）</strong>：在开发或后训练端永久裁除低贡献专家与冗余层，再通过联合蒸馏恢复分布，把模型体积和推理并发门槛一起降下来。</li>
+</ol>
+
+<p>为什么“先训一个 80B 大 MoE 再往下剪”常常比“一开始就从零训一个 23B 小 MoE”划算？关键来自<strong>大规模预训练期间的“死专家”与过度专门化分布漂移</strong>。</p>
+
+<p>即便训练阶段开了 Aux-Loss 或 Loss-Free 均衡，千亿词元级别的宽池训练仍然相当于在更大的参数空间里先做了一次高胜率抽签：总有一部分专家在下游通用分布下长期处于低激活、近乎失活的“死专家”状态，另一些则高度绑死在训练语料的特定小语种或窄模板上。</p>
+
+<p>在若干工业与开源模型分析中，切掉这批低贡献专家（甚至裁除高达 70%–80% 的总参数或冗余深层）往往能直接兑现成近似零代价的容量压缩——前提是经过校准筛选与轻量补训把残差幅值和门控边界拧正。这也和经典彩票假设（LTH，Frankle &amp; Carbin, 2019）不是一回事：经典 LTH 通过迭代幅值剪枝找非结构化掩码并重置回初始权重 $W_0$ 重训，既难在 Tensor Core 上提速又贵过重训；MoE 结构化剪枝直接继承了大模型已经收敛的优质权重底子，并用整专家裁减天然契合 Grouped-GEMM 硬件执行。</p>
+
+<hr>
+
+<h2 id="zh-s2">2. SlimQwen 两步剪枝：渐进裁减、REAP 对比与部分保留合并<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>早期开源社区曾试过把 70B MoE 一次性硬剪到 8B 以内且不做后续恢复，复现结论几乎一边倒：一次性暴剪会让路由器门控尺度错位、各层残差能量失衡、长尾事实知识大面积穿孔。真正稳健的路线是以 <strong>SlimQwen</strong>（Tang et al., <a href="https://arxiv.org/abs/2605.08738" target="_blank" rel="noopener">arXiv:2605.08738</a>）为代表的两步框架，将 <code>Qwen3-Next-80A3B</code> 结构化压缩至 <code>23A2B</code>。<strong>图 1</strong> 汇总了工作集收敛边界、两步剪枝流水与向下剪枝/向上扩参的工程对照：</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 280" role="img" aria-label="左：工作集收敛与死专家剪枝红利；中：SlimQwen 两步渐进裁减；右：剪枝 vs. WSM/KITE 扩参">
+      <defs>
+      <marker id="j20f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j20f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j20f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j20f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j20f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="256" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="10.8" font-weight="600">左：工作集收敛与死专家剪枝红利；中：SlimQwen 两步渐进裁减；右：剪枝 vs. WSM/KITE 扩参</text>
+
+      <rect class="tz-inner" x="24" y="48" width="242" height="208" rx="12"/>
+      <text class="tz-label" x="145" y="68" text-anchor="middle" font-size="9.8" font-weight="600">1. 工作集上限与死专家</text>
+
+      <rect class="tz-node" x="34" y="82" width="222" height="72" rx="6"/>
+      <text class="tz-label" x="145" y="102" text-anchor="middle" font-size="9.2" font-weight="600">B=16 Top-8 (128 vs 98)</text>
+      <text class="tz-mono" x="145" y="121" text-anchor="middle" font-size="8.6">81.1 → 71.6 专家/步</text>
+      <text class="tz-sub" x="145" y="140" text-anchor="middle" font-size="8.3">B=4096 下两池均 100% 饱和</text>
+
+      <rect class="tz-op" x="34" y="166" width="222" height="72" rx="6"/>
+      <text class="tz-op-text" x="145" y="192" text-anchor="middle" font-size="9.2" font-weight="600">死专家让大剪小赢过从零训</text>
+      <text class="tz-sub" x="145" y="216" text-anchor="middle" font-size="8.4">保留收敛底子与软标签分布</text>
+
+      <rect class="tz-inner" x="279" y="48" width="242" height="208" rx="12"/>
+      <text class="tz-label" x="400" y="68" text-anchor="middle" font-size="9.8" font-weight="600">2. SlimQwen 两步流水</text>
+
+      <rect class="tz-node" x="289" y="82" width="222" height="44" rx="6"/>
+      <text class="tz-label" x="400" y="100" text-anchor="middle" font-size="9.0" font-weight="600">① 校准画像 + 2–3 段渐进裁减</text>
+      <text class="tz-sub" x="400" y="117" text-anchor="middle" font-size="8.2">按频次/路由/范数防休克</text>
+
+      <path class="tz-edge-op" d="M 400 126 L 400 137" marker-end="url(#j20f1-zh-arr-op)"/>
+
+      <rect class="tz-op" x="289" y="139" width="222" height="44" rx="6"/>
+      <text class="tz-op-text" x="400" y="157" text-anchor="middle" font-size="9.0" font-weight="600">② REAP 直剪 vs 部分保留合并</text>
+      <text class="tz-sub" x="400" y="174" text-anchor="middle" font-size="8.2">按需合并后以 KL+LM 蒸馏修复</text>
+
+      <path class="tz-edge-op" d="M 400 183 L 400 194" marker-end="url(#j20f1-zh-arr-op)"/>
+
+      <rect class="tz-node" x="289" y="196" width="222" height="44" rx="6"/>
+      <text class="tz-label" x="400" y="214" text-anchor="middle" font-size="9.0" font-weight="600">Qwen3-Next 80A3B → 23A2B</text>
+      <text class="tz-mono" x="400" y="231" text-anchor="middle" font-size="8.2">代码与数学长尾由蒸馏拉回</text>
+
+      <rect class="tz-inner" x="534" y="48" width="242" height="208" rx="12"/>
+      <text class="tz-label" x="655" y="68" text-anchor="middle" font-size="9.8" font-weight="600">3. 向下剪枝 vs. 向上扩参</text>
+
+      <rect class="tz-op" x="544" y="82" width="222" height="46" rx="6"/>
+      <text class="tz-op-text" x="655" y="100" text-anchor="middle" font-size="9.1" font-weight="600">向下剪枝 (SlimQwen)</text>
+      <text class="tz-sub" x="655" y="118" text-anchor="middle" font-size="8.3">适配端侧 / 单机 / 低并发</text>
+
+      <rect class="tz-node" x="544" y="138" width="222" height="46" rx="6"/>
+      <text class="tz-label" x="655" y="156" text-anchor="middle" font-size="9.1" font-weight="600">向上扩参 (WSM / KITE)</text>
+      <text class="tz-sub" x="655" y="174" text-anchor="middle" font-size="8.3">冻结扩宽或合并 · 省 21–25% 算力</text>
+
+      <rect class="tz-warn" x="544" y="194" width="222" height="46" rx="6"/>
+      <text class="tz-warn-text" x="655" y="212" text-anchor="middle" font-size="9.1" font-weight="600">垂域切分注意通用退化</text>
+      <text class="tz-sub" x="655" y="230" text-anchor="middle" font-size="8.3">保留共享/推理核心再微调</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 1</strong>：MoE 静态剪枝与工作集上限（B=16: 128→98 池 81.1→71.6 vs B=4096 饱和）、死专家红利、SlimQwen 两步渐进裁减与部分保留合并 / REAP + KL+LM 修复，及与 WSM/KITE 反向扩参对照。</figcaption>
+</figure>
+
+<h3 id="zh-s2-1">2.1 第一步：校准画像与 2–3 阶段渐进缩减<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>动手剪枝时绝不能一刀直接切掉 70% 容量。SlimQwen 先拿一批覆盖目标能力分布的代表性校准语料跑前向传播，综合<strong>激活频次、路由权重均值与输出范数贡献</strong>给全部路由专家排序，随后分 2 到 3 个阶段渐进缩减深度、宽度或专家数（每阶段间穿插短恢复步），避免一次性暴砍引发路由休克。</p>
+
+<h3 id="zh-s2-2">2.2 第二步：<code>REAP</code> 单步剪枝 vs. 部分保留合并（Partial-Preservation Merging）<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>拿到待裁专家清单后，在“直接丢掉”和“融合进幸存者”之间存在一条精细边界：</p>
+
+<p><strong><code>REAP</code> 单步剪枝为何优于无补训合并</strong>：<code>REAP</code>（Lasby et al., <a href="https://arxiv.org/abs/2510.13999" target="_blank" rel="noopener">arXiv:2510.13999</a>）论证了在<strong>不做后续恢复训练（One-Shot Compression）</strong>的前提下，按输出加权激活范数做结构化直接剪枝往往优于强行平均合并多个专家，因为未经适配地平均两套分化子空间会同时弄糊两个专家的特征表示。</p>
+
+<p><strong>SlimQwen 的部分保留合并</strong>：在确定要接续补训修复的前提下，SlimQwen 采用了折中方案——把排名靠前的核心主力专家原样锁死不动（避免稀释主力能力），只把拟被裁剪的冷门专家权重按相似度加权融进最相近的幸存邻居里，为接下来的蒸馏恢复提供一个平滑起点。工程实践也观察到，采用 Sigmoid 门控的模型往往比强耦合 Softmax 门控对专家合并更宽容，但不管采用哪种激活函数，<strong>只要经过合并都必须跟进补训恢复</strong>。</p>
+
+<hr>
+
+<h2 id="zh-s3">3. 联合蒸馏修复配方、垂域压缩与双向模型演进对照<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>决定剪瘦后的 MoE 能不能把智力完整追回来，靠的是补训（Healing）阶段的损失函数与超参手术。</p>
+
+<h3 id="zh-s3-1">3.1 联合损失公式与三组修复设定<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<p>如果只拿普通交叉熵（CE）硬标签续训，恢复速度极慢，因为每个位置只给一个 0/1 独热信号，幸存专家必须重新摸索全词表概率地形；反过来如果只用纯 KL 散度对齐原模型，SlimQwen 消融表明模型在知识密集型任务上容易丢掉准确事实锚点。</p>
+
+<p>因此标准修复配方把未剪枝的 80A3B 完整模型冻结作为 Teacher，把剪瘦后的 23A2B 模型作为 Student，采用 <strong>真实语料语言建模损失 + 教师软分布 KL 散度</strong> 的联合目标，并叠加多词元预测（MTP）蒸馏：</p>
+
+<p>$$\mathcal{L}_{\text{heal}} = (1 - \alpha)\,\mathcal{L}_{\text{CE}}(y,\, p_{\text{student}}) + \alpha\,\mathrm{KL}\big(p_{\text{teacher}} \,\|\, p_{\text{student}}\big)$$</p>
+
+<p>在相同总训练算力预算下，SlimQwen 实测证明“从大 MoE 渐进剪枝 + 联合蒸馏修复”的最终基准表现显著高于从零开始预训练同尺寸的 23A2B 小模型。具体落地靠三组操作守住稳态：</p>
+
+<ol>
+  <li><strong>高质量退火数据（1%–5%）</strong>：跳过早期脏爬取语料，直接选用原预训练总量的 1%–5% 精选代码、数学、教科书与高质问答（10T–15T 底座上约数十 B 至数百 B tokens）。</li>
+  <li><strong>退火级学习率与快速重暖</strong>：峰值学习率压到原预训练峰值的 1/5 至 1/3，经过极短 Warmup 适应维度变化后直接走 Cosine 或线性衰减归零（D2Z）。</li>
+  <li><strong>路由器结构手术</strong>：删除被裁专家对应的门控权重行，将幸存专家的 Loss-Free 偏置清零或重新开启更新，并<strong>全程放开 Router 训练</strong>以平滑接管原冷专家流量。</li>
+</ol>
+
+<p>当原始 80B Teacher 显存装不下时，工程上会先对校准集离线缓存 Teacher 的稀疏 <code>top-logits</code> 再流式喂给 Student 训练；若进入后训练推理能力恢复期，还可切换为 On-Policy 反向 KL 蒸馏（见《<a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh">On-Policy 蒸馏为什么 1 条样本就能生效：反向 KL 动力学、MOPD 与失效边界</a>》）。</p>
+
+<h3 id="zh-s3-2">3.2 垂域极低成本剪枝，以及与 <code>WSM / KITE</code> 扩参合并的对照<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
+
+<p>对于只需要代码、医疗或单一语种能力的团队，垂直领域定向剪枝的代价还能再降几个数量级：先拿目标领域语料统计专家激活，直接裁掉完全闲置的跨语种或文科冷专家；再用原 70B/80B 教师模型合成几万到几十万条领域样本，跑一轮几百 M 至几 B tokens 的领域续训与联合蒸馏即可（显存极紧时，高秩 LoRA 配合放开全量 Router 参数也能几乎无损救回精度）。</p>
+
+<p>对照《<a href="../model-merging-and-moe-upcycling-economics/?lang=zh">不从头预训练怎么扩能力：模型合并（WSM、Shadow-FT、C2M3）与 Upcycling / KITE 经济学</a>》里的<strong>分支合并与扩容</strong>，静态剪枝刚好处于同一组容量调整操作的两端：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>演进方向</th><th>代表方法</th><th>核心操作与机制</th><th>典型适用场景与关键约束</th></tr></thead>
+    <tbody>
+      <tr><td><strong>向下裁减（做瘦）</strong></td><td><code>SlimQwen</code> / <code>REAP</code></td><td>渐进裁除死专家 + 部分保留合并 + KL/LM 联合修复</td><td>端侧或单机部署；严禁不补训硬切或忽略 Router 手术</td></tr>
+      <tr><td><strong>同尺度合并（融合）</strong></td><td><code>WSM</code> / <code>Shadow-FT</code> / <code>C2M3</code></td><td>轨迹均值省退火、Base 增量嫁接或置换对齐合并</td><td>多技能分支合体；<code>C2M3</code> 合并后严禁再次微调</td></tr>
+      <tr><td><strong>向上扩参（做大）</strong></td><td><code>Upcycling</code> / <code>KITE</code></td><td>旧底座复制扩容或 KV 不变稀疏扩参（67B SST）</td><td>在不重头预训下拔高上限；需警惕推理态常驻体积膨胀税</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="zh-s4">4. 代码验证：工作集收缩、渐进剪枝曲线与 <code>L_heal</code> 梯度混合<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>下面这段独立 Python 脚本核验三项计算：第一，低并发 <code>B = 16</code>（128 次抽取）与高并发 <code>B = 4096</code> 下 128 专家池缩至 98 专家池的期望读取数（81.1 降至 71.6 vs. 双双打满 100%）；第二，分 3 阶段渐进裁减（80B -&gt; 52B -&gt; 35B -&gt; 23B）每步保持可控容量落差；第三，玩具交叉熵 + 前向 KL 联合修复目标 <code>L_heal</code> 对学生 logits 的连续梯度混合。</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">expected_experts</span>(pool_size: <span class="tok-bi">int</span>, draws: <span class="tok-bi">int</span>) -&gt; <span class="tok-bi">float</span>:
+    <span class="tok-kw">return</span> pool_size * (<span class="tok-num">1.0</span> - (<span class="tok-num">1.0</span> - <span class="tok-num">1.0</span> / pool_size) ** draws)
+
+
+<span class="tok-kw">for</span> bsz <span class="tok-kw">in</span> (<span class="tok-num">16</span>, <span class="tok-num">4096</span>):
+    draws = bsz * <span class="tok-num">8</span>
+    u128 = expected_experts(<span class="tok-num">128</span>, draws)
+    u98 = expected_experts(<span class="tok-num">98</span>, draws)
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;B={bsz:4d} ({draws:5d} draws): 128-&gt;{u128:.1f}, &quot;</span>
+          f<span class="tok-str">&quot;98-&gt;{u98:.1f}&quot;</span>)
+
+stages = [<span class="tok-num">80</span>, <span class="tok-num">52</span>, <span class="tok-num">35</span>, <span class="tok-num">23</span>]
+ratios = [stages[i + <span class="tok-num">1</span>] / stages[i] <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-bi">len</span>(stages) - <span class="tok-num">1</span>)]
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;3-stage retention:&quot;</span>, [<span class="tok-bi">round</span>(r, <span class="tok-num">3</span>) <span class="tok-kw">for</span> r <span class="tok-kw">in</span> ratios],
+      f<span class="tok-str">&quot;vs one-shot={23/80:.3f}&quot;</span>)
+
+<span class="tok-com"># Joint healing gradient check: (1-a)*(p_s - y) + a*(p_s - p_t)</span>
+p_t = <span class="tok-bi">np</span>.array([<span class="tok-num">0.65</span>, <span class="tok-num">0.25</span>, <span class="tok-num">0.10</span>])
+p_s = <span class="tok-bi">np</span>.array([<span class="tok-num">0.40</span>, <span class="tok-num">0.40</span>, <span class="tok-num">0.20</span>])
+y_oh = <span class="tok-bi">np</span>.array([<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>])
+<span class="tok-kw">for</span> alpha <span class="tok-kw">in</span> (<span class="tok-num">0.0</span>, <span class="tok-num">0.5</span>, <span class="tok-num">1.0</span>):
+    grad = (<span class="tok-num">1.0</span> - alpha) * (p_s - y_oh) + alpha * (p_s - p_t)
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;alpha={alpha:.1f}: grad={np.round(grad, 3)}&quot;</span>)</code></pre>
+</div>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Shengkun Tang, Zekun Wang, Bo Zheng, Liangyu Wang, Rui Men, Siqi Zhang, Xiulong Yuan, Zihan Qiu, Zhiqiang Shen, and Dayiheng Liu, <em>SlimQwen: Exploring the Pruning and Distillation in Large MoE Model Pre-training</em>, <a href="https://arxiv.org/abs/2605.08738" target="_blank" rel="noopener">arXiv:2605.08738</a> (2026).</li>
+  <li>Mike Lasby et al., <em>REAP the Experts: Why Pruning Prevails for One-Shot MoE Compression</em>, <a href="https://arxiv.org/abs/2510.13999" target="_blank" rel="noopener">arXiv:2510.13999</a> (2025).</li>
+  <li>Sharath Turuvekere Sreenivas et al., <em>LLM Pruning and Distillation in Practice: The Minitron Approach</em>, <a href="https://arxiv.org/abs/2408.11796" target="_blank" rel="noopener">arXiv:2408.11796</a> (2024).</li>
+  <li>Jonathan Frankle and Michael Carbin, <em>The Lottery Ticket Hypothesis: Finding Sparse, Trainable Neural Networks</em>, ICLR 2019, <a href="https://arxiv.org/abs/1803.03635" target="_blank" rel="noopener">arXiv:1803.03635</a>.</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>On large multi-node clusters, <code>EPLB</code> replica placement and <code>DeepEP</code> dual-microbatch pipelining hide routing skew and <code>All-to-All</code> network latency behind dense compute (see <a href="../moe-expert-parallelism-deepep-eplb-and-sol/">Fine-Grained MoE Throughput Cliffs: DeepEP Dispatch, EPLB Rebalancing, and Top-K Granularity</a>). Once a frontier MoE must fit onto an edge workstation, a single node, or a bandwidth-limited vertical cluster, however, cross-node communication can no longer be hidden and raw parameter count hits the VRAM ceiling.</p>
+
+<p>At that point teams face a stark design fork: keep all weights intact via lossless hot/cold caching, or permanently shrink the expert pool with structural pruning. And why does pruning an 80B MoE down to 23B consistently beat training the compact 23B architecture from scratch under the same compute budget?</p>
+
+<hr>
+
+<h2 id="en-s1">1. Lossless Caching Limits and Why Dead Experts Turn Pruning Into a Win<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>First bound how much HBM bandwidth shrinking an expert pool actually saves during serving. With 128 HBM-resident experts at low-batch decode (<code>B = 16</code>, Top-8 = 128 independent draws per layer), uniform routing loads:</p>
+
+<p>$$\mathbb{E}[\text{distinct experts}] = 128 \times \left[1 - \left(1 - \frac{1}{128}\right)^{128}\right] \approx 81.1$$</p>
+
+<p>If domain skew or working-set clamping confines those 128 draws inside 98 active experts, expected HBM loads edge down to $98 \times (1 - (97/98)^{128}) \approx 71.6$. Push batch concurrency to <code>B = 4096</code> (32,768 draws), however, and both 98- and 128-expert pools hit 100% utilization—shrinking the pool saves zero memory bandwidth while piling more tokens onto fewer ranks.</p>
+
+<p>This splits practical deployment into three distinct regimes:</p>
+
+<ol>
+  <li><strong>Lossless runtime caching (exact math preserved)</strong>: <code>KTransformers</code> and <code>llama.cpp</code> pin hot experts in VRAM and offload 4-bit cold experts to host RAM with identical router outputs (see <a href="../consumer-ddr5-offload-and-hybrid-moe-serving/">Consumer DDR5 Offload and Hybrid MoE Serving</a>).</li>
+  <li><strong>Unhealed runtime dropping (breaks tail domains)</strong>: Silently masking cold or uncached experts without recovery looks passable in casual chat, yet fails abruptly on coding, math derivations, or rare factual queries whenever the needed specialist is dropped.</li>
+  <li><strong>Structured static pruning + healing distillation (<code>SlimQwen</code> path)</strong>: Permanently remove low-utility experts and redundant capacity offline, then run joint distillation healing to restore routing boundaries and factual recall.</li>
+</ol>
+
+<p>Why does starting from a pretrained 80B MoE and pruning down beat training a 23B MoE from scratch at equal compute? The answer lies in <strong>dead or overly specialized experts produced during large-scale pretraining</strong>.</p>
+
+<p>Even with Aux-Loss or Loss-Free balancing enabled, pretraining across trillions of tokens in a wide expert pool acts like drawing from a richer initialization lottery: a non-trivial subset of experts ends up under-utilized, hyper-specialized to narrow crawl patterns, or effectively inactive under downstream inference distributions. Trimming 70%–80% of low-contribution parameters (or redundant upper capacity) therefore yields a nearly free capacity cut—<em>provided</em> calibration and healing repair residual scale shifts. Unlike the classic Lottery Ticket Hypothesis (<code>LTH</code>, Frankle &amp; Carbin, ICLR 2019), which isolates unstructured sparse masks via Iterative Magnitude Pruning and rewinds weights to $W_0$ or $W_k$ (costly to train and unfriendly to Tensor Cores), structured MoE pruning inherits converged parent weights, dense soft-logit supervision, and whole-expert layouts suited directly to Grouped-GEMM kernels.</p>
+
+<hr>
+
+<h2 id="en-s2">2. SlimQwen Two-Step Pruning: Progressive Reduction, REAP, and Merging<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Open-source experiments attempting aggressive one-shot cuts—such as chopping a 70B MoE under 8B without recovery—consistently collapsed: unhealed pruning miscalibrates router logits, breaks layerwise residual magnitudes, and punches holes in factual recall. <strong>SlimQwen</strong> (Tang et al., <a href="https://arxiv.org/abs/2605.08738" target="_blank" rel="noopener">arXiv:2605.08738</a>) demonstrates a reliable two-step pipeline that compresses <code>Qwen3-Next-80A3B</code> down to <code>23A2B</code>. <strong>Figure 1</strong> summarizes the working-set bounds, two-step pruning pipeline, and directional comparison with upcycling:</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 280" role="img" aria-label="Left: Working-Set Limits; Center: SlimQwen Two-Step Pipeline; Right: Pruning vs. WSM/KITE">
+      <defs>
+      <marker id="j20f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j20f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j20f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j20f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j20f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="256" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="10.8" font-weight="600">Left: Working-Set Limits; Center: SlimQwen Two-Step Pipeline; Right: Pruning vs. WSM/KITE</text>
+
+      <rect class="tz-inner" x="24" y="48" width="242" height="208" rx="12"/>
+      <text class="tz-label" x="145" y="68" text-anchor="middle" font-size="9.8" font-weight="600">1. Pool Bounds &amp; Dead Experts</text>
+
+      <rect class="tz-node" x="34" y="82" width="222" height="72" rx="6"/>
+      <text class="tz-label" x="145" y="102" text-anchor="middle" font-size="9.2" font-weight="600">B=16 Top-8 (128 vs. 98)</text>
+      <text class="tz-mono" x="145" y="121" text-anchor="middle" font-size="8.6">81.1 -&gt; 71.6 experts/step</text>
+      <text class="tz-sub" x="145" y="140" text-anchor="middle" font-size="8.3">B=4096 saturates 100% of both</text>
+
+      <rect class="tz-op" x="34" y="166" width="222" height="72" rx="6"/>
+      <text class="tz-op-text" x="145" y="192" text-anchor="middle" font-size="9.2" font-weight="600">Dead Experts Beat From-Scratch</text>
+      <text class="tz-sub" x="145" y="216" text-anchor="middle" font-size="8.4">Inherits converged core + logits</text>
+
+      <rect class="tz-inner" x="279" y="48" width="242" height="208" rx="12"/>
+      <text class="tz-label" x="400" y="68" text-anchor="middle" font-size="9.8" font-weight="600">2. SlimQwen Two-Step Flow</text>
+
+      <rect class="tz-node" x="289" y="82" width="222" height="44" rx="6"/>
+      <text class="tz-label" x="400" y="100" text-anchor="middle" font-size="9.0" font-weight="600">1. Profile + 2-3 Stage Trim</text>
+      <text class="tz-sub" x="400" y="117" text-anchor="middle" font-size="8.2">Freq/weight/norm; avoids shock</text>
+
+      <path class="tz-edge-op" d="M 400 126 L 400 137" marker-end="url(#j20f1-en-arr-op)"/>
+
+      <rect class="tz-op" x="289" y="139" width="222" height="44" rx="6"/>
+      <text class="tz-op-text" x="400" y="157" text-anchor="middle" font-size="9.0" font-weight="600">2. REAP vs. Partial-Pres. Merge</text>
+      <text class="tz-sub" x="400" y="174" text-anchor="middle" font-size="8.2">Healed by Teacher KL + LM loss</text>
+
+      <path class="tz-edge-op" d="M 400 183 L 400 194" marker-end="url(#j20f1-en-arr-op)"/>
+
+      <rect class="tz-node" x="289" y="196" width="222" height="44" rx="6"/>
+      <text class="tz-label" x="400" y="214" text-anchor="middle" font-size="9.0" font-weight="600">Qwen3-Next 80A3B -&gt; 23A2B</text>
+      <text class="tz-mono" x="400" y="231" text-anchor="middle" font-size="8.2">Recovers code &amp; math recall</text>
+
+      <rect class="tz-inner" x="534" y="48" width="242" height="208" rx="12"/>
+      <text class="tz-label" x="655" y="68" text-anchor="middle" font-size="9.8" font-weight="600">3. Prune Down vs. Scale Up</text>
+
+      <rect class="tz-op" x="544" y="82" width="222" height="46" rx="6"/>
+      <text class="tz-op-text" x="655" y="100" text-anchor="middle" font-size="9.1" font-weight="600">Prune Down (SlimQwen)</text>
+      <text class="tz-sub" x="655" y="118" text-anchor="middle" font-size="8.3">Edge, single-node &amp; domain host</text>
+
+      <rect class="tz-node" x="544" y="138" width="222" height="46" rx="6"/>
+      <text class="tz-label" x="655" y="156" text-anchor="middle" font-size="9.1" font-weight="600">Expand Up (WSM / KITE)</text>
+      <text class="tz-sub" x="655" y="174" text-anchor="middle" font-size="8.3">Freeze/merge saves 21%-25% cost</text>
+
+      <rect class="tz-warn" x="544" y="194" width="222" height="46" rx="6"/>
+      <text class="tz-warn-text" x="655" y="212" text-anchor="middle" font-size="9.1" font-weight="600">Vertical Cuts Guard Reasoning</text>
+      <text class="tz-sub" x="655" y="230" text-anchor="middle" font-size="8.3">Retain shared/math core + heal</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Static MoE pruning and working-set bounds (B=16: 128->98 cuts 81.1->71.6 vs. B=4096 saturation), dead-expert lottery gains, SlimQwen 2-step reduction with Partial-Preservation Merging / REAP + KL+LM healing, and WSM/KITE contrast.</figcaption>
+</figure>
+
+<h3 id="en-s2-1">2.1 Step 1: Calibration Profiling and 2–3 Stage Progressive Reduction<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>Rather than slicing 70% of capacity in a single shot, SlimQwen runs calibration forward passes over representative corpora, ranking experts by activation frequency, routing weights, and output-norm contribution. It then trims depth, width, and expert counts across 2 to 3 progressive stages (interleaved with brief recovery steps) to avoid routing shock.</p>
+
+<h3 id="en-s2-2">2.2 Step 2: <code>REAP</code> One-Shot Pruning vs. Partial-Preservation Merging<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Once low-utility experts are identified, how they are removed depends on whether healing follows:</p>
+
+<p><strong>Why naive merging hurts one-shot compression (<code>REAP</code>)</strong>: In <em>REAP the Experts</em> (Lasby et al., <a href="https://arxiv.org/abs/2510.13999" target="_blank" rel="noopener">arXiv:2510.13999</a>), authors show that for <em>one-shot</em> compression without post-pruning retraining, weighted activation-norm pruning beats naive expert merging because averaging distinct subspaces without adaptation blurs both experts' representations.</p>
+
+<p><strong>SlimQwen Partial-Preservation Merging</strong>: Because SlimQwen follows pruning with healing distillation, it keeps dominant core experts intact (preventing capability dilution) and folds pruned cold experts into their closest surviving neighbors via weighted similarity to create a smoother starting point for recovery. Practitioners also observe that Sigmoid routers tolerate expert merging better than tightly coupled Softmax gates, though healing remains mandatory for both.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Joint Healing Distillation, Vertical Pruning, and <code>WSM / KITE</code> Contrast<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>The decisive factor determining whether pruned capacity recovers is the healing objective and schedule.</p>
+
+<h3 id="en-s3-1">3.1 Joint KL + LM Healing Loss and Three Practical Settings<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<p>Ordinary cross-entropy (CE) alone recovers slowly because 0/1 hard labels force surviving experts to re-learn full-vocabulary probabilities from scratch, while SlimQwen verified that pure KL distillation without ground-truth LM loss erodes factual accuracy. Freezing the unpruned <code>80A3B</code> parent as Teacher and training the pruned <code>23A2B</code> child under a joint objective plus Multi-Token Prediction (MTP) distillation restores both coordination and facts:</p>
+
+<p>$$\mathcal{L}_{\text{heal}} = (1 - \alpha)\,\mathcal{L}_{\text{CE}}(y,\, p_{\text{student}}) + \alpha\,\mathrm{KL}\big(p_{\text{teacher}} \,\|\, p_{\text{student}}\big)$$</p>
+
+<p>Three settings drive reliable recovery under matched compute budgets:</p>
+
+<ol>
+  <li><strong>Curated annealing corpus (1%–5%)</strong>: Skip noisy early crawl mixes and heal on 1%–5% of original pretraining tokens drawn from high-quality code, math, textbooks, and QA (tens to hundreds of billions of tokens on a 10T–15T base).</li>
+  <li><strong>Reduced LR with fast re-warmup and D2Z</strong>: Set peak learning rate to 1/5–1/3 of pretraining peak with a brief warmup for resized dimensions, followed by cosine or linear decay to zero (D2Z).</li>
+  <li><strong>Router surgery and unfrozen routing</strong>: Delete pruned router rows, reset Loss-Free biases to zero (or re-enable bias updates), and keep router weights unfrozen so surviving experts absorb reassigned tokens.</li>
+</ol>
+
+<p>When an 80B parent strains single-node VRAM, teams pre-cache sparse teacher <code>top-logits</code> over the calibration corpus and stream them offline; for post-training reasoning recovery, switch to On-Policy Reverse-KL distillation (<a href="../on-policy-distillation-rkl-and-failure-modes/">Why On-Policy Distillation Works From a Single Prompt: Reverse KL Dynamics, MOPD, and Failure Modes</a>).</p>
+
+<h3 id="en-s3-2">3.2 Vertical-Domain Economics and Symmetry with <code>WSM / KITE</code><a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<p>For small teams serving only code, medical text, or a single language, vertical-domain pruning slashes costs by orders of magnitude: profile activations on domain data to strip unused cross-lingual or unrelated experts, synthesize tens to hundreds of thousands of domain examples from the 70B/80B parent, and run a few hundred million to a few billion healing tokens (using high-rank LoRA plus an unfrozen router when VRAM is tight).</p>
+
+<p>Static pruning sits directly opposite the branch-merging and expansion levers in <a href="../model-merging-and-moe-upcycling-economics/">Expanding Capabilities Without Pretraining From Scratch: Model Merging (WSM, Shadow-FT, C2M3) and Upcycling / KITE Economics</a>:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Scaling Direction</th><th>Representative Methods</th><th>Core Mechanism</th><th>Best Fit &amp; Key Guardrail</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Scale Down (Prune)</strong></td><td><code>SlimQwen</code> / <code>REAP</code></td><td>Progressive dead-expert trimming + Partial-Preservation Merging + KL/LM healing</td><td>Edge &amp; single-node serving; never skip healing or freeze routers</td></tr>
+      <tr><td><strong>Same-Scale Merge</strong></td><td><code>WSM</code> / <code>Shadow-FT</code> / <code>C2M3</code></td><td>Trajectory averaging, Base-delta grafting, or permutation alignment</td><td>Combining specialized branches; never fine-tune after <code>C2M3</code></td></tr>
+      <tr><td><strong>Scale Up (Expand)</strong></td><td><code>Upcycling</code> / <code>KITE</code></td><td>Replicating/expanding parent checkpoints or KV-invariant <code>67B SST</code></td><td>Raising capability without full pretraining; watch permanent serving footprint</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="en-s4">4. Executable Check: Working-Set Shrinkage, Progressive Schedule, and <code>L_heal</code><a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>The runnable Python script below verifies <code>B=16</code> vs. <code>B=4096</code> distinct HBM expert draws (<code>81.1</code> down to <code>71.6</code> vs. 100% saturation), contrasts a 3-stage progressive retention schedule (<code>80 -&gt; 52 -&gt; 35 -&gt; 23</code>) against a one-shot 71% cut, and checks the <code>L_heal</code> gradient blend between hard CE and teacher KL:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">expected_experts</span>(pool_size: <span class="tok-bi">int</span>, draws: <span class="tok-bi">int</span>) -&gt; <span class="tok-bi">float</span>:
+    <span class="tok-kw">return</span> pool_size * (<span class="tok-num">1.0</span> - (<span class="tok-num">1.0</span> - <span class="tok-num">1.0</span> / pool_size) ** draws)
+
+
+<span class="tok-kw">for</span> bsz <span class="tok-kw">in</span> (<span class="tok-num">16</span>, <span class="tok-num">4096</span>):
+    draws = bsz * <span class="tok-num">8</span>
+    u128 = expected_experts(<span class="tok-num">128</span>, draws)
+    u98 = expected_experts(<span class="tok-num">98</span>, draws)
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;B={bsz:4d} ({draws:5d} draws): 128-&gt;{u128:.1f}, &quot;</span>
+          f<span class="tok-str">&quot;98-&gt;{u98:.1f}&quot;</span>)
+
+stages = [<span class="tok-num">80</span>, <span class="tok-num">52</span>, <span class="tok-num">35</span>, <span class="tok-num">23</span>]
+ratios = [stages[i + <span class="tok-num">1</span>] / stages[i] <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-bi">len</span>(stages) - <span class="tok-num">1</span>)]
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;3-stage retention:&quot;</span>, [<span class="tok-bi">round</span>(r, <span class="tok-num">3</span>) <span class="tok-kw">for</span> r <span class="tok-kw">in</span> ratios],
+      f<span class="tok-str">&quot;vs one-shot={23/80:.3f}&quot;</span>)
+
+<span class="tok-com"># Joint healing gradient check: (1-a)*(p_s - y) + a*(p_s - p_t)</span>
+p_t = <span class="tok-bi">np</span>.array([<span class="tok-num">0.65</span>, <span class="tok-num">0.25</span>, <span class="tok-num">0.10</span>])
+p_s = <span class="tok-bi">np</span>.array([<span class="tok-num">0.40</span>, <span class="tok-num">0.40</span>, <span class="tok-num">0.20</span>])
+y_oh = <span class="tok-bi">np</span>.array([<span class="tok-num">1.0</span>, <span class="tok-num">0.0</span>, <span class="tok-num">0.0</span>])
+<span class="tok-kw">for</span> alpha <span class="tok-kw">in</span> (<span class="tok-num">0.0</span>, <span class="tok-num">0.5</span>, <span class="tok-num">1.0</span>):
+    grad = (<span class="tok-num">1.0</span> - alpha) * (p_s - y_oh) + alpha * (p_s - p_t)
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;alpha={alpha:.1f}: grad={np.round(grad, 3)}&quot;</span>)</code></pre>
+</div>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Shengkun Tang, Zekun Wang, Bo Zheng, Liangyu Wang, Rui Men, Siqi Zhang, Xiulong Yuan, Zihan Qiu, Zhiqiang Shen, and Dayiheng Liu, <em>SlimQwen: Exploring the Pruning and Distillation in Large MoE Model Pre-training</em>, <a href="https://arxiv.org/abs/2605.08738" target="_blank" rel="noopener">arXiv:2605.08738</a> (2026).</li>
+  <li>Mike Lasby et al., <em>REAP the Experts: Why Pruning Prevails for One-Shot MoE Compression</em>, <a href="https://arxiv.org/abs/2510.13999" target="_blank" rel="noopener">arXiv:2510.13999</a> (2025).</li>
+  <li>Sharath Turuvekere Sreenivas et al., <em>LLM Pruning and Distillation in Practice: The Minitron Approach</em>, <a href="https://arxiv.org/abs/2408.11796" target="_blank" rel="noopener">arXiv:2408.11796</a> (2024).</li>
+  <li>Jonathan Frankle and Michael Carbin, <em>The Lottery Ticket Hypothesis: Finding Sparse, Trainable Neural Networks</em>, ICLR 2019, <a href="https://arxiv.org/abs/1803.03635" target="_blank" rel="noopener">arXiv:1803.03635</a>.</li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="Sparse MoE Engineering &amp; Low-Bit Quantization" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">DeepEP, EPLB &amp; Top-K Granularity</span></a>
+    <a class="doc-pager-card is-next" href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="稀疏 MoE 实战与低比特量化" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a>
+    <a class="doc-pager-card is-next" href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a>
+  </nav>
+
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: 'MoE 静态剪枝：SlimQwen 结构化裁减、专家合并与蒸馏修复实战', en: 'Static MoE Pruning: SlimQwen Structured Reduction, Expert Merging, and Healing Distillation' };
+    var pills = { zh: 'MoE 与路由', en: 'MoE & Routing' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=MoE%20%26%20Routing&lang=zh', en: '../../?cat=handbook&topic=MoE%20%26%20Routing' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

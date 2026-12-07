@@ -1,0 +1,925 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <title>1K-to-10K GPU Async RL Infrastructure: Framework Selection, Sub-Second Weight Sync, and Horizon Drift · Feiyang Liu</title>
+  <meta name="description" content="1K-10K GPU async RL infra: verl/slime/Molt vs. RL2/openr1, Prefix-Merge vs. TITO, OverlayBD, TensorHub/Checkpoint-Engine sync, Forge V2.0 &amp; O(H^2) drift.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="1K-to-10K GPU Async RL Infrastructure: Framework Selection, Sub-Second Weight Sync, and Horizon Drift">
+  <meta property="og:description" content="1K-10K GPU async RL infra: verl/slime/Molt vs. RL2/openr1, Prefix-Merge vs. TITO, OverlayBD, TensorHub/Checkpoint-Engine sync, Forge V2.0 &amp; O(H^2) drift.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/large-scale-async-rl-training-infrastructure/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/large-scale-async-rl-training-infrastructure.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="RL">
+  <meta property="article:tag" content="RL Infrastructure">
+  <meta property="article:tag" content="Async RL">
+  <meta property="article:tag" content="Distributed Training">
+  <meta property="article:tag" content="Training &amp; RL">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="1K-to-10K GPU Async RL Infrastructure: Framework Selection, Sub-Second Weight Sync, and Horizon Drift">
+  <meta name="twitter:description" content="1K-10K GPU async RL infra: verl/slime/Molt vs. RL2/openr1, Prefix-Merge vs. TITO, OverlayBD, TensorHub/Checkpoint-Engine sync, Forge V2.0 &amp; O(H^2) drift.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/large-scale-async-rl-training-infrastructure.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/large-scale-async-rl-training-infrastructure/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "1K-to-10K GPU Async RL Infrastructure: Framework Selection, Sub-Second Weight Sync, and Horizon Drift", "alternativeHeadline": "千卡到万卡异步 RL 基础设施：框架选型、秒级同步与状态漂移", "description": "1K-10K GPU async RL stack tradeoffs: verl/slime/Molt vs. RL2/openr1, Prefix-Merge vs. TITO, OverlayBD, TensorHub/Checkpoint-Engine sync, Forge V2.0 scheduling, MiMo-V2.6 traps, and O(H^2) drift.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/large-scale-async-rl-training-infrastructure/"}, "image": ["https://zaychikliu.github.io/assets/img/og/large-scale-async-rl-training-infrastructure.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["RL", "RL Infrastructure", "Async RL", "Distributed Training"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li class="is-active"><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li class="is-active"><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Training%20%26%20RL">Training &amp; RL</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">1K-to-10K GPU Async RL Infrastructure: Framework Selection, Sub-Second Weight Sync, and Horizon Drift</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="6 min read" data-read-zh="约 7 分钟"><time datetime="2026-12-07">7 December 2026</time> · 6 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=RL" data-tag="RL">#RL</a> <a class="post-tag-pill" href="../../?tag=RL%20Infrastructure" data-tag="RL Infrastructure">#RL Infrastructure</a> <a class="post-tag-pill" href="../../?tag=Async%20RL" data-tag="Async RL">#Async RL</a> <a class="post-tag-pill" href="../../?tag=Distributed%20Training" data-tag="Distributed Training">#Distributed Training</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Maps 1K-10K GPU async RL stack tradeoffs between research simplicity (RL2/openr1) and elastic production orchestrators (verl/slime/Molt).</li>
+      <li>Contrasts Prefix-Merge vs. true TITO rollout traces, OverlayBD lazy container streaming, and sub-second TensorHub/Checkpoint-Engine weight sync.</li>
+      <li>Examines Forge V2.0 scheduling, MiMo-V2.6 production traps, and quadratic O(H^2) horizon state drift in multi-turn RL.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>按千卡到万卡规模梳理框架取舍：研究向 RL2/openr1 与生产向 verl/slime/Molt 的通信编排、动态扩缩与状态隔离边界。</li>
+      <li>对比多轮轨迹 Prefix-Merge 重算与真 TITO Token-in-Token-out、OverlayBD 惰性镜像加载，以及 TensorHub / Checkpoint-Engine 秒级权重广播。</li>
+      <li>复盘 Forge V2.0 异步调度、MiMo-V2.6 工程陷阱，以及长视野智能体随步长平方增长的 $O(H^2)$ 策略与环境状态漂移。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. RL 框架全景：重量级万卡栈 vs. 快速迭代轻量栈</a></li>
+      <li><a href="#zh-s2">2. 多轮轨迹接口与沙盒快照：TITO、Prefix Merging 与 Docker 卸载墙</a></li>
+      <li><a href="#zh-s3">3. 秒级权重同步、集群配比与 Forge V2.0 调度之争</a></li>
+      <li><a href="#zh-s4">4. 同步大 Batch 摊薄 vs. $O(H^2)$ 漂移与 MiMo-V2.6 RL 看板陷阱</a></li>
+      <li><a href="#zh-s5">5. 代码验证：长程漂移、大 Batch 摊薄与集群配比算术</a></li>
+      <li class="toc-sub"><a href="#zh-s5-1">集群架构选型底线</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. RL Framework Landscape: Heavyweight Cluster Stacks vs. Rapid-Iteration Prototypes</a></li>
+      <li><a href="#en-s2">2. Trajectory Interfaces &amp; Sandbox Snapshots: TITO, Prefix Merging, and Docker Offload</a></li>
+      <li><a href="#en-s3">3. Sub-Second Weight Sync, Cluster Ratios, and the Forge V2.0 Scheduling Debate</a></li>
+      <li><a href="#en-s4">4. Sync Tail Amortization vs. $O(H^2)$ Drift &amp; MiMo-V2.6 RL Dashboard Traps</a></li>
+      <li><a href="#en-s5">5. Executable Sanity Check: Horizon Drift, Sync Tails, and Cluster Ratios</a></li>
+      <li class="toc-sub"><a href="#en-s5-1">Infrastructure Selection Checklist</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. RL 框架全景：重量级万卡栈 vs. 快速迭代轻量栈</a></li>
+      <li><a href="#zh-s2">2. 多轮轨迹接口与沙盒快照：TITO、Prefix Merging 与 Docker 卸载墙</a></li>
+      <li><a href="#zh-s3">3. 秒级权重同步、集群配比与 Forge V2.0 调度之争</a></li>
+      <li><a href="#zh-s4">4. 同步大 Batch 摊薄 vs. $O(H^2)$ 漂移与 MiMo-V2.6 RL 看板陷阱</a></li>
+      <li><a href="#zh-s5">5. 代码验证：长程漂移、大 Batch 摊薄与集群配比算术</a></li>
+      <li class="toc-sub"><a href="#zh-s5-1">集群架构选型底线</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. RL Framework Landscape: Heavyweight Cluster Stacks vs. Rapid-Iteration Prototypes</a></li>
+      <li><a href="#en-s2">2. Trajectory Interfaces &amp; Sandbox Snapshots: TITO, Prefix Merging, and Docker Offload</a></li>
+      <li><a href="#en-s3">3. Sub-Second Weight Sync, Cluster Ratios, and the Forge V2.0 Scheduling Debate</a></li>
+      <li><a href="#en-s4">4. Sync Tail Amortization vs. $O(H^2)$ Drift &amp; MiMo-V2.6 RL Dashboard Traps</a></li>
+      <li><a href="#en-s5">5. Executable Sanity Check: Horizon Drift, Sync Tails, and Cluster Ratios</a></li>
+      <li class="toc-sub"><a href="#en-s5-1">Infrastructure Selection Checklist</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>当大模型 RL 从几张卡的数学验证题推向千卡甚至万卡的多轮仓库级 Agent 时，真正卡住实验周转率的往往不是损失函数，而是训练基础设施：<strong>权重同步一次耗时一分钟、环境快照 <code>fork</code> 比推理还慢、长尾轨迹让半个集群干等，或者看板上的 <code>prompt</code> 与 <code>infra_error</code> 指标误导整个团队把环境崩溃当成 KL 爆炸</strong>。</p>
+
+<p>策略目标与 <code>AC2</code> Critic 算法边界详见<a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh">《大模型 RL 策略配方与 Critic 回归：GRPO 变体、Replay 现实、FlashREINFORCE 与 AC2》</a>，同权重数值对齐见<a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh">《RL 训推不一致排查手册：从同权重漂移、IS 爆炸到逐比特对齐》</a>。本文完整拆解千卡到万卡 RL Infra 的工程架构。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. RL 框架全景：重量级万卡栈 vs. 快速迭代轻量栈<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>2025–2026 年的 RL 训练框架分化成了“万卡生产胶水层”与“单卡/小集群快速原型”两大阵营，错用场景几乎必然拖慢迭代。选型时不能只看功能列表是否齐全，更要盯住词表对齐接口、Data-Packing 支撑与长上下文下的调度稳定性：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>框架</th><th>技术栈与核心定位</th><th>适用规模与典型优势</th><th>主要工程短板</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>verl</code></strong></td><td>Ray + FSDP/Megatron + vLLM/SGLang</td><td>生态与基线配方最全</td><td>参数膨胀至 <code>200+</code>，早期的同步架构对全异步长尾改造偏重</td></tr>
+      <tr><td><strong><code>slime</code></strong></td><td>Megatron ↔ SGLang 薄胶水层</td><td>原生真 <code>skip_tokenizer_init</code> TITO；支持 <code>1T</code> sync/async</td><td>绑定 Megatron 生态，改动非标准模型结构继承 Megatron 复杂度</td></tr>
+      <tr><td><strong><code>Molt</code></strong></td><td>Ray + vLLM + <code>AutoModel/FSDP2</code></td><td>核心仅约 <strong><code>9K</code> LoC</strong>（<code>8.6K–9.2K</code>）；免 Megatron 训至 <code>753B/1T</code> MoE</td><td>极端硬件拓扑手工核调优需团队自补</td></tr>
+      <tr><td><strong><code>NeMo-Aligner</code></strong></td><td>NVIDIA 官方 NeMo RLHF 栈</td><td>企业级 NeMo 链路集成</td><td><strong>缺少 Data-Packing 且掩码计算冗余</strong>，实测吞吐明显慢于社区框架</td></tr>
+      <tr><td><strong><code>areal</code></strong></td><td>异步 verify/rollout 探索架构</td><td>异步理念超前、解耦干净</td><td><strong>长上下文路径 Bug 多</strong>且维护人手单薄，长文本常卡在排错期</td></tr>
+      <tr><td><strong><code>rllib</code></strong></td><td>通用多级抽象 RL 框架</td><td>传统多智能体接口齐全</td><td><strong>抽象比 <code>tianshou</code> 多出约 <code>5×</code></strong>，多轮 Generator 嵌套调试极痛苦</td></tr>
+      <tr><td><strong><code>RLite</code> / <code>RL2</code> / <code>openr1</code> / <code>SteptronOss</code></strong></td><td>轻量级、单文件或模块化原型栈</td><td><code>RL2</code>（单文件 HF/FSDP）、<code>openr1</code>（单 <code>.py</code> 核心）、<code>SteptronOss</code>（Megatron SFT/RLVR）迭代极快</td><td>面向算法快速试错与中小规模验证，不负责万卡弹性容灾</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="zh-s2">2. 多轮轨迹接口与沙盒快照：TITO、Prefix Merging 与 <code>Docker</code> 卸载墙<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>在多轮工具调用环境里，“怎么把对话喂回训练器”和“怎么切分环境快照”直接决定了训推一致性和环境并发上限。如果把这两个接口做反，不仅会出现隐蔽的梯度偏移，还会让容器重建耗时直接盖过模型前向算力：</p>
+
+<ul>
+  <li><strong>多轮 TITO vs. 单轮 <code>Prefix Tree Merging</code></strong>：重分词多轮文本会因 BPE 边界引发错位。严格栈（<code>slime</code>）保存原始 <code>token_id</code> 与间隔掩码；黑盒 Agent（<code>Forge</code> / <code>QwenGyre</code>）则用<strong>单轮 <code>str-in-token-out</code> + 前缀树合并</strong>折叠共享前缀。</li>
+  <li><strong><code>Docker</code> 静态快照 vs. <code>&gt;10s</code> 进程卸载</strong>：捕获运行中进程内存常超 <strong><code>10 秒</code></strong>；线上多等 tool 结束后配 <strong><code>ublk + OverlayBD</code></strong>（<code>io_uring</code> 面向存储按需块读，避开共享文件系统锁）快速 <code>fork</code> 静态 SWE 镜像。</li>
+</ul>
+
+<hr>
+
+<h2 id="zh-s3">3. 秒级权重同步、集群配比与 <code>Forge V2.0</code> 调度之争<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>把千亿到万亿参数推到千卡级后，训练器（Learner）与采样器（Actor）之间每一步的切换气泡、P2P 权重广播与卡池比例成为吞吐命门。一旦千亿模型每次更新还要落盘再加载，或者采样卡与训练卡配比失衡，整个千卡集群的绝大部分时间都会白白耗在同步等待上：</p>
+
+<ul>
+  <li><strong>秒级 P2P 权重同步（<code>TensorHub</code> / <code>Checkpoint-Engine</code>）</strong>：共享文件系统同步耗几十秒；<code>TensorHub</code> 借 P2P RDMA 压至 <code>50s → 1s</code>（<code>35B</code> 为 <code>0.1s</code>），<code>Checkpoint-Engine</code> 广播 1T 权重约 <strong><code>~2s</code></strong>，AWS-EFA 配 <strong><code>UCCL</code></strong>。</li>
+  <li><strong><code>DaisyRose-27B</code> 的 <code>8:1</code> 卡池配比</strong>：基于 <code>Qwen3.8-27B</code> 与 <code>Miles</code> 训 1,200 精选任务（18 天约 63,000 卡时，将 Terminal-Bench 4.1 从 <code>5.6%</code> 推至 <code>12.0%</code>），<strong><code>144</code> 张 <code>H200</code> 中 <code>128</code> 张推理、<code>16</code> 张训练（<code>8:1</code>）</strong>。</li>
+  <li><strong>去气泡三大系统</strong>：<code>ThunderSyncRL</code>（<code>COLM 2026</code>）消除 <code>49.5%</code> 空等达 <strong><code>1.90×</code></strong>（0 陈旧度）；<code>QwenGyre</code>（2.4T/700K）动态重配卡池推至 <code>58.5%</code>（<code>1.85×</code> Colocate/<code>1.78×</code> Async）；<code>REINFORCE Zero</code> 达 <strong><code>2.40×</code></strong>。</li>
+  <li><strong><code>Forge V2.0</code> 调度争议</strong>：MiniMax <code>Forge V2.0</code> 万卡跑出 <strong><code>44%</code> MFU + Bitwise 一致</strong>，靠<strong>预测工具与生成时长</strong>规避 <code>5–10s</code> <code>reshard</code>；一线争论在于是否应彻底改走<strong>统一内存池 + 免 Reshard 热切换</strong>。</li>
+</ul>
+
+<p>更深一层的分歧在于“预测时长”与“池化热切换”的可靠性边界：长程工具调用（例如沙盒编译与单元测试执行）的耗时方差极高，依赖静态预测器调度 PD 资源很容易在突发长尾下失效；而基于统一显存池与缓存亲和性的热切换虽然不需要先验时长预测，却要求推理与训练栈在底层内存分配器与并行切分图上打通更深的系统改造。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 326" role="img" aria-label="千卡到万卡异步 RL 基础设施: 配比同步、快照卫生与 O(H^2·ε) 漂移边界">
+      <defs>
+      <marker id="j12f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j12f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j12f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j12f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j12f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="302" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">千卡到万卡异步 RL 基础设施: 配比同步、快照卫生与 O(H^2·ε) 漂移边界</text>
+
+      <rect class="tz-inner" x="24" y="48" width="752" height="114" rx="12"/>
+      <text class="tz-label" x="400" y="66" text-anchor="middle" font-size="10.0" font-weight="600">1. 集群配比、秒级 P2P 权重同步与快速沙盒快照</text>
+
+      <rect class="tz-op" x="36" y="76" width="234" height="74" rx="6"/>
+      <text class="tz-op-text" x="153" y="96" text-anchor="middle" font-size="9.2" font-weight="600">DaisyRose-27B 8:1 配比</text>
+      <text class="tz-mono" x="153" y="116" text-anchor="middle" font-size="8.6">128 推理 : 16 训练 (H200)</text>
+      <text class="tz-sub" x="153" y="136" text-anchor="middle" font-size="8.5">18 天 ~63K GPU-h (5.6%→12%)</text>
+
+      <rect class="tz-op" x="283" y="76" width="234" height="74" rx="6"/>
+      <text class="tz-op-text" x="400" y="96" text-anchor="middle" font-size="9.2" font-weight="600">秒级 P2P 权重广播</text>
+      <text class="tz-mono" x="400" y="116" text-anchor="middle" font-size="8.6">TensorHub: 50s→1s (35B 0.1s)</text>
+      <text class="tz-sub" x="400" y="136" text-anchor="middle" font-size="8.5">Checkpoint-Engine: 1T ~2s</text>
+
+      <rect class="tz-warn" x="530" y="76" width="234" height="74" rx="6"/>
+      <text class="tz-warn-text" x="647" y="96" text-anchor="middle" font-size="9.2" font-weight="600">沙盒快照与接口卫生</text>
+      <text class="tz-sub" x="647" y="116" text-anchor="middle" font-size="8.5">进程卸载 &gt;10s vs ublk+OverlayBD</text>
+      <text class="tz-sub" x="647" y="136" text-anchor="middle" font-size="8.5">多轮 TITO vs 单轮 Prefix Merge</text>
+
+      <rect class="tz-inner" x="24" y="172" width="752" height="130" rx="12"/>
+      <text class="tz-label" x="400" y="190" text-anchor="middle" font-size="10.0" font-weight="600">2. 框架阵营、去气泡调度争论与 O(H^2·ε) 漂移边界</text>
+
+      <rect class="tz-node" x="36" y="200" width="234" height="90" rx="6"/>
+      <text class="tz-label" x="153" y="218" text-anchor="middle" font-size="9.2" font-weight="600">框架选型阵营</text>
+      <text class="tz-sub" x="153" y="238" text-anchor="middle" font-size="8.4">verl (200+参) · slime (TITO)</text>
+      <text class="tz-sub" x="153" y="257" text-anchor="middle" font-size="8.4">Molt (~9K LoC, 753B/1T)</text>
+      <text class="tz-sub" x="153" y="276" text-anchor="middle" font-size="8.4">轻量: RL2/openr1 · 避 Aligner</text>
+
+      <rect class="tz-op" x="283" y="200" width="234" height="90" rx="6"/>
+      <text class="tz-op-text" x="400" y="218" text-anchor="middle" font-size="9.2" font-weight="600">去气泡与 Forge V2 之争</text>
+      <text class="tz-sub" x="400" y="238" text-anchor="middle" font-size="8.4">ThunderSyncRL 1.90× (-49.5%)</text>
+      <text class="tz-sub" x="400" y="257" text-anchor="middle" font-size="8.4">QwenGyre 58.5% (1.85×/1.78×)</text>
+      <text class="tz-sub" x="400" y="276" text-anchor="middle" font-size="8.4">Forge V2: 预测 PD vs 热切池</text>
+
+      <rect class="tz-warn" x="530" y="200" width="234" height="90" rx="6"/>
+      <text class="tz-warn-text" x="647" y="218" text-anchor="middle" font-size="9.2" font-weight="600">O(H^2·ε) 与看板陷阱</text>
+      <text class="tz-sub" x="647" y="238" text-anchor="middle" font-size="8.4">H=100 放百倍 vs 100B 同步 1%</text>
+      <text class="tz-sub" x="647" y="257" text-anchor="middle" font-size="8.4">MiMo-V2.6: tool 计入 ctx_resp</text>
+      <text class="tz-sub" x="647" y="276" text-anchor="middle" font-size="8.4">infra_error=沙盒崩溃非 RL 炸</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 1</strong>：千卡到万卡异步 RL 基础设施：DaisyRose 8:1 配比（128 推理:16 训练）、TensorHub/Checkpoint-Engine 秒级 P2P 同步、ublk+OverlayBD 静态快照，以及 verl/slime/Molt 对轻量栈、ThunderSyncRL（1.90×）/ Forge V2.0 热切换之争、O(H^2·ε) 漂移与 MiMo-V2.6 看板陷阱。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s4">4. 同步大 Batch 摊薄 vs. $O(H^2)$ 漂移与 <code>MiMo-V2.6 RL</code> 看板陷阱<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>到底该不该无脑全异步？控制论界线和公开集群监控给出了硬约束：异步能把采样器铺满，却会把多轮策略偏移按平方级滚大；同步零陈旧度，却容易被最后一条长尾轨迹拖住整池卡。另外，千卡集群同时跑多个沙盒环境时，只要监控口径对不齐，排查人员很容易把容器崩溃或缓存裁剪误诊成策略梯度发散：</p>
+
+<ul>
+  <li><strong>异步的二次方代价 $O(H^2\epsilon)$</strong>：在 $H$ 轮链路中设单步滞后差 $\epsilon$，第 $t$ 步边缘状态偏移达 $(t-1)\epsilon$，总分布漂移按 $\frac{H(H-1)}{2}\epsilon = O(H^2\epsilon)$ 放大。$H=1$ 可容忍高滞后，$H=100$ 则把千分之一偏差放大百倍。</li>
+  <li><strong>100B-Token 同步长尾的理论摊薄</strong>：将 $10^8$ 单元分给 $10^4$ 个 worker（每 worker $10^4$ 单元），单条 <code>100×</code> 慢尾仅增 ~1% 理论气泡；但 $10^8$ 条装不进显存且撞破 Critical Batch Size，而 <code>16–64</code> 条小 Batch 会被慢尾拖垮。</li>
+  <li><strong><code>MiMo-V2.6 RL</code> 直播看板的三处口径陷阱</strong>：小米公开 <code>MiMo-V2.6</code>（<code>1,568 prompts × 16 rollouts</code>、约 <code>2B tokens/step</code>、估算约 <code>1,000 GB300 GPUs</code>）直播仪表盘时，曾引发诸多误读：</li>
+</ul>
+
+<ol>
+  <li><strong>为何 <code>ctx_response_length = 103k</code> 而 <code>prompt = 4k</code></strong>：因为统计只把用户 query 算作 <code>prompt</code>，在计算总上下文长度时把 <strong><code>tool result</code> 归入了 <code>response</code></strong>（而单次 <code>response length</code> 仅算单轮推理输出）；</li>
+  <li><strong>为什么 <code>prompt</code> 偏少</strong>：平台未把命中的 <strong><code>cache</code></strong> 重复计入输入指标；</li>
+  <li><strong><code>infra_error</code> 不是 RL 爆炸</strong>：该指标反映的是 <strong>沙盒/环境故障</strong>（如 Sandbox 超时或容器崩溃），而非训推 KL 散度失控。</li>
+</ol>
+
+<p>这三条口径差异在多轮代码与安全沙盒场景里尤其关键：当一条长链请求在外部沙盒里经历数十轮工具往返后，单次模型吐字可能只有一两千 token，但累计进上下文的工具输出却撑到十万以上；如果在定位故障时不先剥离环境报错与缓存口径，团队往往会在错误的超参方向上白烧数天的千卡算力。</p>
+
+<hr>
+
+<h2 id="zh-s5">5. 代码验证：长程漂移、大 Batch 摊薄与集群配比算术<a class="heading-anchor" href="#zh-s5" aria-label="复制小节链接">#</a></h2>
+
+<p>下面这段 <code>python3</code> 脚本核验本篇五组核心数字：$O(H^2\epsilon)$ 随轮次 $H=1, 10, 50, 100$ 的二次方放大、<code>100B</code> 工作单元跨 $10^4$ worker 的 <code>1.00%</code> 同步长尾上限、<code>ThunderSyncRL</code> 去气泡 <code>1.98×</code> 理论上限、<code>DaisyRose-27B</code> <code>8:1</code> GPU 配比与 <code>~63,000</code> GPU-hours 工时核对，以及 <code>MiMo-V2.6</code> 每条 Rollout 的平均规模。</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-com"># 1. Async O(H^2 * eps) horizon drift vs 100B sync tail overhead</span>
+eps = <span class="tok-num">1e-3</span>
+<span class="tok-kw">for</span> h <span class="tok-kw">in</span> (<span class="tok-num">1</span>, <span class="tok-num">10</span>, <span class="tok-num">50</span>, <span class="tok-num">100</span>):
+    bound = <span class="tok-num">0.5</span> * h * (h - <span class="tok-num">1</span>) * eps
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Async H={h:3d}: drift&lt;= {bound:.3f}&quot;</span>)
+
+work_n, workers, tail_x = <span class="tok-num">1e8</span>, <span class="tok-num">1e4</span>, <span class="tok-num">100.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Sync tail overhead={tail_x * workers / work_n:.2%}&quot;</span>)
+
+<span class="tok-com"># 2. ThunderSyncRL ceiling &amp; DaisyRose-27B 8:1 cluster arithmetic</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;ThunderSync ceiling={1.0 / (1.0 - 0.495):.2f}x (1.90x)&quot;</span>)
+infer_g, train_g, days = <span class="tok-num">128</span>, <span class="tok-num">16</span>, <span class="tok-num">18</span>
+gpu_hours = (infer_g + train_g) * days * <span class="tok-num">24</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;DaisyRose ratio={infer_g // train_g}:1, GPU-h={gpu_hours}&quot;</span>)
+
+<span class="tok-com"># 3. MiMo-V2.6 step scale (1568 prompts x 16 rollouts ~= 2B tokens)</span>
+prompts, group, step_toks = <span class="tok-num">1568</span>, <span class="tok-num">16</span>, <span class="tok-num">2.0e9</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;MiMo-V2.6 rollouts/step={prompts * group}, &quot;</span>
+      f<span class="tok-str">&quot;avg toks/rollout={step_toks / (prompts * group):,.0f}&quot;</span>)</code></pre>
+</div>
+
+<p>实测输出如下：<code>Async H=1: 0.000</code>、<code>H=10: 0.045</code>、<code>H=50: 1.225</code>、<code>H=100: 4.950</code>；<code>Sync 100M-unit tail overhead=1.00%</code>；<code>ThunderSync ceiling=1.98x (meas 1.90x)</code>；<code>DaisyRose ratio=8:1, GPU-h=62208</code>（对照官方 ~63,000）；<code>MiMo-V2.6 rollouts/step=25088, avg toks/rollout=79,719</code>。</p>
+
+<h3 id="zh-s5-1">集群架构选型底线<a class="heading-anchor" href="#zh-s5-1" aria-label="复制小节链接">#</a></h3>
+
+<ol>
+  <li><strong>按团队阶段选框架</strong>：单机原型选 <code>RL2</code> / <code>openr1</code> / <code>RLite</code>；Megatron TITO 选 <code>slime</code>；免耦合训 <code>200B–1T</code> 异步 MoE 选 <code>Molt</code>（避开缺 Packing 的 <code>NeMo-Aligner</code> 与过度抽象的 <code>rllib</code>）。</li>
+  <li><strong>先砍切换与快照损耗，再开高滞后异步</strong>：把权重广播压到 <code>Checkpoint-Engine</code> / <code>TensorHub</code> 秒级水平，用 <code>ublk + OverlayBD</code> 静态快照代替 <code>&gt;10s</code> 进程卸载，优先按 <code>8:1</code> 附近算力比配足采样卡。</li>
+  <li><strong>用 $H$ 与 Batch 规模决定同步还是异步</strong>：万卡大 Batch 可用 <code>ThunderSyncRL</code> 零陈旧度重叠吃下长尾；长程 $H \ge 50$ 的 Agent 如必须开异步，务必用 <code>Forge V2.0</code> / <code>QwenGyre</code> / <code>REINFORCE Zero</code> 配合序列丢弃兜住 $O(H^2\epsilon)$ 漂移。</li>
+</ol>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>NVIDIA NeMo Team (2026). <em>Molt: Agentic-First PyTorch-Native RL Framework</em> (<a href="https://github.com/NVIDIA-NeMo/labs-molt" target="_blank" rel="noopener">NVIDIA-NeMo/labs-molt</a>) &amp; <em>NeMo-Aligner</em> (<a href="https://github.com/NVIDIA/NeMo-Aligner" target="_blank" rel="noopener">NVIDIA/NeMo-Aligner</a>).</li>
+  <li>Zhipu AI / THUDM (2025–2026). <a href="https://github.com/THUDM/slime" target="_blank" rel="noopener"><code>slime</code></a> · ByteDance Seed (2025), <a href="https://github.com/volcengine/verl" target="_blank" rel="noopener"><code>verl</code></a> · StepFun, <a href="https://github.com/stepfun-ai/SteptronOss" target="_blank" rel="noopener"><code>SteptronOss</code></a> · HuggingFace, <a href="https://github.com/OpenR1/openr1" target="_blank" rel="noopener"><code>openr1</code></a> · <a href="https://github.com/rlite-project/RLite" target="_blank" rel="noopener"><code>RLite</code></a> · <a href="https://github.com/areal-team/areal" target="_blank" rel="noopener"><code>areal</code></a>.</li>
+  <li>MiniMax AI (2026). <em>Forge</em> (<a href="https://www.minimax.io/news/forge-scalable-agent-rl-framework-and-algorithm" target="_blank" rel="noopener">minimax.io</a>) &amp; <em>Forge V2.0: 10K-GPU Agent RL for MiniMax M4</em>.</li>
+  <li>Hangoo Kang (2026). <em>ThunderSyncRL</em> (COLM 2026) · Qwen Team, <em>QwenGyre</em> · Moonshot AI, <em>Checkpoint-Engine</em>.</li>
+  <li>Zhang et al. (2026). <em>TensorHub</em> &amp; RadixArk (2026), <em>DaisyRose-27B</em>.</li>
+  <li>Xiaomi MiMo Team (2026). <em>MiMo-V2.6 RL Live Training Dashboard &amp; Technical Notes</em> (<code>1568 prompts × 16 rollouts</code>, <code>2B tokens/step</code>).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>When LLM reinforcement learning scales from a single-node math script to 1,000–10,000 GPUs running repository agents, iteration speed rarely stalls on loss equations. It stalls on systems plumbing: <strong>weight broadcasts taking a minute, container forks costing longer than tool calls, tail rollouts idling half the cluster, or dashboard metrics misread as KL divergence explosions when sandboxes crash</strong>.</p>
+
+<p>For policy updates and the <code>AC2</code> Critic comeback, see <a href="../rl-policy-recipes-critic-comeback-and-rl-infra/">LLM RL Policy Recipes and the Critic Comeback: GRPO Variants, Replay Realities, FlashREINFORCE, and AC2</a>; for same-weight bitwise alignment, see <a href="../rl-train-inference-mismatch-bitwise-tii/">Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment</a>. Below is the infrastructure blueprint from 1K to 10K GPUs.</p>
+
+<hr>
+
+<h2 id="en-s1">1. RL Framework Landscape: Heavyweight Cluster Stacks vs. Rapid-Iteration Prototypes<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Modern RL frameworks split into two camps: multi-thousand-GPU orchestration glue and lean single-file prototypes:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Framework</th><th>Stack &amp; Core Abstraction</th><th>Best-Fit Scale &amp; Strengths</th><th>Primary Engineering Friction</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>verl</code></strong></td><td>Ray + FSDP/Megatron + vLLM/SGLang</td><td>Broadest recipe library and community baselines</td><td>Bloated past <code>200+</code> config flags; early sync plumbing fights long-tail async</td></tr>
+      <tr><td><strong><code>slime</code></strong></td><td>Thin Megatron-to-SGLang glue</td><td>True <code>skip_tokenizer_init</code> TITO; scales sync/async to <code>1T</code></td><td>Inherits Megatron coupling when editing non-standard model blocks</td></tr>
+      <tr><td><strong><code>Molt</code></strong></td><td>Ray + vLLM + <code>AutoModel/FSDP2</code></td><td>Core RL loop in <strong><code>~9K</code> LoC</strong> (<code>8.6K–9.2K</code>); <code>397B–753B/1T</code> MoE without Megatron</td><td>Extreme-topology kernel tuning rests on the team</td></tr>
+      <tr><td><strong><code>NeMo-Aligner</code></strong></td><td>NVIDIA NeMo RLHF stack</td><td>Enterprise NeMo pipeline integration</td><td><strong>Lacks data-packing and carries redundant mask overhead</strong>, lagging community throughput</td></tr>
+      <tr><td><strong><code>areal</code></strong></td><td>Async verify/rollout architecture</td><td>Forward-looking decoupled async design</td><td><strong>Buggy on long contexts</strong> due to thin maintainer bandwidth</td></tr>
+      <tr><td><strong><code>rllib</code></strong></td><td>Generic multi-agent RL framework</td><td>Broad classic RL abstractions</td><td><strong><code>~5×</code> over-abstraction</strong> vs. <code>tianshou</code>; nested generators are painful to debug</td></tr>
+      <tr><td><strong><code>RLite</code> / <code>RL2</code> / <code>openr1</code> / <code>SteptronOss</code></strong></td><td>Lean / single-file / modular stacks</td><td><code>RL2</code> (single-file HF/FSDP), <code>openr1</code> (1-<code>.py</code> core), <code>SteptronOss</code> (Megatron SFT/RLVR)</td><td>Built for fast algorithm iteration, not 10K-GPU elastic fault tolerance</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="en-s2">2. Trajectory Interfaces &amp; Sandbox Snapshots: TITO, Prefix Merging, and <code>Docker</code> Offload<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Two low-level interfaces govern both train-inference parity and environment throughput in multi-turn RL:</p>
+
+<ul>
+  <li><strong>Multi-turn TITO vs. single-turn <code>Prefix Tree Merging</code></strong>: Re-tokenizing transcripts via <code>apply_chat_template</code> triggers BPE drift. Strict stacks (<code>slime</code>) store raw <code>token_id</code> lists with masks; for black-box agents (<code>Forge</code>, <code>QwenGyre</code>), <strong>single-turn <code>str-in-token-out</code> + Prefix Tree Merging</strong> avoids harness surgery.</li>
+  <li><strong><code>Docker</code> static checkpoints vs. <code>&gt;10s</code> offload</strong>: Capturing full live process memory routinely stalls <strong><code>&gt;10 seconds</code></strong>; waiting until tool completion and forking static snapshots via <strong><code>ublk + OverlayBD</code></strong> (<code>io_uring</code> + on-demand object reads) scales smoothly for SWE containers.</li>
+</ul>
+
+<hr>
+
+<h2 id="en-s3">3. Sub-Second Weight Sync, Cluster Ratios, and the <code>Forge V2.0</code> Scheduling Debate<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>At 100B–1T parameters, weight broadcasts, rollout-to-learner GPU splits, and resharding pauses dominate cluster utilization. Staging weights to shared storage or mis-sizing the inference pool stalls half the cluster behind synchronous waits:</p>
+
+<ul>
+  <li><strong>Sub-second P2P sync (<code>TensorHub</code>, <code>Checkpoint-Engine</code>)</strong>: Staging weights on shared filesystems stalls steps for tens of seconds. P2P RDMA cuts sync from <strong><code>50s → 1s</code></strong> (separate <code>35B</code> run: <code>0.1s</code>) in <code>TensorHub</code>, <strong><code>~2s</code> at 1T</strong> in <code>Checkpoint-Engine</code>, paired with <strong><code>UCCL</code></strong> on AWS-EFA.</li>
+  <li><strong><code>DaisyRose-27B</code>'s <code>8:1</code> GPU split</strong>: Training <code>Qwen3.8-27B</code> with <code>Miles</code> (<code>1,200</code> tasks, <code>18</code> days, <code>~63k</code> GPU-h, lifting <code>Terminal-Bench 4.1</code> <code>5.6% → 12.0%</code>), RadixArk used <strong><code>128</code> H200s for inference vs. <code>16</code> for training (<code>8:1</code>)</strong>—showing rollouts dominate compute.</li>
+  <li><strong>Bubble killers (<code>ThunderSyncRL</code>, <code>QwenGyre</code>, <code>REINFORCE Zero</code>)</strong>: <code>ThunderSyncRL</code> removes <code>49.5%</code> sync idle time for <strong><code>1.90×</code></strong> at 0 staleness; <code>QwenGyre</code> (<code>2.4T</code>, <code>~700K</code> <code>NL2RepoBench</code>) hits <code>58.5%</code> (<code>1.85×</code> Colocate / <code>1.78×</code> Async); <code>REINFORCE Zero</code> yields <strong><code>2.40×</code></strong> on 16 GPUs.</li>
+  <li><strong><code>Forge V2.0</code> predictive PD vs. hot-swap pools</strong>: Sustaining <strong><code>44%</code> MFU + bitwise parity</strong> at 10K GPUs, <code>Forge V2.0</code> uses <strong>predictive PD scheduling</strong> over tool/output durations to avoid <code>5–10s</code> resharding—sparking debate against <strong>unified memory pools + zero-reshard hot-swap</strong>.</li>
+</ul>
+
+<p>The deeper split between duration prediction and pooled hot-swapping comes down to variance. Long-horizon tool calls (such as sandbox builds and test suites) carry heavy execution-time variance that breaks static PD predictors under tail bursts; unified memory pools avoid duration estimation, at the cost of tighter allocator and topology-graph integration across serving and training engines.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 326" role="img" aria-label="1K-10K Async RL Infra: 8:1 Pool, Sub-Sec Sync, Frameworks &amp; O(H^2*eps) Drift">
+      <defs>
+      <marker id="j12f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j12f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j12f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j12f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j12f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="302" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">1K-10K Async RL Infra: 8:1 Pool, Sub-Sec Sync, Frameworks &amp; O(H^2*eps) Drift</text>
+
+      <rect class="tz-inner" x="24" y="48" width="752" height="114" rx="12"/>
+      <text class="tz-label" x="400" y="66" text-anchor="middle" font-size="10.0" font-weight="600">1. Cluster Ratio, Sub-Second P2P Sync &amp; Sandbox Snapshots</text>
+
+      <rect class="tz-op" x="36" y="76" width="234" height="74" rx="6"/>
+      <text class="tz-op-text" x="153" y="96" text-anchor="middle" font-size="9.2" font-weight="600">DaisyRose-27B 8:1 Pool</text>
+      <text class="tz-mono" x="153" y="116" text-anchor="middle" font-size="8.6">128 Infer : 16 Train (H200)</text>
+      <text class="tz-sub" x="153" y="136" text-anchor="middle" font-size="8.5">18d ~63K GPU-h (5.6%->12%)</text>
+
+      <rect class="tz-op" x="283" y="76" width="234" height="74" rx="6"/>
+      <text class="tz-op-text" x="400" y="96" text-anchor="middle" font-size="9.2" font-weight="600">Sub-Second P2P Sync</text>
+      <text class="tz-mono" x="400" y="116" text-anchor="middle" font-size="8.6">TensorHub: 50s->1s (35B 0.1s)</text>
+      <text class="tz-sub" x="400" y="136" text-anchor="middle" font-size="8.5">Checkpoint-Engine: 1T ~2s</text>
+
+      <rect class="tz-warn" x="530" y="76" width="234" height="74" rx="6"/>
+      <text class="tz-warn-text" x="647" y="96" text-anchor="middle" font-size="9.2" font-weight="600">Snapshots &amp; TITO</text>
+      <text class="tz-sub" x="647" y="116" text-anchor="middle" font-size="8.5">Live offload &gt;10s vs OverlayBD</text>
+      <text class="tz-sub" x="647" y="136" text-anchor="middle" font-size="8.5">Multi-turn TITO vs Prefix Merge</text>
+
+      <rect class="tz-inner" x="24" y="172" width="752" height="130" rx="12"/>
+      <text class="tz-label" x="400" y="190" text-anchor="middle" font-size="10.0" font-weight="600">2. Framework Regimes, Bubble Removal Debate &amp; Drift Traps</text>
+
+      <rect class="tz-node" x="36" y="200" width="234" height="90" rx="6"/>
+      <text class="tz-label" x="153" y="218" text-anchor="middle" font-size="9.2" font-weight="600">Framework Regimes</text>
+      <text class="tz-sub" x="153" y="238" text-anchor="middle" font-size="8.4">verl (200+ knobs) · slime (TITO)</text>
+      <text class="tz-sub" x="153" y="257" text-anchor="middle" font-size="8.4">Molt (~9K LoC, 753B/1T)</text>
+      <text class="tz-sub" x="153" y="276" text-anchor="middle" font-size="8.4">Light: RL2/openr1 · skip Aligner</text>
+
+      <rect class="tz-op" x="283" y="200" width="234" height="90" rx="6"/>
+      <text class="tz-op-text" x="400" y="218" text-anchor="middle" font-size="9.2" font-weight="600">Bubble Removal Debate</text>
+      <text class="tz-sub" x="400" y="238" text-anchor="middle" font-size="8.4">ThunderSyncRL 1.90x (-49.5%)</text>
+      <text class="tz-sub" x="400" y="257" text-anchor="middle" font-size="8.4">QwenGyre 58.5% (1.85x/1.78x)</text>
+      <text class="tz-sub" x="400" y="276" text-anchor="middle" font-size="8.4">Forge V2: Pred PD vs Hot Pool</text>
+
+      <rect class="tz-warn" x="530" y="200" width="234" height="90" rx="6"/>
+      <text class="tz-warn-text" x="647" y="218" text-anchor="middle" font-size="9.2" font-weight="600">O(H^2*eps) &amp; Metric Traps</text>
+      <text class="tz-sub" x="647" y="238" text-anchor="middle" font-size="8.4">H=100 blows 100x vs 100B 1%</text>
+      <text class="tz-sub" x="647" y="257" text-anchor="middle" font-size="8.4">MiMo-V2.6: tool in ctx_resp</text>
+      <text class="tz-sub" x="647" y="276" text-anchor="middle" font-size="8.4">infra_error = sandbox timeout</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 1</strong>: 1K–10K GPU async RL infra: DaisyRose 8:1 pool (128 infer:16 train), sub-second TensorHub/Checkpoint-Engine P2P sync, ublk+OverlayBD snapshots, verl/slime/Molt vs. RL2/openr1, ThunderSyncRL (1.90×)/Forge V2.0 debate, O(H^2·ε) drift, and MiMo-V2.6 dashboard traps.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s4">4. Sync Tail Amortization vs. $O(H^2)$ Drift &amp; <code>MiMo-V2.6 RL</code> Dashboard Traps<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>Theoretical horizon bounds and live cluster telemetry expose three non-obvious failure traps at scale:</p>
+
+<ul>
+  <li><strong>Quadratic $O(H^2\epsilon)$ occupancy drift</strong>: Over $H$ turns, per-step async TV error $\epsilon$ accumulates to $(t-1)\epsilon$ at turn $t$, bounding total drift at $\frac{H(H-1)}{2}\epsilon = O(H^2\epsilon)$. Single-turn <span class="math-paren">($H=1$)</span> tolerates lag; $H=100$ agents amplify minor drift by orders of magnitude.</li>
+  <li><strong><code>100B</code>-token sync tail reality</strong>: Across $10^8$ work units on $10^4$ workers ($10^4$ units/worker), one <code>100×</code> straggler adds just <code>1.0%</code> ideal overhead—yet $10^8$ rollouts exceed VRAM and critical batch size, while 16-to-64 prompt batches stall past <code>50%</code> idle time.</li>
+  <li><strong><code>MiMo-V2.6 RL</code> dashboard denominator traps</strong>: Publicly streaming <strong><code>MiMo-V2.6</code></strong> (<code>1,568 prompts × 16 rollouts</code>, <code>~2B tokens/step</code>, <code>~1,000 GB300 GPUs</code>) surfaced three critical telemetry caveats:</li>
+</ul>
+
+<ol>
+  <li><strong><code>ctx_response_length = 103k</code> vs. <code>prompt = 4k</code></strong>: Only user queries count as <code>prompt</code>, while <strong>tool results fold into <code>response</code></strong> for overall context length (single-turn <code>response length</code> counts only one inference output);</li>
+  <li><strong><code>cache</code> exclusion</strong>: Prefix-cached tokens are omitted from repeated input counts;</li>
+  <li><strong><code>infra_error</code> is sandbox failure, not KL blow-up</strong>: Spikes in <code>infra_error</code> track container/sandbox crashes rather than RL policy divergence.</li>
+</ol>
+
+<hr>
+
+<h2 id="en-s5">5. Executable Sanity Check: Horizon Drift, Sync Tails, and Cluster Ratios<a class="heading-anchor" href="#en-s5" aria-label="Copy section link">#</a></h2>
+
+<p>This runnable <code>python3</code> script checks quadratic $O(H^2\epsilon)$ drift across $H \in \{1, 10, 50, 100\}$, <code>100B</code>-token sync tail amortization (<code>1.00%</code>), <code>ThunderSyncRL</code>'s <code>1.98×</code> ceiling, <code>DaisyRose-27B</code>'s <code>8:1</code> GPU split and <code>62,208</code> GPU-hours (<code>~63,000</code> reported), and <code>MiMo-V2.6</code>'s per-rollout token scale.</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-com"># 1. Async O(H^2 * eps) horizon drift vs 100B sync tail overhead</span>
+eps = <span class="tok-num">1e-3</span>
+<span class="tok-kw">for</span> h <span class="tok-kw">in</span> (<span class="tok-num">1</span>, <span class="tok-num">10</span>, <span class="tok-num">50</span>, <span class="tok-num">100</span>):
+    bound = <span class="tok-num">0.5</span> * h * (h - <span class="tok-num">1</span>) * eps
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Async H={h:3d}: drift&lt;= {bound:.3f}&quot;</span>)
+
+work_n, workers, tail_x = <span class="tok-num">1e8</span>, <span class="tok-num">1e4</span>, <span class="tok-num">100.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Sync tail overhead={tail_x * workers / work_n:.2%}&quot;</span>)
+
+<span class="tok-com"># 2. ThunderSyncRL ceiling &amp; DaisyRose-27B 8:1 cluster arithmetic</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;ThunderSync ceiling={1.0 / (1.0 - 0.495):.2f}x (1.90x)&quot;</span>)
+infer_g, train_g, days = <span class="tok-num">128</span>, <span class="tok-num">16</span>, <span class="tok-num">18</span>
+gpu_hours = (infer_g + train_g) * days * <span class="tok-num">24</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;DaisyRose ratio={infer_g // train_g}:1, GPU-h={gpu_hours}&quot;</span>)
+
+<span class="tok-com"># 3. MiMo-V2.6 step scale (1568 prompts x 16 rollouts ~= 2B tokens)</span>
+prompts, group, step_toks = <span class="tok-num">1568</span>, <span class="tok-num">16</span>, <span class="tok-num">2.0e9</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;MiMo-V2.6 rollouts/step={prompts * group}, &quot;</span>
+      f<span class="tok-str">&quot;avg toks/rollout={step_toks / (prompts * group):,.0f}&quot;</span>)</code></pre>
+</div>
+
+<p>Running this script produces: <code>Async H=1: 0.000</code>, <code>H=10: 0.045</code>, <code>H=50: 1.225</code>, <code>H=100: 4.950</code>; <code>Sync 100M-unit tail overhead=1.00%</code>; <code>ThunderSync ceiling=1.98x (meas 1.90x)</code>; <code>DaisyRose ratio=8:1, GPU-h=62208</code>; and <code>MiMo-V2.6 rollouts/step=25088, avg toks/rollout=79,719</code>.</p>
+
+<h3 id="en-s5-1">Infrastructure Selection Checklist<a class="heading-anchor" href="#en-s5-1" aria-label="Copy section link">#</a></h3>
+
+<ol>
+  <li><strong>Match stack weight to team goals</strong>: Prototype fast with <code>RL2</code> / <code>openr1</code> / <code>RLite</code>; run strict multi-turn Megatron TITO on <code>slime</code>; scale <code>200B–1T</code> async MoE without Megatron coupling on <code>Molt</code> (<code>AutoModel/FSDP2</code>); skip <code>NeMo-Aligner</code> (missing packing) and <code>rllib</code> (<code>5×</code> abstraction tax).</li>
+  <li><strong>Kill sync &amp; fork bottlenecks first</strong>: Deploy <code>Checkpoint-Engine</code> / <code>TensorHub</code> P2P RDMA sync, replace <code>&gt;10s</code> process offloads with <code>ublk + OverlayBD</code> static checkpoints, and size rollout capacity around <code>~8:1</code> inference-to-train ratios on multi-turn agents.</li>
+  <li><strong>Let horizon $H$ and batch size set sync vs. async</strong>: Keep zero-staleness <code>ThunderSyncRL</code> overlap on large-batch clusters; past $H \ge 50$ async agents, bound $O(H^2\epsilon)$ drift with <code>Forge V2.0</code>, <code>QwenGyre</code>, or <code>REINFORCE Zero</code> sequence drops.</li>
+</ol>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>NVIDIA NeMo Team (2026). <em>Molt: Agentic-First PyTorch-Native RL Framework</em> (<a href="https://github.com/NVIDIA-NeMo/labs-molt" target="_blank" rel="noopener">NVIDIA-NeMo/labs-molt</a>) &amp; <em>NeMo-Aligner</em> (<a href="https://github.com/NVIDIA/NeMo-Aligner" target="_blank" rel="noopener">NVIDIA/NeMo-Aligner</a>).</li>
+  <li>Zhipu AI / THUDM (2025–2026). <a href="https://github.com/THUDM/slime" target="_blank" rel="noopener"><code>slime</code></a> · ByteDance Seed (2025), <a href="https://github.com/volcengine/verl" target="_blank" rel="noopener"><code>verl</code></a> · StepFun, <a href="https://github.com/stepfun-ai/SteptronOss" target="_blank" rel="noopener"><code>SteptronOss</code></a> · HuggingFace, <a href="https://github.com/OpenR1/openr1" target="_blank" rel="noopener"><code>openr1</code></a> · <a href="https://github.com/rlite-project/RLite" target="_blank" rel="noopener"><code>RLite</code></a> · <a href="https://github.com/areal-team/areal" target="_blank" rel="noopener"><code>areal</code></a>.</li>
+  <li>MiniMax AI (2026). <em>Forge: Scalable Agent RL Framework and Algorithm</em> (<a href="https://www.minimax.io/news/forge-scalable-agent-rl-framework-and-algorithm" target="_blank" rel="noopener">minimax.io/news/forge-scalable-agent-rl-framework-and-algorithm</a>) &amp; <em>Forge V2.0: 10K-GPU Agent RL for MiniMax M4</em>.</li>
+  <li>Hangoo Kang (2026). <em>ThunderSyncRL</em> (COLM 2026) · Alibaba Qwen Team (2026), <em>QwenGyre: Elastic RL for xLong-Horizon Agents</em> · Moonshot AI (2025), <em>Kimi K2 Checkpoint-Engine</em>.</li>
+  <li>Huaizheng Zhang et al. (2026). <em>TensorHub: Scalable and Elastic Weight Transfer for LLM RL Training</em> &amp; RadixArk (2026), <em>DaisyRose-27B: Pushing the Frontier of Post-Training Efficiency</em>.</li>
+  <li>Xiaomi MiMo Team (2026). <em>MiMo-V2.6 RL Live Training Dashboard &amp; Technical Notes</em> (<code>1568 prompts × 16 rollouts</code>, <code>2B tokens/step</code>).</li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="Post-Training, RL, SFT &amp; Model Merging" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a>
+    <a class="doc-pager-card is-next" href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="后训练、强化学习与模型合并" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a>
+    <a class="doc-pager-card is-next" href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a>
+  </nav>
+
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '千卡到万卡异步 RL 基础设施：框架选型、秒级同步与状态漂移', en: '1K-to-10K GPU Async RL Infrastructure: Framework Selection, Sub-Second Weight Sync, and Horizon Drift' };
+    var pills = { zh: '训练稳态与 RL', en: 'Training & RL' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Training%20%26%20RL&lang=zh', en: '../../?cat=handbook&topic=Training%20%26%20RL' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

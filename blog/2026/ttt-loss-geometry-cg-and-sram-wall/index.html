@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
   <title>Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall · Feiyang Liu</title>
   <meta name="description" content="Why reversing inner-loop gradient signs improves LaCT-LLM perplexity, MesaNet RLS &amp; BF16 CG divergence, and GPU vs. TPU on-chip SRAM limits.">
   <meta name="author" content="Feiyang Liu">
@@ -41,8 +41,8 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall", "alternativeHeadline": "TTT 为什么有时梯度上升反而更好：损失几何、CG 数值崩溃与 SRAM 硬件墙", "description": "Explaining why flipping inner-loop gradient signs in retrained LaCT-LLM lowers perplexity (16.19 vs. 16.43): 2x2 whiteboard erasure vs. dot-product overlap and (-eta)(-W_V) reparameterization, cached-gradient increment vs. cumulative ridge (main MesaNet fixed Lambda + CG vs. Appendix H Sherman-Morrison), LaCT C=197 weight-only ridge and independent Phonebook/frozen-W1 runs, FP32-product/BF16-ties-to-even CG false convergence, and fully materialized 3.25 MiB vs. 228 KiB SMEM.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/ttt-loss-geometry-cg-and-sram-wall/"}, "image": ["https://zaychikliu.github.io/assets/img/og/ttt-loss-geometry-cg-and-sram-wall.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["TTT", "Linear Attention", "MesaNet", "LaCT", "SRAM"]}</script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall", "alternativeHeadline": "TTT 为什么有时梯度上升反而更好：损失几何、CG 数值崩溃与 SRAM 硬件墙", "description": "Why flipped inner-loop gradients help LaCT-LLM (16.19 vs. 16.43 PPL), MesaNet ridge priors vs. CG numerical breakdown under BF16 rounding, and the 3.25 MiB vs. 228 KiB SMEM wall.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/ttt-loss-geometry-cg-and-sram-wall/"}, "image": ["https://zaychikliu.github.io/assets/img/og/ttt-loss-geometry-cg-and-sram-wall.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["TTT", "Linear Attention", "MesaNet", "LaCT", "SRAM"]}</script>
 </head>
 <body>
 <main class="page">
@@ -50,7 +50,7 @@
 
   <header class="post-head">
     <div class="post-head-top">
-      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Attention%20%26%20RoPE">Attention &amp; RoPE</a></div>
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Attention%20%26%20RoPE">Attention &amp; RoPE</a></div>
       <div class="lang-switch" role="group" aria-label="Article language">
         <button type="button" data-lang="en" aria-pressed="true">English</button>
         <button type="button" data-lang="zh" aria-pressed="false">中文</button>
@@ -375,7 +375,7 @@ H_t' &= \gamma_t H_{t-1}' + \beta_t k_t k_t^\top, \qquad B_t = \gamma_t B_{t-1} 
 
 <p>当然，这证明的是全物化缓冲放不进单 SM 的 228 KiB SMEM；实际 GPU 内核可通过分块切分（Tiling）、激活重计算与 Hopper 线程块簇 <code>DSMEM</code> 改写落盘字节。</p>
 
-<p>相比之下，Google <strong>TPU v5e 单核独占 128 MiB 统一切片 SRAM</strong>（参见 <a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh">非英伟达AI芯片版图：TPU、昇腾与云端ASIC</a>）——单核片上容量甚至大过一张 H100 全部 SM 共享内存之和，配合 JAX (<code>fwd</code>, <code>jvp</code>) 更容易整体驻留；而独立开源仓库（如 <code>nested_learning</code>）在 GPU 侧复现 <strong>Titans</strong> 时，连在 <strong><code>8×A100</code> 上训 1B 模型都直接 OOM 显存溢出</strong>（且长程检索效果一般）。即便在 TPU 上，片上空间也只是必要条件，连续矩阵乘仍会撞出 Bank Conflict，端到端吞吐也受计算通信重叠制约。</p>
+<p>相比之下，Google <strong>TPU v5e 单核独占 128 MiB 统一切片 SRAM</strong>（参见 <a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh">Google TPU 为什么适合线性注意力、却屡屡卡在动态 MoE 与 RL：128 MiB 片上空间、Ragged Paged Attention 与 XLA</a>）——单核片上容量甚至大过一张 H100 全部 SM 共享内存之和，配合 JAX (<code>fwd</code>, <code>jvp</code>) 更容易整体驻留；而独立开源仓库（如 <code>nested_learning</code>）在 GPU 侧复现 <strong>Titans</strong> 时，连在 <strong><code>8×A100</code> 上训 1B 模型都直接 OOM 显存溢出</strong>（且长程检索效果一般）。即便在 TPU 上，片上空间也只是必要条件，连续矩阵乘仍会撞出 Bank Conflict，端到端吞吐也受计算通信重叠制约。</p>
 
 <p>另一道常被低估的是<strong>二阶导数编译墙（PyTorch <code>functorch</code> vs. JAX <code>(fwd, jvp) + XLA</code>）</strong>：TTT 内循环梯度步骤本身需要被外循环求导（二阶微分）。JAX 不需要手写融合核的二阶反向算子，只需提供预定义的 <code>(fwd, jvp)</code> 对即可交给 XLA 自动融合编译；而 PyTorch 侧的 <code>functorch</code> 本质上只是 <code>autograd.grad</code> 封装，拿不到自定义融合算子（如 FlashAttention）内部隐藏的 <code>grad_fn</code>，除非借助 AOT Autograd 与 Torch FX 重写，否则在 GPU 上极难低成本跑通高阶内循环微分。</p>
 
@@ -610,7 +610,7 @@ elems = <span class="tok-num">2</span> * (dk * dh + dh * dv) + chunk * (dk + <sp
 
 <p>Introducing a preconditioning switch $\alpha \in \{0, 1\}$ keeps every algebraic limit consistent. Ablating the inverse preconditioner to the identity ($\alpha = 0, \gamma = 0, \lambda = 1$) with $g_t = -v_t$ gives non-erasing <strong>Linear Attention</strong> <span class="math-paren">($\Delta S_t^* = \eta k_t v_t^\top$)</span>; keeping $\alpha = 0$ with $0 &lt; \gamma &lt; 1, \lambda = 1$ gives <strong>Feature-Space Momentum</strong>.</p>
 
-<p>Taking the single-sample limit at $\alpha = 1$ <span class="math-paren">($s=t, \lambda \to 0$)</span> produces the normalized key $\frac{k_t}{\|k_t\|_2^2}$, which yields <strong>DeltaNet</strong> when paired with the L2 residual and <strong>KDA</strong> with a channelwise forget gate (see <a href="../beyond-rope-nope-conv-kda/">Beyond RoPE: NoPE, Short Conv, KDA, and Why 3:1 Hybrid Attention Won</a> and <a href="../linear-attention-state-rank-kdaplus-dualcp/">Why Linear Attention Stratifies State Rank: KDA Decay Traps, KDA+ Bounds, and DualCP</a>). Cumulative ridge regression with fixed $\Lambda$ gives MesaNet.</p>
+<p>Taking the single-sample limit at $\alpha = 1$ <span class="math-paren">($s=t, \lambda \to 0$)</span> produces the normalized key $\frac{k_t}{\|k_t\|_2^2}$, which yields <strong>DeltaNet</strong> when paired with the L2 residual and <strong>KDA</strong> with a channelwise forget gate (see <a href="../beyond-rope-nope-conv-kda/">Beyond RoPE: NoPE, Causal Short Convolutions, and Why 3:1 Hybrid Attention Converged</a> and <a href="../linear-attention-state-rank-kdaplus-dualcp/">Why Linear Attention Stratifies State Rank: KDA Decay Traps, KDA+ Bounds, and DualCP</a>). Cumulative ridge regression with fixed $\Lambda$ gives MesaNet.</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
@@ -667,7 +667,7 @@ elems = <span class="tok-num">2</span> * (dk * dh + dh * dv) + chunk * (dk + <sp
 
 <p><strong>Inner-Loop Muon $d_h \times d_h$ Gram-Buffer Footprint</strong>: Running Muon Newton–Schulz orthogonalization inside the inner loop (analyzed geometrically in <a href="../isospectral-optimizers-muon-hyperball-pion/">The Geometry of Muon, Pion, and Hyperball: Spectral Equalization, Isospectral Rotation, and Batch Crossovers</a>) materializes $d_h \times d_h$ Gram matrices ($X_k^\top X_k$ or $G^\top G$) in fast SRAM. In BF16, one 128×128 buffer takes 32 KiB (64 KiB double-buffered), whereas one <strong>256×256 buffer takes 128 KiB (256 KiB double-buffered)</strong>, overflowing one SM's 228 KiB SMEM and favoring $\text{headdim} \le 128$ in un-tiled kernels (not a universal limit under tiling or distributed SMEM).</p>
 
-<p><strong>Cloud Resident Capacity vs. Edge Full-Param TTT Inversion</strong>: Sharing a large static lookup table (30B dense + 8000B LUT) in cloud HBM across batch 200 requests apportions its resident footprint cost by 1/200 per active user, whereas sharing does not divide per-request lookup bandwidth by 200 (and MoE pruning or offloading further alters the balance; compare <a href="../moe-wgmma-tile-padding-and-ddr5-offload/">Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Tile Padding, and DDR5 Offload</a>).</p>
+<p><strong>Cloud Resident Capacity vs. Edge Full-Param TTT Inversion</strong>: Sharing a large static lookup table (30B dense + 8000B LUT) in cloud HBM across batch 200 requests apportions its resident footprint cost by 1/200 per active user, whereas sharing does not divide per-request lookup bandwidth by 200 (and MoE pruning or offloading further alters the balance; compare <a href="../consumer-ddr5-offload-and-hybrid-moe-serving/">Consumer DDR5 Offload & Edge Hybrid MoE Serving</a>).</p>
 
 <p>By contrast, <strong>full-parameter repo-level TTT</strong> mutates weights per session, so even resident capacity cannot be shared across tenants ($B = 200$ needs 200 weight copies), making it genuinely edge-native <span class="math-paren">($B = 1$)</span>.</p>
 
@@ -696,7 +696,7 @@ H_t' &= \gamma_t H_{t-1}' + \beta_t k_t k_t^\top, \qquad B_t = \gamma_t B_{t-1} 
 
 <p>$$P_t = \gamma_t^{-1} \!\left( P_{t-1} - \frac{\beta_t P_{t-1} k_t k_t^\top P_{t-1}}{\gamma_t + \beta_t k_t^\top P_{t-1} k_t} \right) \qquad (\text{Appendix H decaying-prior variant})$$</p>
 
-<p>During <strong>Prefill</strong> and <strong>implicit differentiation</strong>, WY chunking (DeltaNet / KDA) reduces within-chunk dependencies to $(I + L) W = \operatorname{diag}(\beta) K$, solving an entire 64-token block via parallel triangular substitution (see <a href="../beyond-rope-nope-conv-kda/">Beyond RoPE: NoPE, Short Conv, KDA, and Why 3:1 Hybrid Attention Won</a>). MesaNet's coupled ridge $(H_t' + \Lambda)^{-1}$ breaks triangular separability, forcing forward solves $A_t z = q_t,\; o_t = B_t^\top z$ and adjoint backward solves $A_t w = B_t \bar{o}_t$.</p>
+<p>During <strong>Prefill</strong> and <strong>implicit differentiation</strong>, WY chunking (DeltaNet / KDA) reduces within-chunk dependencies to $(I + L) W = \operatorname{diag}(\beta) K$, solving an entire 64-token block via parallel triangular substitution (see <a href="../beyond-rope-nope-conv-kda/">Beyond RoPE: NoPE, Causal Short Convolutions, and Why 3:1 Hybrid Attention Converged</a>). MesaNet's coupled ridge $(H_t' + \Lambda)^{-1}$ breaks triangular separability, forcing forward solves $A_t z = q_t,\; o_t = B_t^\top z$ and adjoint backward solves $A_t w = B_t \bar{o}_t$.</p>
 
 <h3 id="en-s3-2">3.2 BF16 CG False Convergence and Condition Number Breakdown<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
 
@@ -878,20 +878,12 @@ elems = <span class="tok-num">2</span> * (dk * dh + dh * dv) + chunk * (dk + <sp
 </ol>
   </article>
 
-  <section class="bibtex-box" aria-label="Citation">
-    <div class="bibtex-head">
-      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
-      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
-      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
-    </div>
-    <pre><code>@misc{liu2026tttlossgeometrycga,
-  title  = {{Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall}},
-  author = {Feiyang Liu},
-  year   = {2026},
-  month  = {dec},
-  url    = {https://zaychikliu.github.io/blog/2026/ttt-loss-geometry-cg-and-sram-wall/}
-}</code></pre>
-  </section>
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
 
   <footer class="foot">
     <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
@@ -901,7 +893,7 @@ elems = <span class="tok-num">2</span> * (dk * dh + dh * dv) + chunk * (dk + <sp
   (function () {
     var titles = { zh: 'TTT 为什么有时梯度上升反而更好：损失几何、CG 数值崩溃与 SRAM 硬件墙', en: 'Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall' };
     var pills = { zh: '注意力与 RoPE', en: 'Attention & RoPE' };
-    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Attention%20%26%20RoPE&lang=zh', en: '../../?cat=llm-arch&topic=Attention%20%26%20RoPE' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Attention%20%26%20RoPE&lang=zh', en: '../../?cat=handbook&topic=Attention%20%26%20RoPE' };
     function show(lang, persist) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

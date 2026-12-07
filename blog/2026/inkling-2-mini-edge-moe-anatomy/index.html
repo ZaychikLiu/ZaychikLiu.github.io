@@ -1,0 +1,996 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <title>Anatomy of a 26B Edge Looped MoE from config.json: Parameter Budgets, Five Softmax Sites, and Low-Rank Control · Feiyang Liu</title>
+  <meta name="description" content="Config.json anatomy of Inkling-2-Mini (6+12x3+6, 26.4B total / 3.4B-5.4B active), five Softmax sites, and gate_rank=64 low-rank control.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Anatomy of a 26B Edge Looped MoE from config.json: Parameter Budgets, Five Softmax Sites, and Low-Rank Control">
+  <meta property="og:description" content="Config.json anatomy of Inkling-2-Mini (6+12x3+6, 26.4B total / 3.4B-5.4B active), five Softmax sites, and gate_rank=64 low-rank control.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/inkling-2-mini-edge-moe-anatomy/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/inkling-2-mini-edge-moe-anatomy.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="MoE">
+  <meta property="article:tag" content="LoopLM">
+  <meta property="article:tag" content="Inkling">
+  <meta property="article:tag" content="Edge AI">
+  <meta property="article:tag" content="Low-Rank">
+  <meta property="article:tag" content="Looped Depth">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Anatomy of a 26B Edge Looped MoE from config.json: Parameter Budgets, Five Softmax Sites, and Low-Rank Control">
+  <meta name="twitter:description" content="Config.json anatomy of Inkling-2-Mini (6+12x3+6, 26.4B total / 3.4B-5.4B active), five Softmax sites, and gate_rank=64 low-rank control.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/inkling-2-mini-edge-moe-anatomy.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/inkling-2-mini-edge-moe-anatomy/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Anatomy of a 26B Edge Looped MoE from config.json: Parameter Budgets, Five Softmax Sites, and Low-Rank Control", "alternativeHeadline": "从 config.json 解剖 26B 端侧循环 MoE：参数预算、五处 Softmax 与低秩控制瓶颈", "description": "Auditing Inkling-2-Mini (6+12x3+6, 26.4B total / 3.4B-5.4B active), the 8-10x inference-vs-training memory gap, five Softmax sites, and why a 4K TV needs only a 64-button gate_rank=64 remote.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/inkling-2-mini-edge-moe-anatomy/"}, "image": ["https://zaychikliu.github.io/assets/img/og/inkling-2-mini-edge-moe-anatomy.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["MoE", "LoopLM", "Inkling", "Edge AI", "Low-Rank"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li class="is-active"><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li class="is-active"><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Looped%20Depth">Looped Depth</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Anatomy of a 26B Edge Looped MoE from config.json: Parameter Budgets, Five Softmax Sites, and Low-Rank Control</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="8 min read" data-read-zh="约 8 分钟"><time datetime="2026-12-07">7 December 2026</time> · 8 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a> <a class="post-tag-pill" href="../../?tag=LoopLM" data-tag="LoopLM">#LoopLM</a> <a class="post-tag-pill" href="../../?tag=Inkling" data-tag="Inkling">#Inkling</a> <a class="post-tag-pill" href="../../?tag=Edge%20AI" data-tag="Edge AI">#Edge AI</a> <a class="post-tag-pill" href="../../?tag=Low-Rank" data-tag="Low-Rank">#Low-Rank</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Audits Inkling-2-Mini config.json (6+12x3+6, 26.4B total / 3.4B-5.4B active), accounting for SwiGLU widths, LM Head FLOPs, and the 8-10x gap between 32 GB serving and training.</li>
+      <li>Maps all five Softmax call sites inside each block and how each interacts with routing, attention scaling, and numeric headroom.</li>
+      <li>Explains gate_rank=64 cross-loop control bandwidth with a 4K-TV vs. 64-button-remote information bound.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>逐字段核对 Inkling-2-Mini <code>config.json</code>（<code>6+12x3+6</code>，26.4B 总参 / 3.4B–5.4B 激活）及 SwiGLU、大词表 LM Head 的真实算力与显存落差（32 GB 端侧推理 vs. 16–18 B/param 训练）。</li>
+      <li>盘点模型内部五处 Softmax 及其在低比特量化、精度保持与尺度敏感性上的分工。</li>
+      <li>用「4K 电视配 64 键遥控器」的几何带宽分析 <code>gate_rank=64</code> 跨轮消息的表达上限与低秩控制瓶颈。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 从 config.json 拆解 26.4B 总参、激活量与端云显存落差</a></li>
+      <li><a href="#zh-s2">2. 解码导出管线与全网五处 Softmax 地图</a></li>
+      <li><a href="#zh-s3">3. 低秩控制瓶颈：4K 电视配 64 键遥控器 vs. 剧场灯光控台</a></li>
+      <li><a href="#zh-s4">4. 用 Python 核对 config.json 参数、显存门槛与 36× 门控省比</a></li>
+      <li><a href="#zh-s5">参考资料</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Auditing 26.4B Parameters, Active Reads, and Lifecycle Memory from config.json</a></li>
+      <li><a href="#en-s2">2. Decode Head Pipeline and the Five Softmax Sites</a></li>
+      <li><a href="#en-s3">3. Low-Rank Control: A 4K TV&#x27;s 64-Button Remote and a Theater Lighting Console</a></li>
+      <li><a href="#en-s4">4. Verifying config.json Budgets and 36× Gate Compression in Python</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 从 config.json 拆解 26.4B 总参、激活量与端云显存落差</a></li>
+      <li><a href="#zh-s2">2. 解码导出管线与全网五处 Softmax 地图</a></li>
+      <li><a href="#zh-s3">3. 低秩控制瓶颈：4K 电视配 64 键遥控器 vs. 剧场灯光控台</a></li>
+      <li><a href="#zh-s4">4. 用 Python 核对 config.json 参数、显存门槛与 36× 门控省比</a></li>
+      <li><a href="#zh-s5">参考资料</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Auditing 26.4B Parameters, Active Reads, and Lifecycle Memory from config.json</a></li>
+      <li><a href="#en-s2">2. Decode Head Pipeline and the Five Softmax Sites</a></li>
+      <li><a href="#en-s3">3. Low-Rank Control: A 4K TV&#x27;s 64-Button Remote and a Theater Lighting Console</a></li>
+      <li><a href="#en-s4">4. Verifying config.json Budgets and 36× Gate Compression in Python</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>把开源端侧循环 MoE 模型 <strong>Inkling-2-Mini</strong> 的规格摊开看时，有两个数字最容易让人停下来重算两遍：总参数 <strong>26.4B</strong>，原生 BF16 静态权重高达 <strong>52.8 GB</strong>，按常识远远超出 32 GB 统一内存笔记本的物理上限；可落到桌面端侧时，它被稳稳塞进了约 <strong>20 GB</strong> 常驻空间里，同时每生成一个词元还要驱动 12 层循环 Core 连跑 3 遍。</p>
+
+<p>弄清这套端侧空间与带宽约束怎么成立，不需要猜黑盒，只要从 <code>config.json</code> 里的隐藏维、专家数和块拓扑出发，把总参数、单遍与三轮激活量、全生命周期显存门槛、全网五处 Softmax，以及 <code>gate_rank = 64</code> 跨轮控制瓶颈一笔笔拆透即可。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 从 <code>config.json</code> 拆解 26.4B 总参、激活量与端云显存落差<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>打开 Inkling-2-Mini 的 <code>config.json</code>，文本主干由 <strong>24 层物理 Transformer</strong> 组成，按 <strong>6 层 Prelude（Block 1）+ 12 层循环 Core（Block 2–3，重复执行 3 遍）+ 6 层 Coda（Block 4）</strong> 排列，等效逻辑深度 48 层。核心超参如下：</p>
+
+<ul>
+  <li>隐藏维 $d = 2304 = 9 \times 256 = 18 \times 128$（卡在 <code>2048</code> 略窄与 <code>4096</code> 塞不进 32 GB 之间的甜蜜点，同时被 128、256 与 3 整除）；</li>
+  <li>GQA 注意力配 <strong>24 个 Q 头、8 个 KV 头</strong>，每头 <code>head_dim = 128</code>；</li>
+  <li>每层挂载 <strong>128 个 MoE 专家</strong>、每次激活 <strong>Top-8</strong>，单个专家中间维 $d_{\text{ff}} = 1152 = d / 2$；8 个活跃专家拼出的总中间宽恰好等于 $8 \times 1152 = 9216 = 4d$，直接对齐同配置里独立的 9216 宽稠密 MTP 投机解码层；</li>
+  <li>词表按 <code>unpadded_vocab_size = 200,058</code> 补齐至 64 倍数 <code>vocab_size = 201,024</code><span class="math-paren">（$64 \times 3141$）</span>对齐张量核分片（词表边界见<a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh">Tokenizer 工程与词表缩放边界</a>）。</li>
+</ul>
+
+<p>沿着这组维度可以逐项核对 <strong>26.4B 总参数</strong>（单个 SwiGLU 专家包含 $3 \times d \times d_{\text{ff}}$ 三矩阵；SwiGLU $8d/3$ 守恒与 Block 演化推导见<a href="../modern-decoder-block/?lang=zh">现代 LLM 为什么收敛成这套结构：Pre-Norm、RMSNorm、SwiGLU 与 GQA</a>）：</p>
+
+<ul>
+  <li><strong>24 层文本主干（24.92B）</strong>：单专家 $7.96\text{M}$，128 专家共 $1.019\text{B}$；加 GQA<span class="math-paren">（$18.87\text{M}$）</span>与路由器 $0.29\text{M}$，单层 $1.038\text{B}$，24 层合计 <strong>$24.92\text{B}$</strong>。</li>
+  <li><strong>未绑定词表与输出头（0.93B）</strong>：输入与输出各自占 $201{,}024 \times 2304$ 表；入口查表近零 FLOPs，出口 <code>LM Head</code> 每词需 $2 \times 2304 \times 201{,}024 \approx 9.3 \times 10^8$ FLOPs。</li>
+  <li><strong>视觉与 MTP 模块（0.54B）</strong>：23 层视觉编码器约 $0.29\text{B}$ 加 3 层链式 MTP 草稿头约 $0.25\text{B}$，全网总参数恰好为 $24.92 + 0.93 + 0.54 = \mathbf{26.39\text{B} \approx 26.4\text{B}}$。</li>
+</ul>
+
+<p>接着看每个词元的<strong>实际计算激活量</strong>：每层只激活 8 个专家（$8 \times 7.96\text{M} \approx 63.7\text{M}$）加上必过的 Attention 与路由器<span class="math-paren">（$19.2\text{M}$）</span>，单层激活 <strong>$82.9\text{M}$</strong>。跑单遍 24 层时，主干激活 $24 \times 0.0829\text{B} \approx 1.99\text{B}$，计入词表、视觉与 MTP 等关联部分约 $1.46\text{B}$ 后，单遍激活为 <strong><code>3.45B ≈ 3.4B</code></strong>；把 12 层循环 Core 再重跑 2 遍（多走 24 个逻辑层），额外增加 $2 \times 12 \times 0.0829\text{B} \approx 1.99\text{B}$，每词总权重读取量推高至 <strong><code>5.4B</code></strong>。</p>
+
+<p>把这组数字换算到内存，就能避开工程里最常见的一个坑——直接按 <code>26.4B × 0.5 B = 13.2 GB</code> 估算整包，结果足足漏掉近 <strong>7 GB</strong>。原因在于混合精度分层与块缩放开销：L0–19 路由专家用 NVFP4 实占 <code>0.5625 B/param</code>（<code>11.47 GB</code>），末 4 层 L20–23 专家必须留 MXFP8（<code>1.031 B/param</code>，<code>4.20 GB</code>），Embedding、Attention、路由器与 MTP 留在 BF16（<code>3.86 GB</code> + <code>0.50 GB</code> 示例 MTP），合计 <code>20.03 GB</code>（<code>18.65 GiB</code>，Hugging Face 含视觉实发分片共约 <code>20.16 GB</code>）。加上 <code>config.json</code> 展开的 8 次全局 + 40 次 1,024 局部滑窗（8 KV 头 × 128 维）在 32K 上下文下的 FP8 KV Cache <code>0.578 GiB</code>，总计 <strong><code>19.23 GiB</code></strong>（NVFP4/MXFP8 格式数学与分层理由见<a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh">4-bit 微缩放训练与低比特量化实战：NVFP4 vs. MXFP8/MXFP4、4/6、RHT+SR 与 12-bit 无损压缩</a>）。</p>
+
+<p>尽管每次只激活 <code>5.4B</code>，推理前无法预知下一词选中哪 8 个专家，因此近 19 GiB 静态权重必须完整常驻内存，而在 <code>batch = 1</code> 解码时每吐一词仅需搬运压缩后的约 <strong>4–5 GB</strong> 活跃权重。如果把视角从本地推理切回全参预训练，两者的显存门槛相差 <strong>8–10×</strong>：本地单人推理按<strong>静态权重 × 1.2–1.5 倍</strong>备足 KV 与运行时缓冲即可；而 BF16 + AdamW 全参训练要同时养齐 BF16 权重（2 B）、梯度（2–4 B）、FP32 主权重（4 B）与一二阶矩 $m, v$（8 B），静态态高达 <strong><code>16–18 B/param</code></strong>（未含中间激活）：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>运行场景（以 26.4B 模型为例）</th><th>每 1B 参数大致显存</th><th>26.4B 静态+基础开销</th><th>典型硬件门槛</th></tr></thead>
+    <tbody>
+      <tr><td><strong>4-bit 混合推理</strong>（NVFP4 + MXFP8 + BF16）</td><td>~0.8–1.0 GB</td><td>~25–30 GB（本地按 1.2–1.5× 备足）</td><td>32 GB 统一内存设备 / 单张消费卡</td></tr>
+      <tr><td><strong>8-bit 推理</strong>（FP8 / MXFP8）</td><td>~1.2–1.4 GB</td><td>~32–38 GB</td><td>单张 48 GB 显卡 / 64 GB 设备</td></tr>
+      <tr><td><strong>BF16 原生推理</strong></td><td>~2.4–2.8 GB</td><td>~65–75 GB</td><td>单张 80 GB H100</td></tr>
+      <tr><td><strong>BF16 全参预训练</strong>（AdamW，不含大激活）</td><td><strong>~16–18 GB</strong></td><td><strong>~420–480 GB</strong></td><td>至少 <strong>8×80GB H100</strong> 起步</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>系统经济学上还有一处常被误读的反差：<strong>静态权重容量本身其实利好云端而非端侧</strong>——云端可用 <code>batch = 200</code> 将静态权重读取成本均摊 200 倍，本地统一内存真正占优的是无法批处理的个人化全参数测试时训练（Full-Parameter TTT，详见<a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh">TTT 为什么有时梯度上升反而更好：损失几何、CG 数值崩溃与 SRAM 硬件墙</a>）；此外全权重常驻 32 GB 统一内存后，3 层 MTP 头可跑出约 <strong>2.40×</strong> 无损投机校验提速（见<a href="../chained-mtp-lossless-speculative-decoding/?lang=zh">链式 MTP 与端侧投机解码：并行校验为何提速，又为何在 Offload 下变慢</a>）。</p>
+
+<hr>
+
+<h2 id="zh-s2">2. 解码导出管线与全网五处 Softmax 地图<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>序列末端，隐状态依次穿过 <code>Final RMSNorm(2304)</code> 与无偏置 <code>LM Head</code>（<code>nn.Linear(2304, 201024, bias=False)</code>，每词 $9.26 \times 10^8$ FLOPs），并在进 Softmax 前经过 <code>config.json</code> 中设定的 <code>&quot;final_logit_softcapping&quot;: 30.0</code>：</p>
+
+<p>$$z_k \leftarrow 30 \cdot \tanh\!\left(\frac{z_k}{30}\right)$$</p>
+
+<p>这一步把原始 logits 限幅在 <code>(-30, +30)</code> 之间，防止少数离群词元打分在指数归一化时溢出。放到整张 Inkling-2-Mini 计算图里看，“将打分归一化为概率权重”的 Softmax 原语一共出现在五处（传统稠密模型只占前两处）：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>网络位置</th><th>所属结构</th><th>归一化维度</th><th>核心工程作用</th></tr></thead>
+    <tbody>
+      <tr><td><strong>1. Self-Attention</strong></td><td>所有 Transformer</td><td>历史词元序列维</td><td>分配当前词对历史上下文各位置的注意力权重</td></tr>
+      <tr><td><strong>2. LM Head 出口</strong></td><td>所有 LLM</td><td>词表维（201,024）</td><td>将最终隐状态映射为下一词采样或交叉熵分布</td></tr>
+      <tr><td><strong>3. MoE Router</strong></td><td>稀疏 MoE（部分架构改 Sigmoid）</td><td>专家维（128）</td><td>计算 Top-8 专家组合权重（DeepSeek-V3 改用 Sigmoid 加除和归一化）</td></tr>
+      <tr><td><strong>4. AttnRes 深度注意力</strong></td><td>Kimi K3 / Inkling-2</td><td>前序 Block 维</td><td>按内容决定从前面各深度块汇总多少信息</td></tr>
+      <tr><td><strong>5. Cross-Loop Message</strong></td><td>Inkling-2-Mini 循环区</td><td>上轮块维（Block 2 / Block 3）</td><td>控制本轮倾向吸收上轮前半段还是后半段（2 路 Softmax 等价于 Sigmoid）</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>此外，在循环出口 <strong>Layer 17</strong> 上，Goodfire 与 Platform Q 分别定位出两项强耦合结构分化：坐标 <code>2027</code> 在 Pass 1–2 的 <code>+32.4</code> 跨轮信号灯（机制与 16 元量化陷阱见<a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh">循环深度的坐标 2027 信号灯：16 元 NVFP4 归零陷阱、结构性离群与 RMSNorm 失明</a>），以及约 <code>30/128</code> 个只在 Pass 3 激活的专属专家（参见<a href="../looped-moe-pass-specialization-and-untying/?lang=zh">循环 MoE 为什么会暗藏 3 倍单轮负载拖尾：轮次专属专家、均衡假象与参数解绑</a>）。</p>
+
+<hr>
+
+<h2 id="zh-s3">3. 低秩控制瓶颈：4K 电视配 64 键遥控器 vs. 剧场灯光控台<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>为什么低秩小矩阵在现代 LLM 里无处不在？拿一句最直观的对比就能说清：<strong>一台 4K 电视有 <code>800 万</code> 个像素点（对应大模型宽阔的主干特征维 $d$），但你调亮度、切台、调色彩的遥控器只需要 <code>64</code> 个按键（低秩控制维 $r$）就够了——没人会造一把 800 万个按键的遥控器</strong>。</p>
+
+<p>Inkling-2-Mini 的跨轮消息门控正是这一原则的教科书级应用。第 2、3 轮每经过一个子层，都要把本轮 $\mathbf{x} \in \mathbb{R}^{2304}$ 与跨轮消息 $\mathbf{m} \in \mathbb{R}^{2304}$ 拼接成 $2d = 4608$ 维向量，先经矩阵 $P \in \mathbb{R}^{64 \times 4608}$ 压进 <code>gate_rank = 64</code> 瓶颈，再用 $F, G \in \mathbb{R}^{2304 \times 64}$ 展开成逐维开关 $\boldsymbol{\kappa}, \boldsymbol{\gamma}$（完整梯度反传推导见<a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh">循环深度的坐标 2027 信号灯</a>）。</p>
+
+<p>可以把这理解成<strong>剧场里的 2,304 盏舞台灯控台</strong>：台上挂着 <code>2,304</code> 盏灯（对应输出门控 $\boldsymbol{\kappa}, \boldsymbol{\gamma}$ 的 2,304 维），台下有 <code>4,608</code> 个传感器（拼接输入）。门控不是要给每盏灯配一套独立的 4,608 维算力去死记百科全书，而只是先将全场状态浓缩成 <strong>64 种核心场景信号</strong>（例如“当前在写代码”“正在第 3 轮收尾”“该保留原词干”），再由这 64 路信号联动调控 2,304 盏灯的明暗。</p>
+
+<p>背后是两道硬算术：</p>
+
+<ul>
+  <li><strong>MoE 专家稀疏，门控却稠密</strong>：24 个子层 BF16 门控全量运行，直连 $4608 \to 4608$ 需 <strong><code>0.51B</code>（<code>&gt;1 GB</code>）</strong>；压进 <code>gate_rank=64</code> 仅 <strong><code>0.014B</code>（<code>~28 MB</code>）</strong>，省 <strong><code>36.0×</code></strong>（$d=3072$ 省 <strong><code>48.0×</code></strong>）。</li>
+  <li><strong>控制低秩，知识必须满秩</strong>：微调增量、KV 压缩与跨轮开关决策的是搬运路由，内在秩只有几十到几百；存世界知识的 MoE 专家无低维冗余，须保持满秩（<code>Inkling-2-Small</code> 594B/17B/48L/384 选 8 同样如此）：</li>
+</ul>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>低秩控制 / 搬运机制</th><th>压缩路径 <span class="math-paren">($d \to r$)</span></th><th>为什么能压？省下什么瓶颈？</th><th>不能低秩的对应部分</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Inkling 跨轮门控</strong></td><td><code>4608 → 64 → 2304</code></td><td>门控只管场景切换开关，省 <strong><code>36.0×</code></strong> 稠密搬运带宽</td><td>128 个满秩 MoE 专家存储语义与知识</td></tr>
+      <tr><td><strong>LoRA 微调</strong></td><td><code>4096 → 16 → 4096</code></td><td>任务适配方向低秩，省 <strong>~99%</strong> 微调显存且不毁基座</td><td>预训练基座主干保持满秩表征</td></tr>
+      <tr><td><strong>DeepSeek MLA</strong></td><td><code>7168 → 512</code></td><td>KV 历史摘要高度冗余，省 <strong>90%+</strong> KV 显存与带宽</td><td>独立保留高频位置编码分支（RoPE）</td></tr>
+      <tr><td><strong>LatentMoE</strong></td><td><code>7168 → 3584</code> / <code>4096 → 1024</code></td><td>专家前分发态降维，削减 <strong>50%–75%</strong> <code>All-to-All</code> 通信</td><td>各专家内部非线性 FFN 升维展开</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 310" role="img" aria-label="左：Inkling-2-Mini 6+12×3+6 拓扑与 8–10× 端云显存落差；右：gate_rank=64 低秩控制沙漏">
+      <defs>
+      <marker id="j6f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j6f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j6f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j6f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j6f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="286" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">左：Inkling-2-Mini 6+12×3+6 拓扑与 8–10× 端云显存落差；右：gate_rank=64 低秩控制沙漏</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="238" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. 6+12×3+6 拓扑与 8–10× 推理/训练显存差</text>
+
+      <rect class="tz-node" x="36" y="80" width="344" height="44" rx="6"/>
+      <text class="tz-label" x="208" y="98" text-anchor="middle" font-size="9.2" font-weight="600">6 Prelude + 12 Core×3 + 6 Coda = 48 逻辑层</text>
+      <text class="tz-sub" x="208" y="115" text-anchor="middle" font-size="8.6">d=2304, 128 选 8 (d_ff=1152) · 总参 26.39B</text>
+
+      <rect class="tz-op" x="36" y="132" width="344" height="44" rx="6"/>
+      <text class="tz-op-text" x="208" y="150" text-anchor="middle" font-size="9.2" font-weight="600">激活: 单遍 3.45B → 三轮 5.44B (全网 5 处 Softmax)</text>
+      <text class="tz-sub" x="208" y="167" text-anchor="middle" font-size="8.6">4-bit 混合推理 ~20.0 GB (+32K KV = 19.23 GiB) &lt; 32 GB</text>
+
+      <rect class="tz-warn" x="36" y="184" width="344" height="46" rx="6"/>
+      <text class="tz-warn-text" x="208" y="202" text-anchor="middle" font-size="9.2" font-weight="600">BF16 AdamW 全参训练: 16–18 B/param = 422–480 GB</text>
+      <text class="tz-sub" x="208" y="219" text-anchor="middle" font-size="8.5">端云显存差 8–10× (端侧稳吃 32 GB, 训练需 8×80G H100)</text>
+
+      <text class="tz-sub" x="208" y="262" text-anchor="middle" font-size="8.8">按 26.4B×0.5B=13.2GB 估算会漏掉 L20-23 MXFP8 与 BF16 7GB</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="238" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. gate_rank=64 沙漏瓶颈 (省 36.0× 稠密带宽)</text>
+
+      <rect class="tz-node" x="434" y="80" width="312" height="40" rx="6"/>
+      <text class="tz-label" x="590" y="97" text-anchor="middle" font-size="9.2" font-weight="600">拼接输入 [x; m] ∈ R^4608 (24 处稠密门控)</text>
+      <text class="tz-sub" x="590" y="113" text-anchor="middle" font-size="8.5">若直连不压缩需 0.51B (&gt;1.0 GB BF16/词)</text>
+
+      <path class="tz-edge-op" d="M 590 120 L 590 132" marker-end="url(#j6f1-zh-arr-op)"/>
+
+      <rect class="tz-op" x="466" y="134" width="248" height="42" rx="6"/>
+      <text class="tz-op-text" x="590" y="151" text-anchor="middle" font-size="9.2" font-weight="600">z = P[x; m] ∈ R^64 (gate_rank=64)</text>
+      <text class="tz-sub" x="590" y="168" text-anchor="middle" font-size="8.5">「4K 电视配 64 键遥控器」· 24 处仅 ~28 MB</text>
+
+      <path class="tz-edge-op" d="M 590 176 L 590 188" marker-end="url(#j6f1-zh-arr-op)"/>
+
+      <rect class="tz-node" x="424" y="190" width="332" height="42" rx="6"/>
+      <text class="tz-label" x="590" y="207" text-anchor="middle" font-size="9.2" font-weight="600">F, G 展开至 κ, γ ∈ R^2304 · 带宽省 36.0×</text>
+      <text class="tz-sub" x="590" y="224" text-anchor="middle" font-size="8.5">控制与搬运天然低秩 vs. 128 满秩专家存事实知识</text>
+
+      <text class="tz-sub" x="590" y="262" text-anchor="middle" font-size="9.0">d=3072 时省 48.0× · 同理贯穿 LoRA / MLA / LatentMoE</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 1</strong>：Inkling-2-Mini 6+12×3+6 拓扑（单遍 3.45B → 三轮 5.44B / 总参 26.39B）、~20.0 GB（&lt;32 GB）端侧推理对 422–480 GB BF16 AdamW 训练门槛，以及 gate_rank=64 跨轮控制沙漏（省 36.0× 稠密带宽）与满秩 MoE 知识分工。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s4">4. 用 Python 核对 <code>config.json</code> 参数、显存门槛与 36× 门控省比<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>下面这段独立 Python 脚本把本文四组核心预算一次核对：26.39B 总参构成、3.45B 单遍 vs. 5.44B 三轮激活量、4-bit 混合推理（20.03 GB + 0.578 GiB 32K FP8 KV = 19.23 GiB）对比 BF16 训练态（422–475 GB），以及 <code>gate_rank = 64</code> 带来的 <code>36.0×</code> 稠密带宽削减：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python">d, d_ff, n_exp, topk, layers, vocab = <span class="tok-num">2304</span>, <span class="tok-num">1152</span>, <span class="tok-num">128</span>, <span class="tok-num">8</span>, <span class="tok-num">24</span>, <span class="tok-num">201024</span>
+exp_p = <span class="tok-num">3</span> * d * d_ff
+attn_p = <span class="tok-num">2</span> * (d * (<span class="tok-num">24</span> * <span class="tok-num">128</span>)) + <span class="tok-num">2</span> * (d * (<span class="tok-num">8</span> * <span class="tok-num">128</span>))
+router_p = d * n_exp
+layer_p = n_exp * exp_p + attn_p + router_p
+body_p = layers * layer_p
+emb_p = <span class="tok-num">2</span> * vocab * d
+vit_mtp_p = <span class="tok-num">0.29e9</span> + <span class="tok-num">0.25e9</span>
+total_p = body_p + emb_p + vit_mtp_p
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Total={total_p/1e9:.2f}B (body={body_p/1e9:.2f}B, &quot;</span>
+      f<span class="tok-str">&quot;emb+head={emb_p/1e9:.2f}B)&quot;</span>)
+
+act_layer = topk * exp_p + attn_p + router_p
+act_1pass = layers * act_layer + <span class="tok-num">1.46e9</span>
+act_3loop = act_1pass + <span class="tok-num">2</span> * <span class="tok-num">12</span> * act_layer
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Active 1-pass={act_1pass/1e9:.2f}B, &quot;</span>
+      f<span class="tok-str">&quot;3-loop={act_3loop/1e9:.2f}B, &quot;</span>
+      f<span class="tok-str">&quot;LMHead FLOPs={2*d*vocab/1e8:.2f}e8&quot;</span>)
+
+parts_gb = [<span class="tok-num">11.47</span>, <span class="tok-num">4.20</span>, <span class="tok-num">3.86</span>, <span class="tok-num">0.50</span>]
+L = <span class="tok-num">32768</span>
+kv_gib = (<span class="tok-num">8</span> * L + <span class="tok-num">40</span> * <span class="tok-bi">min</span>(L, <span class="tok-num">1024</span>)) * <span class="tok-num">2</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> / <span class="tok-num">1024</span>**<span class="tok-num">3</span>
+tot_gib = <span class="tok-bi">sum</span>(parts_gb) * <span class="tok-num">1e9</span> / <span class="tok-num">1024</span>**<span class="tok-num">3</span> + kv_gib
+train_gb = (total_p * <span class="tok-num">16</span> / <span class="tok-num">1e9</span>, total_p * <span class="tok-num">18</span> / <span class="tok-num">1e9</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Infer={sum(parts_gb):.2f}GB ({tot_gib:.2f}GiB w/32K KV) &quot;</span>
+      f<span class="tok-str">&quot;vs Train={train_gb[0]:.0f}-{train_gb[1]:.0f}GB&quot;</span>)
+
+<span class="tok-kw">for</span> width <span class="tok-kw">in</span> (<span class="tok-num">2304</span>, <span class="tok-num">3072</span>):
+    dense_g = <span class="tok-num">2</span> * width * (<span class="tok-num">2</span> * width)
+    lr_g = <span class="tok-num">2</span> * width * <span class="tok-num">64</span> + <span class="tok-num">2</span> * <span class="tok-num">64</span> * width
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;d={width}: dense24={24*dense_g*2/1e9:.2f}GB vs &quot;</span>
+          f<span class="tok-str">&quot;r64={24*lr_g*2/1e6:.1f}MB ({dense_g/lr_g:.1f}x)&quot;</span>)</code></pre>
+</div>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">开源权重分片与示例预算的口径边界</span></summary>
+  <div class="tb-details-body">
+<ul>
+  <li><strong>实发分片 vs. 拆分预算</strong>：HF <code>model.safetensors.index.json</code> 为 <code>19,525,870,752</code> B（含视觉），加 <code>mtp.safetensors</code>（<code>~636 MB</code>）约 <code>20.16 GB</code>；正文 <code>20.03 GB</code>（<code>18.65 GiB</code>）拆解文本主干与 <code>0.25B</code> MTP。</li>
+</ul>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="zh-s5">参考资料<a class="heading-anchor" href="#zh-s5" aria-label="复制小节链接">#</a></h2>
+
+<ol>
+  <li>Thinking Machines Lab, <em>Introducing Inkling 2 Mini &amp; End-to-End 4-Bit Training (BBBK)</em> (2026); and Inkling-2-Mini <code>config.json</code> &amp; <code>model.safetensors.index.json</code> (Hugging Face, 2026).</li>
+  <li>Goodfire Research, <em>Interpreting Inkling 2 Mini</em> (<a href="https://www.goodfire.com/research/interpreting-inkling-2-mini/" target="_blank" rel="noopener">goodfire.com</a>, 2026).</li>
+  <li>Platform Q, <em>Per-Pass Routing &amp; Causal Masking Ablations on Inkling 2 Mini</em> (2026).</li>
+  <li>DeepSeek-AI, <em>DeepSeek-V2 / V3 Multi-Head Latent Attention (MLA) &amp; MoE Architecture Notes</em> (2024–2025).</li>
+  <li>Edward J. Hu et al., <em>LoRA: Low-Rank Adaptation of Large Language Models</em>, <a href="https://arxiv.org/abs/2106.09685" target="_blank" rel="noopener">arXiv:2106.09685</a> (2021).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Open the spec sheet for <strong>Inkling-2-Mini</strong>, an open 26.4B three-pass edge looped MoE, and two numbers seem irreconcilable at first glance: <strong>26.4B</strong> total parameters occupy <strong>52.8 GB</strong> in BF16—far past a 32 GB unified-memory laptop—yet the deployed checkpoint fits inside <strong>~20 GB</strong> of resident memory while running its 12-layer Core three times per generated token.</p>
+
+<p>Nothing about that fit is mysterious once you trace every dimension in <code>config.json</code> across the parameter tally, single-pass vs. looped active reads, lifecycle memory tiers, the five Softmax primitives across the graph, and why cross-loop gating compresses through a <code>gate_rank = 64</code> bottleneck while MoE experts stay full-rank.</p>
+
+<hr>
+
+<h2 id="en-s1">1. Auditing 26.4B Parameters, Active Reads, and Lifecycle Memory from <code>config.json</code><a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Read straight from Inkling-2-Mini's <code>config.json</code>, the text backbone spans <strong>24 physical Transformer layers</strong> arranged as a <strong>6-layer Prelude (Block 1), a 12-layer Core (Blocks 2–3, executed 3×), and a 6-layer Coda (Block 4)</strong>, yielding 48 effective logical layers. Key dimensions align tightly with hardware tiles:</p>
+
+<ul>
+  <li>Hidden width $d = 2304 = 9 \times 256 = 18 \times 128$, sitting between cramped <code>2048</code> and oversized <code>4096</code> while staying divisible by 128, 256, and 3;</li>
+  <li>GQA attention with <strong>24 Q heads and 8 KV heads</strong> at <code>head_dim = 128</code>;</li>
+  <li><strong>128 MoE experts</strong> per layer (<strong>Top-8</strong> active) with per-expert intermediate width $d_{\text{ff}} = 1152 = d / 2$, so 8 active experts sum to $8 \times 1152 = 9216 = 4d$—matching the standalone dense MTP layers of width 9216 in the same config;</li>
+  <li><code>unpadded_vocab_size = 200,058</code> padded to a 64-multiple <code>vocab_size = 201,024</code> <span class="math-paren">($64 \times 3141$)</span> for tensor-core alignment (see <a href="../tokenizer-engineering-and-vocab-scaling/">Tokenizer Engineering and Vocabulary Scaling</a> for padding mechanics).</li>
+</ul>
+
+<p>Every billion of the <strong>26.4B total parameter count</strong> reconciles directly (each SwiGLU expert holds three $d \times d_{\text{ff}}$ matrices; see <a href="../modern-decoder-block/">Why Modern LLMs Converged on Pre-Norm, RMSNorm, SwiGLU, and GQA</a> for the $8d/3$ parity derivation):</p>
+
+<ul>
+  <li><strong>24-layer backbone (24.92B)</strong>: one expert holds $7.96\text{M}$ weights <span class="math-paren">($3 \times 2304 \times 1152$)</span>, so 128 experts sum to $1.019\text{B}$; adding GQA (<code>18.87M</code>) and router (<code>0.29M</code>) gives $1.038\text{B}$/layer, or <strong>$24.92\text{B}$</strong> across 24 layers (&gt;90% of backbone weights).</li>
+  <li><strong>Untied vocabulary tables (0.93B)</strong>: Embedding and <code>LM Head</code> each store $201{,}024 \times 2304$ weights, with lopsided compute—Embedding lookup costs nearly zero FLOPs, while <code>LM Head</code> performs $2 \times 2304 \times 201{,}024 \approx 9.3 \times 10^8$ FLOPs per generated token.</li>
+  <li><strong>Vision &amp; MTP modules (0.54B)</strong>: adding the 23-layer vision encoder <span class="math-paren">($0.29\text{B}$)</span> and 3-layer chained MTP draft head <span class="math-paren">($0.25\text{B}$)</span> brings the grand total to $24.92 + 0.93 + 0.54 = \mathbf{26.39\text{B} \approx 26.4\text{B}}$.</li>
+</ul>
+
+<p>Active compute per token follows the same arithmetic: 8 selected experts <span class="math-paren">($63.7\text{M}$)</span> plus mandatory attention and router <span class="math-paren">($19.2\text{M}$)</span> equal <strong>$82.9\text{M}$ per layer</strong>. One 24-layer pass reads $24 \times 0.0829\text{B} \approx 1.99\text{B}$ plus $1.46\text{B}$ in non-expert active components, totaling <strong><code>3.45B ≈ 3.4B</code></strong> single-pass active parameters; running the 12-layer Core twice more (+24 logical layers) adds another $1.99\text{B}$, raising per-token reads to <strong><code>5.4B</code></strong>.</p>
+
+<p>A common back-of-the-envelope mistake multiplies <code>26.4B × 0.5 B = 13.2 GB</code> and misses <strong>~7 GB</strong> of actual footprint. In mixed precision, L0–19 experts in NVFP4 take <code>0.5625 B/param</code> (<code>11.47 GB</code>), L20–23 experts kept in MXFP8 take <code>1.031 B/param</code> (<code>4.20 GB</code>), and BF16 sensitive modules + illustrative 0.25B MTP take <code>3.86 + 0.50 GB</code>, totaling <code>20.03 GB</code> (<code>18.65 GiB</code>, vs. <code>~20.16 GB</code> across the released Hugging Face shards including vision). Adding 32K FP8 KV across <code>config.json</code>'s 8 global and 40 local-1024 attention visits (<code>8 KV heads × 128 dim</code>) adds <code>0.578 GiB</code> for <strong><code>19.23 GiB</code></strong> total (see <a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/">4-Bit Microscaling Training and Low-Bit Quantization: NVFP4 vs. MXFP4, Four-Over-Six, RHT+SR, and 12-Bit Lossless Packing</a> for the microscaling formats).</p>
+
+<p>Because decode cannot predict which 8 of 128 experts the next token will route to, all ~19 GiB of static weights must stay RAM-resident, while <code>batch = 1</code> generation only streams the compressed <strong>~4–5 GB</strong> of active bytes per token. Zooming out to full training reveals an <strong>8–10× memory gulf</strong>: local serving budgets <strong>1.2–1.5× static weights</strong> for KV cache and buffers, whereas BF16 AdamW pretraining maintains weights (<code>2 B</code>), gradients (<code>2–4 B</code>), FP32 master weights (<code>4 B</code>), and moments <code>m, v</code> (<code>8 B</code>), totaling <strong><code>16–18 B/param</code></strong> before activations:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Regime (<code>26.4B</code> Reference Model)</th><th>Est. VRAM / 1B Params</th><th><code>26.4B</code> Baseline Footprint</th><th>Typical Hardware Floor</th></tr></thead>
+    <tbody>
+      <tr><td><strong>4-bit Mixed Inference</strong> (NVFP4 + MXFP8 + BF16)</td><td>~0.8–1.0 GB</td><td>~25–30 GB (<code>1.2–1.5×</code> weights)</td><td>32 GB unified memory / consumer GPU</td></tr>
+      <tr><td><strong>8-bit Inference</strong> (FP8 / MXFP8)</td><td>~1.2–1.4 GB</td><td>~32–38 GB</td><td>Single 48 GB GPU / 64 GB laptop</td></tr>
+      <tr><td><strong>BF16 Inference</strong></td><td>~2.4–2.8 GB</td><td>~65–75 GB</td><td>Single 80 GB H100</td></tr>
+      <tr><td><strong>BF16 Pretraining</strong> (AdamW, excl. large acts)</td><td><strong>~16–18 GB</strong></td><td><strong>~420–480 GB</strong></td><td><strong>8×80GB H100</strong> minimum</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>One system-economics twist deserves emphasis: <strong>static weight capacity actually favors the cloud</strong>, because data centers amortize weights across <code>batch = 200</code>, whereas local unified-memory hardware wins on unbatchable per-user workloads like full-parameter Test-Time Training (TTT; see <a href="../ttt-loss-geometry-cg-and-sram-wall/">Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall</a>). Meanwhile, resident weights let the 3-layer MTP head deliver ~<strong>2.40×</strong> lossless speculative speedup without offload stalls (<a href="../chained-mtp-lossless-speculative-decoding/">Chained MTP and Edge Speculative Decoding</a>).</p>
+
+<hr>
+
+<h2 id="en-s2">2. Decode Head Pipeline and the Five Softmax Sites<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>At token emission, hidden states pass through <code>Final RMSNorm(2304)</code> and an untied <code>LM Head</code> (<code>nn.Linear(2304, 201024, bias=False)</code>, ~$9.26 \times 10^8$ FLOPs/token), passing through <code>config.json</code>'s <code>&quot;final_logit_softcapping&quot;: 30.0</code> ahead of Softmax:</p>
+
+<p>$$z_k \leftarrow 30 \cdot \tanh\!\left(\frac{z_k}{30}\right)$$</p>
+
+<p>This bounds logits inside <code>(-30, +30)</code> to prevent exponential overflow. Across the full Inkling-2-Mini graph, the same Softmax normalization primitive appears at <strong>five distinct sites</strong> (standard dense LLMs use only the first two):</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Network Site</th><th>Architecture Scope</th><th>Normalized Axis</th><th>Functional Role</th></tr></thead>
+    <tbody>
+      <tr><td><strong>1. Self-Attention</strong></td><td>All Transformers</td><td>Sequence history tokens</td><td>Weights prior context positions per token</td></tr>
+      <tr><td><strong>2. LM Head</strong></td><td>All LLMs</td><td>Vocabulary <span class="math-paren">($V = 201{,}024$)</span></td><td>Produces next-token sampling or CE distribution</td></tr>
+      <tr><td><strong>3. MoE Router</strong></td><td>Sparse MoEs</td><td>Expert pool <span class="math-paren">($N = 128$)</span></td><td>Computes Top-8 expert weights (DeepSeek-V3 substitutes Sigmoid + normalization)</td></tr>
+      <tr><td><strong>4. AttnRes Depth Attn</strong></td><td>Kimi K3 / Inkling-2</td><td>Preceding depth blocks</td><td>Content-selects how much each prior block contributes</td></tr>
+      <tr><td><strong>5. Cross-Loop Message</strong></td><td>Inkling-2-Mini Core</td><td>Prior pass blocks (Block 2 vs. 3)</td><td>Balances prior pass halves (2-way Softmax, equivalent to Sigmoid)</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>At the Core exit (<strong>Layer 17</strong>), two mechanistic phenomena tie loop depth directly to routing and precision: Coordinate <code>2027</code>'s <code>+32.4</code> cross-loop beacon (<a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/">Coordinate 2027 Beacons in Looped Depth: 16-Element NVFP4 Collapse and RMSNorm Blindness</a>) and ~30/128 Pass-3-specialized experts (<a href="../looped-moe-pass-specialization-and-untying/">Why Repeating MoE Layers Hides a 3x Load Imbalance: Pass-Specific Experts, EP Stragglers, and Weight Untying</a>).</p>
+
+<hr>
+
+<h2 id="en-s3">3. Low-Rank Control: A 4K TV's 64-Button Remote and a Theater Lighting Console<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Why do low-rank projections show up everywhere in modern LLMs? One everyday analogy captures the exact split: <strong>a 4K TV has 8 million pixels (the model's wide hidden trunk $d$), yet the remote control for brightness, channels, and color only needs 64 buttons (the low-rank control bottleneck $r$)—nobody builds an 8-million-button remote</strong>.</p>
+
+<p>Inkling-2-Mini's Cross-Loop Message gate follows this exact division. On looped passes, each sublayer concatenates current state $\mathbf{x} \in \mathbb{R}^{2304}$ and cross-loop message $\mathbf{m} \in \mathbb{R}^{2304}$ into $2d = 4608$ slots, compresses through $P \in \mathbb{R}^{64 \times 4608}$ (<code>gate_rank = 64</code>), and expands via $F, G \in \mathbb{R}^{2304 \times 64}$ into elementwise retention and gain knobs $\boldsymbol{\kappa}, \boldsymbol{\gamma}$ (see <a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/">Coordinate 2027 Beacons in Looped Depth</a> for the gradient derivation).</p>
+
+<p>Think of a <strong>theater lighting console controlling 2,304 stage lights</strong> ($\boldsymbol{\kappa}, \boldsymbol{\gamma}$) from <strong>4,608 stage sensors</strong> (<code>[RMSNorm(x); RMSNorm(m)]</code>). The gate does not memorize an encyclopedia; it summarizes stage conditions into <strong>64 scene signals</strong> ("writing code", "Pass-3 wrap-up", "preserve syntax") and dims or boosts the 2,304 lights in coordinated patterns.</p>
+
+<p>Two hard numbers enforce that bottleneck:</p>
+
+<ul>
+  <li><strong>Experts are sparse, but gates are dense</strong>: All 24 BF16 sublayer gates run per token per pass. Uncompressed <span class="math-paren">($4608 \to 4608$)</span> each site alone takes <code>21.23M</code> weights and all 24 sum to <strong><code>0.51B</code></strong> (<code>&gt;1 GB</code>/tok); <code>gate_rank=64</code> shrinks that to <strong><code>0.014B</code> (<code>~28 MB</code>, <code>36.0×</code> cut)</strong> and <strong><code>48.0×</code></strong> at $d=3072$.</li>
+  <li><strong>Control is low-rank; world facts require full rank</strong>: LoRA deltas, KV compression, All-to-All projections, and cross-loop gates have low intrinsic rank, whereas factual knowledge in MoE experts stays full-rank (matching <code>Inkling-2-Small</code>, 594B total / 17B active / 48L / 8-of-384):</li>
+</ul>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Low-Rank Control / Transport</th><th>Bottleneck <span class="math-paren">($d \to r$)</span></th><th>Why It Compresses &amp; What It Saves</th><th>Full-Rank Counterpart</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Inkling Cross-Loop Gate</strong></td><td><code>4608 → 64 → 2304</code></td><td>Scene-switching control; cuts dense gate traffic <strong><code>36.0×</code></strong></td><td>128 full-rank MoE experts storing facts</td></tr>
+      <tr><td><strong>LoRA Fine-Tuning</strong></td><td><code>4096 → 16 → 4096</code></td><td>Task adaptation deltas are low-rank; saves <strong>~99%</strong> optimizer VRAM</td><td>Pretrained backbone stays full-rank</td></tr>
+      <tr><td><strong>DeepSeek MLA</strong></td><td><code>7168 → 512</code></td><td>Redundant KV history compresses <strong>90%+</strong> of KV cache</td><td>Decoupled high-frequency RoPE branch</td></tr>
+      <tr><td><strong>LatentMoE</strong></td><td><code>7168 → 3584</code> / <code>4096 → 1024</code></td><td>Compresses pre-dispatch tokens; cuts <strong>50%–75%</strong> <code>All-to-All</code> traffic</td><td>Nonlinear per-expert FFN up/down expansions</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 310" role="img" aria-label="Left: 6+12x3+6 Topology &amp; Infer/Train Gulf; Right: gate_rank=64 Hourglass">
+      <defs>
+      <marker id="j6f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j6f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j6f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j6f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j6f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="286" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">Left: 6+12x3+6 Topology &amp; Infer/Train Gulf; Right: gate_rank=64 Hourglass</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="238" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. 6+12x3+6 Topology &amp; 8-10x VRAM Gulf</text>
+
+      <rect class="tz-node" x="36" y="80" width="344" height="44" rx="6"/>
+      <text class="tz-label" x="208" y="98" text-anchor="middle" font-size="9.2" font-weight="600">6 Prelude + 12 Corex3 + 6 Coda = 48 logical layers</text>
+      <text class="tz-sub" x="208" y="115" text-anchor="middle" font-size="8.6">d=2304, 128-choose-8 (d_ff=1152) · Total 26.39B</text>
+
+      <rect class="tz-op" x="36" y="132" width="344" height="44" rx="6"/>
+      <text class="tz-op-text" x="208" y="150" text-anchor="middle" font-size="9.2" font-weight="600">Active: 1-pass 3.45B -> 3-loop 5.44B (5 Softmaxes)</text>
+      <text class="tz-sub" x="208" y="167" text-anchor="middle" font-size="8.6">4-bit mix infer ~20.0 GB (19.23 GiB w/32K KV) &lt; 32 GB</text>
+
+      <rect class="tz-warn" x="36" y="184" width="344" height="46" rx="6"/>
+      <text class="tz-warn-text" x="208" y="202" text-anchor="middle" font-size="9.2" font-weight="600">BF16 AdamW train: 16-18 B/param = 422-480 GB</text>
+      <text class="tz-sub" x="208" y="219" text-anchor="middle" font-size="8.5">8-10x gulf (edge fits 32 GB vs. >=8x80GB H100 train)</text>
+
+      <text class="tz-sub" x="208" y="262" text-anchor="middle" font-size="8.8">Naive 26.4Bx0.5B=13.2GB misses ~7GB MXFP8/BF16 weights</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="238" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. gate_rank=64 Control Hourglass (36.0x Cut)</text>
+
+      <rect class="tz-node" x="434" y="80" width="312" height="40" rx="6"/>
+      <text class="tz-label" x="590" y="97" text-anchor="middle" font-size="9.2" font-weight="600">Concat input [x; m] in R^4608 (24 dense gates)</text>
+      <text class="tz-sub" x="590" y="113" text-anchor="middle" font-size="8.5">Full-rank 24-layer gates = 0.51B (&gt;1.0 GB/tok)</text>
+
+      <path class="tz-edge-op" d="M 590 120 L 590 132" marker-end="url(#j6f1-en-arr-op)"/>
+
+      <rect class="tz-op" x="466" y="134" width="248" height="42" rx="6"/>
+      <text class="tz-op-text" x="590" y="151" text-anchor="middle" font-size="9.2" font-weight="600">z = P[x; m] in R^64 (gate_rank=64)</text>
+      <text class="tz-sub" x="590" y="168" text-anchor="middle" font-size="8.5">"64-button TV remote" · 24 gates shrink to ~28 MB</text>
+
+      <path class="tz-edge-op" d="M 590 176 L 590 188" marker-end="url(#j6f1-en-arr-op)"/>
+
+      <rect class="tz-node" x="424" y="190" width="332" height="42" rx="6"/>
+      <text class="tz-label" x="590" y="207" text-anchor="middle" font-size="9.2" font-weight="600">F, G expand to κ, γ in R^2304 · 36.0x BW cut</text>
+      <text class="tz-sub" x="590" y="224" text-anchor="middle" font-size="8.5">Low-rank control vs. full-rank 128 MoE knowledge</text>
+
+      <text class="tz-sub" x="590" y="262" text-anchor="middle" font-size="9.0">48.0x cut at d=3072 · same split in LoRA / MLA / LatentMoE</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Inkling-2-Mini 6+12×3+6 topology (3.45B 1-pass → 5.44B 3-loop / 26.39B total), ~20.0 GB (&lt;32 GB) edge inference vs. 422–480 GB BF16 AdamW training gulf, and the gate_rank=64 hourglass (36.0× cut) vs. full-rank 128-expert knowledge.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s4">4. Verifying <code>config.json</code> Budgets and <code>36×</code> Gate Compression in Python<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>This standalone script verifies all four budgets from scratch: the 26.39B parameter count, 3.45B single-pass vs. 5.44B 3-loop active weights, the 20.03 GB / 19.23 GiB edge serving fit vs. 422–475 GB training states, and the exact <code>36.0×</code> / <code>48.0×</code> dense gate reduction:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python">d, d_ff, n_exp, topk, layers, vocab = <span class="tok-num">2304</span>, <span class="tok-num">1152</span>, <span class="tok-num">128</span>, <span class="tok-num">8</span>, <span class="tok-num">24</span>, <span class="tok-num">201024</span>
+exp_p = <span class="tok-num">3</span> * d * d_ff
+attn_p = <span class="tok-num">2</span> * (d * (<span class="tok-num">24</span> * <span class="tok-num">128</span>)) + <span class="tok-num">2</span> * (d * (<span class="tok-num">8</span> * <span class="tok-num">128</span>))
+router_p = d * n_exp
+layer_p = n_exp * exp_p + attn_p + router_p
+body_p = layers * layer_p
+emb_p = <span class="tok-num">2</span> * vocab * d
+vit_mtp_p = <span class="tok-num">0.29e9</span> + <span class="tok-num">0.25e9</span>
+total_p = body_p + emb_p + vit_mtp_p
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Total={total_p/1e9:.2f}B (body={body_p/1e9:.2f}B, &quot;</span>
+      f<span class="tok-str">&quot;emb+head={emb_p/1e9:.2f}B)&quot;</span>)
+
+act_layer = topk * exp_p + attn_p + router_p
+act_1pass = layers * act_layer + <span class="tok-num">1.46e9</span>
+act_3loop = act_1pass + <span class="tok-num">2</span> * <span class="tok-num">12</span> * act_layer
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Active 1-pass={act_1pass/1e9:.2f}B, &quot;</span>
+      f<span class="tok-str">&quot;3-loop={act_3loop/1e9:.2f}B, &quot;</span>
+      f<span class="tok-str">&quot;LMHead FLOPs={2*d*vocab/1e8:.2f}e8&quot;</span>)
+
+parts_gb = [<span class="tok-num">11.47</span>, <span class="tok-num">4.20</span>, <span class="tok-num">3.86</span>, <span class="tok-num">0.50</span>]
+L = <span class="tok-num">32768</span>
+kv_gib = (<span class="tok-num">8</span> * L + <span class="tok-num">40</span> * <span class="tok-bi">min</span>(L, <span class="tok-num">1024</span>)) * <span class="tok-num">2</span> * <span class="tok-num">8</span> * <span class="tok-num">128</span> / <span class="tok-num">1024</span>**<span class="tok-num">3</span>
+tot_gib = <span class="tok-bi">sum</span>(parts_gb) * <span class="tok-num">1e9</span> / <span class="tok-num">1024</span>**<span class="tok-num">3</span> + kv_gib
+train_gb = (total_p * <span class="tok-num">16</span> / <span class="tok-num">1e9</span>, total_p * <span class="tok-num">18</span> / <span class="tok-num">1e9</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Infer={sum(parts_gb):.2f}GB ({tot_gib:.2f}GiB w/32K KV) &quot;</span>
+      f<span class="tok-str">&quot;vs Train={train_gb[0]:.0f}-{train_gb[1]:.0f}GB&quot;</span>)
+
+<span class="tok-kw">for</span> width <span class="tok-kw">in</span> (<span class="tok-num">2304</span>, <span class="tok-num">3072</span>):
+    dense_g = <span class="tok-num">2</span> * width * (<span class="tok-num">2</span> * width)
+    lr_g = <span class="tok-num">2</span> * width * <span class="tok-num">64</span> + <span class="tok-num">2</span> * <span class="tok-num">64</span> * width
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;d={width}: dense24={24*dense_g*2/1e9:.2f}GB vs &quot;</span>
+          f<span class="tok-str">&quot;r64={24*lr_g*2/1e6:.1f}MB ({dense_g/lr_g:.1f}x)&quot;</span>)</code></pre>
+</div>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">Released Shards vs. Illustrative Split Budget</span></summary>
+  <div class="tb-details-body">
+<ul>
+  <li><strong>Released shards vs. split budget</strong>: <code>model.safetensors.index.json</code> totals <code>19,525,870,752</code> bytes (with vision) plus <code>~636 MB</code> <code>mtp.safetensors</code> (<code>~20.16 GB</code>). Our <code>20.03 GB</code> (<code>18.65 GiB</code>) split isolates the <code>26.39B</code> text backbone and an assumed <code>0.25B</code> BF16 MTP head.</li>
+</ul>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Thinking Machines Lab, <em>Introducing Inkling 2 Mini &amp; End-to-End 4-Bit Training (BBBK)</em> (2026); and Inkling-2-Mini <code>config.json</code> &amp; <code>model.safetensors.index.json</code> (Hugging Face, 2026).</li>
+  <li>Goodfire Research, <em>Interpreting Inkling 2 Mini</em> (<a href="https://www.goodfire.com/research/interpreting-inkling-2-mini/" target="_blank" rel="noopener">goodfire.com</a>, 2026).</li>
+  <li>Platform Q, <em>Per-Pass Routing &amp; Causal Masking Ablations on Inkling 2 Mini</em> (2026).</li>
+  <li>DeepSeek-AI, <em>DeepSeek-V2 / V3 Multi-Head Latent Attention (MLA) &amp; MoE Architecture Notes</em> (2024–2025).</li>
+  <li>Edward J. Hu et al., <em>LoRA: Low-Rank Adaptation of Large Language Models</em>, <a href="https://arxiv.org/abs/2106.09685" target="_blank" rel="noopener">arXiv:2106.09685</a> (2021).</li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="Looped Depth, Folded MoE &amp; Latent Theory" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a>
+    <a class="doc-pager-card is-next" href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">Fixed-Point Loops (Done Right Part II)</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="循环深度、折叠架构与潜空间理论" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a>
+    <a class="doc-pager-card is-next" href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">深度循环的固定点收敛（Done Right II）</span></a>
+  </nav>
+
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '从 config.json 解剖 26B 端侧循环 MoE：参数预算、五处 Softmax 与低秩控制瓶颈', en: 'Anatomy of a 26B Edge Looped MoE from config.json: Parameter Budgets, Five Softmax Sites, and Low-Rank Control' };
+    var pills = { zh: '循环深度', en: 'Looped Depth' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Looped%20Depth&lang=zh', en: '../../?cat=handbook&topic=Looped%20Depth' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

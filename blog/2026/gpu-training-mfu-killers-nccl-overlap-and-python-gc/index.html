@@ -1,0 +1,949 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <title>Why Training MFU Drops in Half with Healthy Kernels: NCCL SM Contention, Intra-Op Overlap, and Python GC Pauses · Feiyang Liu</title>
+  <meta name="description" content="Why healthy GPU kernels still lose half MFU: NCCL SM contention (1.81x DeepGEMM slowdown), MegaScale-MoE intra-op overlap, and ~130k-object Python GC pauses.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Why Training MFU Drops in Half with Healthy Kernels: NCCL SM Contention, Intra-Op Overlap, and Python GC Pauses">
+  <meta property="og:description" content="Why healthy GPU kernels still lose half MFU: NCCL SM contention (1.81x DeepGEMM slowdown), MegaScale-MoE intra-op overlap, and ~130k-object Python GC pauses.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/gpu-training-mfu-killers-nccl-overlap-and-python-gc/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/gpu-training-mfu-killers-nccl-overlap-and-python-gc.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="Distributed Training">
+  <meta property="article:tag" content="NCCL">
+  <meta property="article:tag" content="Python GC">
+  <meta property="article:tag" content="MoE">
+  <meta property="article:tag" content="Hardware &amp; Compute">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Why Training MFU Drops in Half with Healthy Kernels: NCCL SM Contention, Intra-Op Overlap, and Python GC Pauses">
+  <meta name="twitter:description" content="Why healthy GPU kernels still lose half MFU: NCCL SM contention (1.81x DeepGEMM slowdown), MegaScale-MoE intra-op overlap, and ~130k-object Python GC pauses.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/gpu-training-mfu-killers-nccl-overlap-and-python-gc.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/gpu-training-mfu-killers-nccl-overlap-and-python-gc/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Training MFU Drops in Half with Healthy Kernels: NCCL SM Contention, Intra-Op Overlap, and Python GC Pauses", "alternativeHeadline": "GPU 算子没错训练 MFU 为何掉一半：NCCL SM 争用、算子内重叠与 Python GC 停顿", "description": "Three cluster-scale MFU killers: 1.81x DeepGEMM slowdowns from NCCL SM contention (plus shared NVLink bandwidth under -comm-window), MegaScale-MoE intra-op overlap, and ~130k-object Python GC hangs.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/gpu-training-mfu-killers-nccl-overlap-and-python-gc/"}, "image": ["https://zaychikliu.github.io/assets/img/og/gpu-training-mfu-killers-nccl-overlap-and-python-gc.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Distributed Training", "NCCL", "Python GC", "MoE"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li class="is-active"><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li class="is-active"><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Distributed%20Training">Distributed Training</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Why Training MFU Drops in Half with Healthy Kernels: NCCL SM Contention, Intra-Op Overlap, and Python GC Pauses</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="5 min read" data-read-zh="约 6 分钟"><time datetime="2026-12-07">7 December 2026</time> · 5 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Distributed%20Training" data-tag="Distributed Training">#Distributed Training</a> <a class="post-tag-pill" href="../../?tag=NCCL" data-tag="NCCL">#NCCL</a> <a class="post-tag-pill" href="../../?tag=Python%20GC" data-tag="Python GC">#Python GC</a> <a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Fast isolated DeepGEMM kernels slow 1.81x when concurrent NCCL steals SMs and NVLink bandwidth under -comm-window.</li>
+      <li>Contrasts naive multi-stream overlap with MegaScale-MoE intra-op pipelining and identifies when overlap turns negative.</li>
+      <li>Debugs cluster-wide stragglers caused by Python Gen-2 GC sweeps over ~130k live training objects and shows leak-safe mitigation.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>单测正常的 DeepGEMM 遇上并发 NCCL 会因 SM 抢占慢 1.81×，加上 <code>-comm-window</code> 带宽争用，吞掉表面可观的计算通信重叠收益。</li>
+      <li>对比粗粒度 Stream 重叠与 MegaScale-MoE 算子内细粒度重叠，定位何时重叠反成负优化。</li>
+      <li>排查 PyTorch 训练期 ~13 万常驻 Python 对象触发 <code>gc.collect()</code> STW 拖垮整机步长，并给出零开销防停顿配置。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. NCCL SM 争用：DeepGEMM 重算慢 1.81× 与 Copy Engine 带宽陷阱</a></li>
+      <li><a href="#zh-s2">2. MegaScale-MoE 算子内重叠与持久巨型核（arXiv:2505.11432）</a></li>
+      <li><a href="#zh-s3">3. Python GC 停顿、CUDA_SCALE_LAUNCH_QUEUES 与 8×H100 35B-A3B 爬坡</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 ~130k 编译对象停顿、CUPTI 诊断与发射队列扩容</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 8×H100 上 35B-A3B（16K 序列）MFU 从 19.5% 救回 23%</a></li>
+      <li><a href="#zh-s4">4. 代码验证：SM 争用步长、NVLink 共享带宽与 35B-A3B MFU 核对</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">排查优先级清单</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. NCCL SM Contention: 1.81× Recompute Slowdown and the NVLink Bandwidth Catch</a></li>
+      <li><a href="#en-s2">2. MegaScale-MoE Intra-Operator Overlap and Persistent Megakernels (arXiv:2505.11432)</a></li>
+      <li><a href="#en-s3">3. Python GC Pauses, CUDA_SCALE_LAUNCH_QUEUES, and the 8×H100 35B-A3B MFU Climb</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 ~130k torch.compile Objects, CUPTI, and Launch Queue Stalls</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 8×H100 35B-A3B (16K BF16) MFU Climb: 19.5% → 23% (~83k TPS)</a></li>
+      <li><a href="#en-s4">4. Executable Sanity Check: Contention Dilation, NVLink Sharing, and MFU Parity</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">Triage Checklist</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. NCCL SM 争用：DeepGEMM 重算慢 1.81× 与 Copy Engine 带宽陷阱</a></li>
+      <li><a href="#zh-s2">2. MegaScale-MoE 算子内重叠与持久巨型核（arXiv:2505.11432）</a></li>
+      <li><a href="#zh-s3">3. Python GC 停顿、CUDA_SCALE_LAUNCH_QUEUES 与 8×H100 35B-A3B 爬坡</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 ~130k 编译对象停顿、CUPTI 诊断与发射队列扩容</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 8×H100 上 35B-A3B（16K 序列）MFU 从 19.5% 救回 23%</a></li>
+      <li><a href="#zh-s4">4. 代码验证：SM 争用步长、NVLink 共享带宽与 35B-A3B MFU 核对</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">排查优先级清单</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. NCCL SM Contention: 1.81× Recompute Slowdown and the NVLink Bandwidth Catch</a></li>
+      <li><a href="#en-s2">2. MegaScale-MoE Intra-Operator Overlap and Persistent Megakernels (arXiv:2505.11432)</a></li>
+      <li><a href="#en-s3">3. Python GC Pauses, CUDA_SCALE_LAUNCH_QUEUES, and the 8×H100 35B-A3B MFU Climb</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 ~130k torch.compile Objects, CUPTI, and Launch Queue Stalls</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 8×H100 35B-A3B (16K BF16) MFU Climb: 19.5% → 23% (~83k TPS)</a></li>
+      <li><a href="#en-s4">4. Executable Sanity Check: Contention Dilation, NVLink Sharing, and MFU Parity</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">Triage Checklist</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>单卡微基准里 <code>DeepGEMM</code> 与 FlashAttention 跑得几乎贴近硬件峰值，可一旦把它们塞进 FSDP + 激活重计算的千卡训练循环，端到端有效算力利用率（MFU）往往直接掉出预期区间——要么重算阶段的单步耗时平白膨胀近一倍，要么训练跑稳几小时后突然出现长达几秒到几十分钟的莫名卡顿，在监控图表上被误判为“网络抖动”。</p>
+
+<p>关于 <code>Megatron-Core</code>、<code>FSDP2</code> 与 <code>5D</code> 并行框架拓扑怎么选，参见<a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh">《分布式训练框架选型与 5D 并行边界：Megatron-Core、FSDP2、跨楼 PP 与 Context Parallelism》</a>。本文专门拆解“算子单跑没错、全栈合跑掉一半 MFU”的三道硬件与运行时墙：<strong>NCCL SM 争用、算子内细粒度重叠，以及 Python 运行时 GC 与发射队列阻塞</strong>。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. NCCL SM 争用：<code>DeepGEMM</code> 重算慢 <code>1.81×</code> 与 <code>Copy Engine</code> 带宽陷阱<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>在 FSDP 叠加激活重计算（Activation Checkpointing）的 MoE 反向阶段，GPU 同一时间既要执行下一层权重的 <code>All-Gather</code>（<code>AG</code>）和本层梯度的 <code>Reduce-Scatter</code>（<code>RS</code>），又要重算本层前向 <code>DeepGEMM</code> 分组矩阵乘。当默认 NCCL 集体通信启动占满大量线程块的 SM 内核时，通信与计算会直接在 <strong>SM 调度槽位、寄存器文件与 L2 缓存带宽</strong>上正面相撞，把原本满载 Tensor Core 算力的核拖进漫长等待。</p>
+
+<p>由于重算阶段在完整训练步里占比可观，一旦通讯把矩阵乘拖慢，整卡的有效算力利用率立刻在表层监控上折半。生产环境 Profile 显示，<strong>NCCL SM 争用直接将 <code>DeepGEMM</code> 重算阶段耗时拉长至隔离基线的 <code>1.81×</code>（慢 <code>81%</code>）</strong>。四步硬件协同缓解路线预计合计可换回 <strong><code>+9.5%</code> 至 <code>+13%</code></strong> 端到端步速：</p>
+
+<ol>
+  <li><strong><code>All-Gather</code> 改走 Copy Engine（DMA / NVLink CE）</strong>：把参数收集卸载到专用拷贝引擎而非 SM 线程块，释放 Tensor Core SM 给 <code>DeepGEMM</code> 和注意力核。</li>
+  <li><strong><code>Reduce-Scatter</code> 采用 <code>2-CTA</code> 对称内存内核</strong>：利用 Symmetric Memory 与 <code>2-CTA</code> 协作完成梯度规约分散，压低通信核的 SM 占用与跨块同步开销。</li>
+  <li><strong>显式为通信路径预留 SM（SM Reservation）</strong>：通过 CUDA Green Contexts 等流隔离机制为通信切出固定少数 SM，防止满载矩阵乘反手饿死通信流水线。</li>
+  <li><strong>把梯度清零（<code>grad.zero_()</code>）移出计算流</strong>：将张量清零放进与下一步数据预取并发的辅助异步流，消灭交接点上的串行气泡。</li>
+</ol>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 310" role="img" aria-label="左：NCCL 争用 SM (1.81×) 与 NVLink 上限；右：Python GC 停顿与 35B-A3B MFU 爬坡">
+      <defs>
+      <marker id="j9f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j9f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j9f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j9f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j9f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="286" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">左：NCCL 争用 SM (1.81×) 与 NVLink 上限；右：Python GC 停顿与 35B-A3B MFU 爬坡</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="238" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. DeepGEMM 重算争用 (1.81×) 与四步缓解</text>
+
+      <text class="tz-sub" x="38" y="95" font-size="9.2">单跑基准</text>
+      <rect class="tz-node" x="126" y="82" width="110" height="17" rx="4"/>
+      <text class="tz-mono" x="244" y="94" font-size="9.0">1.00×</text>
+
+      <text class="tz-warn-text" x="38" y="118" font-size="9.2">NCCL 争用</text>
+      <rect class="tz-warn" x="126" y="105" width="199" height="17" rx="4"/>
+      <text class="tz-warn-text" x="332" y="117" font-size="9.0" font-weight="600">1.81×</text>
+
+      <text class="tz-op-text" x="38" y="141" font-size="9.2">4步缓解后</text>
+      <rect class="tz-op" x="126" y="128" width="119" height="17" rx="4"/>
+      <text class="tz-op-text" x="252" y="140" font-size="9.0" font-weight="600">1.06–1.10×</text>
+
+      <rect class="tz-op" x="36" y="153" width="344" height="42" rx="6"/>
+      <text class="tz-op-text" x="208" y="170" text-anchor="middle" font-size="9.0" font-weight="600">CopyEngine AG + 2CTA RS + 留 SM + 移出 grad.zero_()</text>
+      <text class="tz-sub" x="208" y="186" text-anchor="middle" font-size="8.4">步速追回 +9.5%..+13% · 算子内 Tile/Warp 重叠 (1.41×)</text>
+
+      <rect class="tz-warn" x="36" y="203" width="344" height="42" rx="6"/>
+      <text class="tz-warn-text" x="208" y="220" text-anchor="middle" font-size="9.1" font-weight="600">FSDP -comm-window on: AG + RS 仍共享 NVLink</text>
+      <text class="tz-sub" x="208" y="236" text-anchor="middle" font-size="8.4">H100 (450 GB/s): 单 AG 19.4ms → 并发下限 38.9ms</text>
+
+      <text class="tz-sub" x="208" y="268" text-anchor="middle" font-size="8.9">保留 NCCL 容错能力, 先调零 SM/CE 开关并核对 nsys</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="238" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. ~130k 对象 GC 停顿与 8×H100 MFU 救回</text>
+
+      <rect class="tz-warn" x="418" y="82" width="344" height="46" rx="6"/>
+      <text class="tz-warn-text" x="590" y="100" text-anchor="middle" font-size="9.2" font-weight="600">torch.compile ~130k 对象 + protobuf 循环引用</text>
+      <text class="tz-sub" x="590" y="117" text-anchor="middle" font-size="8.5">Stop-the-World GC 停顿 + Command Buffer Full 队列阻塞</text>
+
+      <rect class="tz-op" x="418" y="136" width="344" height="46" rx="6"/>
+      <text class="tz-op-text" x="590" y="154" text-anchor="middle" font-size="9.2" font-weight="600">CUPTI 剥离气泡 + CUDA_SCALE_LAUNCH_QUEUES</text>
+      <text class="tz-sub" x="590" y="171" text-anchor="middle" font-size="8.5">gc.freeze() + gc.disable() + Rust/C++ 异步预取日志</text>
+
+      <rect class="tz-node" x="418" y="190" width="344" height="46" rx="6"/>
+      <text class="tz-label" x="590" y="208" text-anchor="middle" font-size="9.2" font-weight="600">8×H100 35B-A3B (16K): 19.5% → 21% → 23.1% MFU</text>
+      <text class="tz-sub" x="590" y="225" text-anchor="middle" font-size="8.5">83k tok/s 口径: 纯 6N=18.9% vs 计入 16K Attn=23.1%</text>
+
+      <text class="tz-sub" x="590" y="268" text-anchor="middle" font-size="8.9">同源解法: TPU HostGCLifecycle 每 16 步 gc.collect(1)</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 1</strong>：NCCL SM 争用拖慢 DeepGEMM 重算 1.81× 及四步缓解（+9.5%..+13%）与 FSDP -comm-window 共享 NVLink 物理上限（19.4ms vs 38.9ms），配合 ~13 万 torch.compile 对象 GC 停顿与 CUPTI / CUDA_SCALE_LAUNCH_QUEUES / gc.freeze 将 8×H100 35B-A3B 救回 23.1% MFU。</figcaption>
+</figure>
+
+<p>在这个优化方向上，工程界存在两处必须点破的真实边界：</p>
+
+<ul>
+  <li><strong>开启 <code>-comm-window on</code> 后的 NVLink 共享带宽</strong>：FSDP 开启 <code>-comm-window on</code> 时，<code>AG</code> 走 Copy Engine、<code>RS</code> 走 SM 核，算力错开但<strong>仍共享同一条 NVLink 总线</strong>，不可按无限带宽叠加估算。</li>
+  <li><strong>别为绕 SM 争用盲目删掉 NCCL</strong>：单机 8 卡可用 CUDA IPC + CE 替代，但跨节点 RDMA 面对掉卡与弹性容错时自研传输器极易反噬。应先开 NCCL 零 SM / CE 开关并核对 <code>nsys</code>。</li>
+</ul>
+
+<hr>
+
+<h2 id="zh-s2">2. <code>MegaScale-MoE</code> 算子内重叠与持久巨型核（<code>arXiv:2505.11432</code>）<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>即使排除了 SM 争用，传统 MoE 框架把“完整 <code>All-to-All</code> 分发 → <code>GroupedGEMM</code> → 完整 <code>All-to-All</code> 聚合”排成粗粒度串行阶段，仍会在关键路径上暴露出大量等待屏障。<strong>图 1</strong> 展示了 Jin 等人（2025, <code>arXiv:2505.11432</code>, Fig. 10）在 <strong>MegaScale-MoE</strong> 中落地的算子内（Intra-Operator）细粒度重叠方案：</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/gpu-training-mfu-killers-nccl-overlap-and-python-gc/megascale-moe-comm-overlap.png" alt="原论文图（Jin et al., 2025, Fig. 10）：大规模 MoE 训练中的算子内细粒度通信-计算重叠：(a) A2A+GEMM 的 tile 级数据流，(b) SM 上并发 warp 交错执行通信与矩阵乘，(c) All-Gather + Scatter + GroupedGEMM 细粒度流水线（arXiv:2505.11432）。" width="1400" height="436" style="aspect-ratio: 1400 / 436;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：大规模 MoE 训练中的算子内细粒度通信-计算重叠：(a) A2A+GEMM 的 tile 级数据流，(b) SM 上并发 warp 交错执行通信与矩阵乘，(c) All-Gather + Scatter + GroupedGEMM 细粒度流水线（<a href="https://arxiv.org/abs/2505.11432" target="_blank" rel="noopener">arXiv:2505.11432</a>）。（原论文 Jin et al., 2025, Fig. 10）</figcaption>
+</figure>
+
+<p>从 <strong>图 1</strong> 的三幅子图可以拆解算子内融合如何切碎粗粒度屏障：</p>
+
+<ul>
+  <li><strong>图 1(a) Tile 级 <code>A2A + GEMM</code> 数据流</strong>：远程加载核每完成一个输出激活 Tile 的搬运就置位对应信号，本地计算核轮询到信号即对已就绪 Tile 发起矩阵乘，不再等待整块张量到齐。</li>
+  <li><strong>图 1(b) SM 内并发 Warp 交错执行</strong>：在同一组 SM 上，通信 Warp（<code>C</code>）、等待与局部更新 Warp（<code>L</code>）与矩阵乘 Warp（<code>G</code>）按细粒度时间片交错调度，把同步延迟压进单 Tile 周期。</li>
+  <li><strong>图 1(c) <code>All-Gather + Scatter + GroupedGEMM</code> 流水线</strong>：将跨卡远程读取与按专家路由重排（Fused Scatter）直接打通进 <code>Subtask</code> 输入 Tile，紧接着喂给 <code>Expert 0</code> <code>GroupedGEMM</code>，消除了独立的重排缓冲读写。</li>
+</ul>
+
+<p>在更新的生产通信演进中，这一思路延伸出 <code>MoonEP</code>（通过动态冗余专家把各卡负载锁死在 <code>S×K</code> 静态形状防偏斜 OOM）以及在 <code>NVL72</code> 高速域内将分发、专家 FFN 与聚合直接编译进单一持久化巨型核的 <code>Mixture-of-Kittens</code>（<code>arXiv:2609.36070</code>，在 512 卡 GB300 NVL72 上报出 <code>1.41×</code> 端到端加速）。</p>
+
+<hr>
+
+<h2 id="zh-s3">3. Python GC 停顿、<code>CUDA_SCALE_LAUNCH_QUEUES</code> 与 <code>8×H100 35B-A3B</code> 爬坡<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>把底层通信与算子重叠理顺后，生产级 Python 训练器（以及 <code>SGLang</code> 等长稳服务进程）还会撞上一堵极易被误判为硬件故障的软件墙：<strong>Python 周期性垃圾回收与发射队列阻塞</strong>。</p>
+
+<h3 id="zh-s3-1">3.1 <code>~130k</code> 编译对象停顿、<code>CUPTI</code> 诊断与发射队列扩容<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<ul>
+  <li><strong><code>torch.compile</code> 13 万对象与闭包循环</strong>：<code>torch.compile</code> 缓存会在运行期累积约 <strong>13 万（~130k）</strong> 受 GC 追踪的对象；<code>protobuf</code> 闭包循环又使引用计数失效，周期性触发全代 Stop-the-World GC 锁死 CUDA 发射。</li>
+  <li><strong><code>CUPTI</code> 直接观测优于重型 <code>Kineto</code></strong>：Kineto 包装引入高额 CPU 开销且易拖垮 Perfetto 浏览器前端；工程上更推荐直接用 <strong><code>CUPTI</code></strong>（如 Blackwell HES）采集离线时间戳，精准剥离主机空转与设备执行。</li>
+  <li><strong><code>CUDA_SCALE_LAUNCH_QUEUES</code> 治 <code>Command Buffer Full</code></strong>：FSDP + AMP 叠加大量未融合小算子发射时极易堵满硬件队列报 <code>Command Buffer Full</code>；调大 <code>CUDA_SCALE_LAUNCH_QUEUES</code> 即可解除发射阻塞。</li>
+  <li><strong>确定性运行时治本组合</strong>：改用离线二进制分片预分词、把日志和预取剥离到 <strong>Rust/C++ 边缘线程池</strong>，并在主循环关掉自动分代 GC。</li>
+</ul>
+
+<p>这种在同步边界统一清理对象的思路，与 Cloud TPU 栈上的 <code>HostGCLifecycle</code> 如出一辙——后者在预热步后执行 <code>gc.freeze()</code> 冻结常驻对象并调用 <code>gc.disable()</code> 关闭后台自动回收，再每隔 16 步在全集群同步边界触发一次轻量的第 1 代回收 <code>gc.collect(1)</code>，直接清掉了 <code>+45 MB/step</code> 的 <code>XLATensor</code> 内存泄漏与多机随机 GC 气泡（详见<a href="../nexttransformer-cloud-tpu-gspmd-porting/?lang=zh">《零修改上游把 7 大 LLM 架构搬上 Cloud TPU：PyTorch/XLA GSPMD、纯 MXU 算子与无同步训练》</a>）。</p>
+
+<h3 id="zh-s3-2">3.2 <code>8×H100</code> 上 <code>35B-A3B</code>（16K 序列）MFU 从 <code>19.5%</code> 救回 <code>23%</code><a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
+
+<p>在 <strong>8 张 H100</strong> 上以 <strong>BF16 精度、16K 上下文</strong>训练 <strong><code>35B-A3B</code></strong>（总参 35B、激活约 3B、40 层 3:1 GDN 混合架构）时，团队通过“Trace 剥离 → 分项治理”记录下清晰的 MFU 爬坡轨迹：</p>
+
+<ol>
+  <li><strong>初始基线 <code>19.5%</code> MFU</strong>：受限于运行时主机卡顿、未融合 GDN 线性注意力碎片与 MoE 路由瓶颈；</li>
+  <li><strong>清除运行时停顿与算子修复后升至 <code>21%</code></strong>：剥离主机 GC/发射气泡并优化前向 GDN 与 MoE 核心；</li>
+  <li><strong>理顺 FSDP 计算-通信重叠后站上 <code>23%</code>（约 <code>83k</code> tokens/s）</strong>：注意横向比较 MFU 时必须对齐分母与分子口径——仅算稠密 <code>6 * N_act</code> 时 <code>83k TPS</code> 对应约 <code>18.9%</code>，把 10 层全注意力的 16K 因果前反向计算（<code>6 * L_attn * hq * dh * S</code>）计入分子后才是 <code>23.1%</code>。</li>
+</ol>
+
+<hr>
+
+<h2 id="zh-s4">4. 代码验证：SM 争用步长、NVLink 共享带宽与 <code>35B-A3B</code> MFU 核对<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>下面这段自包含 <code>python3</code> 脚本验证三组核心工程算术：<code>DeepGEMM</code> 重算（占基线 <code>25%</code>）遭受 <code>1.81×</code> SM 争用后的步长膨胀与四步提速区间；Copy-Engine <code>All-Gather</code> 与 SM <code>Reduce-Scatter</code> 在 H100 NVLink（单向 <code>450 GB/s</code>）上并发时的有效带宽分享上限；以及 <code>8×H100</code> <code>35B-A3B</code> 在 <code>16K</code> 上下文下 <code>18.9%</code> vs. <code>23.1%</code> 的口径差。</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-com"># 1. NCCL SM contention (1.81x recompute) &amp; 4-step recovery</span>
+recomp_frac = <span class="tok-num">0.25</span>
+contended = (<span class="tok-num">1.0</span> - recomp_frac) + recomp_frac * <span class="tok-num">1.81</span>
+rec_lo, rec_hi = contended / <span class="tok-num">1.130</span>, contended / <span class="tok-num">1.095</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Step={contended:.4f}x -&gt; {rec_lo:.4f}x..{rec_hi:.4f}x&quot;</span>)
+
+<span class="tok-com"># 2. Copy-Engine AG + SM RS sharing H100 NVLink bandwidth</span>
+nvlink_uni_gbs = <span class="tok-num">450.0</span>
+grad_gb = <span class="tok-num">35.0</span> * <span class="tok-num">2.0</span> / <span class="tok-num">8.0</span>
+ag_time_solo_ms = (grad_gb / nvlink_uni_gbs) * <span class="tok-num">1000.0</span>
+concurrent_ms = ((<span class="tok-num">2.0</span> * grad_gb) / nvlink_uni_gbs) * <span class="tok-num">1000.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;AG solo={ag_time_solo_ms:.1f}ms, &quot;</span>
+      f<span class="tok-str">&quot;AG+RS shared-NVLink floor={concurrent_ms:.1f}ms&quot;</span>)
+
+<span class="tok-com"># 3. 8xH100 35B-A3B @ 16K BF16 MFU check (83k TPS, 3:1 hybrid)</span>
+n_act, l_attn, hq, dh = <span class="tok-num">3.0e9</span>, <span class="tok-num">10</span>, <span class="tok-num">32</span>, <span class="tok-num">128</span>
+S, tps, peak = <span class="tok-num">16384</span>, <span class="tok-num">83000</span>, <span class="tok-num">8</span> * <span class="tok-num">989.5e12</span>
+mfu_dense = (<span class="tok-num">6</span> * n_act * tps) / peak
+attn_16k = <span class="tok-num">6</span> * l_attn * hq * dh * S
+mfu_16k = ((<span class="tok-num">6</span> * n_act + attn_16k) * tps) / peak
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;MFU 6N={mfu_dense:.1%}, w/16K-attn={mfu_16k:.1%}&quot;</span>)</code></pre>
+</div>
+
+<p>实测输出如下：<code>Step=1.2025x -&gt; 1.0642x..1.0982x</code>；<code>AG solo=19.4ms, AG+RS shared-NVLink floor=38.9ms</code>；<code>MFU 6N=18.9%, w/16K-attn=23.1%</code>。</p>
+
+<h3 id="zh-s4-1">排查优先级清单<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
+
+<ol>
+  <li><strong>先抓 <code>nsys</code> / <code>CUPTI</code> 看主机间隙与 SM 互斥</strong>：别直接猜参数或重写 NCCL——先核对 <code>AG</code> 是否已走 Copy Engine、<code>grad.zero_()</code> 是否已移出计算流，以及 <code>AG + RS</code> 并发是否已经触及 NVLink 物理带宽天花板。</li>
+  <li><strong>给 Python 运行时做减法</strong>：主循环关掉自动分代 GC 并在全同步边界手动回收；遇到小算子密集发射导致的 <code>Command Buffer Full</code>，第一时间检查 <code>CUDA_SCALE_LAUNCH_QUEUES</code>。</li>
+  <li><strong>对齐 MFU 口径后再比高低</strong>：同时列出纯 <code>6N</code> 与含长上下文注意力的 MFU 口径，确保优化收益落在真实 tokens/s 而不是换了分母。</li>
+</ol>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Chao Jin, Ziheng Jiang, Zhihao Bai, et al. (2025). <em>MegaScale-MoE: Large-Scale Communication-Efficient Training of Mixture-of-Experts Models in Production</em>. <a href="https://arxiv.org/abs/2505.11432" target="_blank" rel="noopener">arXiv:2505.11432</a>.</li>
+  <li>Stuart H. Sul et al. (2026). <em>Mixture-of-Kittens: MoE Megakernel for NVL72s</em>. <a href="https://arxiv.org/abs/2609.36070" target="_blank" rel="noopener">arXiv:2609.36070</a>.</li>
+  <li>DeepSeek-AI (2025–2026). <em>DeepEP</em> (<a href="https://github.com/deepseek-ai/DeepEP" target="_blank" rel="noopener">deepseek-ai/DeepEP</a>) &amp; MoonshotAI <em>MoonEP</em> (<a href="https://github.com/MoonshotAI/MoonEP" target="_blank" rel="noopener">MoonshotAI/MoonEP</a>).</li>
+  <li>NVIDIA CUDA Documentation. <em>CUPTI (CUDA Profiling Tools Interface)</em>, <em>Green Contexts</em>, &amp; <code>CUDA_SCALE_LAUNCH_QUEUES</code> Launch Queue Controls.</li>
+  <li><code>NextTransformer</code> Runtime Engineering. <em><code>HostGCLifecycle</code> Synchronized GC Freeze and Interval Collection</em> — cross-referenced in <a href="../nexttransformer-cloud-tpu-gspmd-porting/?lang=zh">零修改上游把 7 大 LLM 架构搬上 Cloud TPU</a>.</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Microbenchmarks for <code>DeepGEMM</code> and FlashAttention can run near peak Tensor Core utilization in isolation, only for end-to-end Model FLOPs Utilization (MFU) to collapse once wrapped in an FSDP + activation-checkpointing training loop. Either recomputation step times double silently, or healthy multi-day runs suffer multi-second to multi-minute pauses that dashboards mislabel as "network hiccups."</p>
+
+<p>For framework selection across <code>Megatron-Core</code>, <code>FSDP2</code>, <code>TorchTitan</code>, and 5D parallelism topologies, see <a href="../distributed-training-frameworks-fsdp2-megatron-nccl/">Distributed Training Frameworks and 5D Parallelism: Megatron-Core, FSDP2, Cross-DC PP, and Context Parallelism</a>. Below we isolate the three runtime and hardware execution killers that erode MFU even when every kernel looks fast on its own.</p>
+
+<hr>
+
+<h2 id="en-s1">1. NCCL SM Contention: <code>1.81×</code> Recompute Slowdown and the NVLink Bandwidth Catch<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>During FSDP backward passes with activation checkpointing, GPUs concurrently issue next-layer parameter <code>All-Gather</code> (<code>AG</code>) and current-layer gradient <code>Reduce-Scatter</code> (<code>RS</code>) alongside forward recomputation (<code>DeepGEMM</code> GroupedGEMM). When default NCCL collectives launch SM-heavy kernels concurrently with <code>DeepGEMM</code>, communication and compute collide on <strong>SM warp slots, register files, and L2 bandwidth</strong>.</p>
+
+<p>Production profiling shows <strong>NCCL SM contention slows <code>DeepGEMM</code> recomputation by <code>1.81×</code> (<code>+81%</code> longer recompute)</strong> relative to an isolated baseline. A four-step hardware mitigation path recovers an estimated <strong><code>+9.5%</code> to <code>+13%</code></strong> end-to-end step speedup:</p>
+
+<ol>
+  <li><strong>Offload <code>All-Gather</code> to Copy Engines (DMA / NVLink CE)</strong>: Moving parameter gathers off SMs frees Tensor Cores for <code>DeepGEMM</code> and attention kernels.</li>
+  <li><strong>Run <code>Reduce-Scatter</code> on <code>2-CTA</code> Symmetric Kernels</strong>: Symmetric-memory <code>2-CTA</code> kernels shrink SM occupancy and cross-block synchronization overhead during gradient scatter.</li>
+  <li><strong>Reserve Dedicated SMs for Communication</strong>: Carve out a fixed SM slice (e.g., via CUDA green contexts) so saturated GEMM waves cannot starve collectives into long tails.</li>
+  <li><strong>Move <code>grad.zero_()</code> Off the Main Compute Stream</strong>: Zero gradient buffers on an auxiliary stream overlapped with data prefetch so trivial memsets do not stall overlap boundaries.</li>
+</ol>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 310" role="img" aria-label="Left: NCCL SM Contention (1.81x) &amp; NVLink Floor; Right: Python GC &amp; MFU Recovery">
+      <defs>
+      <marker id="j9f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j9f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j9f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j9f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j9f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="286" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">Left: NCCL SM Contention (1.81x) &amp; NVLink Floor; Right: Python GC &amp; MFU Recovery</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="238" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. DeepGEMM Recompute Contention &amp; 4-Step Fix</text>
+
+      <text class="tz-sub" x="38" y="95" font-size="9.2">Solo 1.00x</text>
+      <rect class="tz-node" x="126" y="82" width="110" height="17" rx="4"/>
+      <text class="tz-mono" x="244" y="94" font-size="9.0">1.00×</text>
+
+      <text class="tz-warn-text" x="38" y="118" font-size="9.2">NCCL 1.81x</text>
+      <rect class="tz-warn" x="126" y="105" width="199" height="17" rx="4"/>
+      <text class="tz-warn-text" x="332" y="117" font-size="9.0" font-weight="600">1.81×</text>
+
+      <text class="tz-op-text" x="38" y="141" font-size="9.2">Fixed ~1.08</text>
+      <rect class="tz-op" x="126" y="128" width="119" height="17" rx="4"/>
+      <text class="tz-op-text" x="252" y="140" font-size="9.0" font-weight="600">1.06–1.10×</text>
+
+      <rect class="tz-op" x="36" y="153" width="344" height="42" rx="6"/>
+      <text class="tz-op-text" x="208" y="170" text-anchor="middle" font-size="9.0" font-weight="600">CopyEngine AG + 2-CTA RS + Reserve SM + Off-stream zero</text>
+      <text class="tz-sub" x="208" y="186" text-anchor="middle" font-size="8.4">+9.5%..+13% step gain · Intra-op Tile/Warp overlap (1.41x)</text>
+
+      <rect class="tz-warn" x="36" y="203" width="344" height="42" rx="6"/>
+      <text class="tz-warn-text" x="208" y="220" text-anchor="middle" font-size="9.1" font-weight="600">FSDP -comm-window on: AG + RS still share NVLink</text>
+      <text class="tz-sub" x="208" y="236" text-anchor="middle" font-size="8.4">H100 (450 GB/s): solo AG 19.4ms -> concurrent 38.9ms</text>
+
+      <text class="tz-sub" x="208" y="268" text-anchor="middle" font-size="8.9">Keep NCCL fault tolerance; tune CE/SM flags + nsys first</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="238" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. ~130k-Object GC Hangs &amp; 35B-A3B MFU Ramp</text>
+
+      <rect class="tz-warn" x="418" y="82" width="344" height="46" rx="6"/>
+      <text class="tz-warn-text" x="590" y="100" text-anchor="middle" font-size="9.2" font-weight="600">~130k torch.compile objects + protobuf ref cycles</text>
+      <text class="tz-sub" x="590" y="117" text-anchor="middle" font-size="8.5">Stop-the-World GC pauses + Command Buffer Full stalls</text>
+
+      <rect class="tz-op" x="418" y="136" width="344" height="46" rx="6"/>
+      <text class="tz-op-text" x="590" y="154" text-anchor="middle" font-size="9.2" font-weight="600">CUPTI host-gap trace + CUDA_SCALE_LAUNCH_QUEUES</text>
+      <text class="tz-sub" x="590" y="171" text-anchor="middle" font-size="8.5">gc.freeze() + gc.disable() + Rust/C++ async prefetch/log</text>
+
+      <rect class="tz-node" x="418" y="190" width="344" height="46" rx="6"/>
+      <text class="tz-label" x="590" y="208" text-anchor="middle" font-size="9.2" font-weight="600">8xH100 35B-A3B (16K): 19.5% -> 21% -> 23.1% MFU</text>
+      <text class="tz-sub" x="590" y="225" text-anchor="middle" font-size="8.5">83k TPS scope: 6N-only 18.9% vs. w/16K attn 23.1%</text>
+
+      <text class="tz-sub" x="590" y="268" text-anchor="middle" font-size="8.9">Same pattern: TPU HostGCLifecycle sync gc.collect(1) / 16 steps</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 1</strong>: NCCL SM contention slowing DeepGEMM recompute 1.81× with 4-step fixes (+9.5%..+13%) and FSDP -comm-window shared NVLink floors (19.4ms vs. 38.9ms), paired with ~130k torch.compile GC hangs and CUPTI / CUDA_SCALE_LAUNCH_QUEUES / gc.freeze recovering 23.1% MFU on 8×H100 35B-A3B.</figcaption>
+</figure>
+
+<p>Two practical boundaries keep teams from misapplying this diagnosis:</p>
+
+<ul>
+  <li><strong>Shared NVLink bandwidth under <code>-comm-window on</code></strong>: <code>AG</code> runs on Copy Engine P2P and <code>RS</code> on NCCL SM kernels, avoiding SM interference—<strong>yet both share one physical NVLink fabric</strong>, so <code>AG + RS</code> must budget total directional bandwidth.</li>
+  <li><strong>Do not rip out NCCL prematurely</strong>: Inside 8 GPUs, CUDA IPC + CE P2P works; across multi-node RDMA with elastic drops, custom reliable transport backfires. Verify NCCL zero-SM / CE paths on <code>nsys</code> timelines before local bypasses.</li>
+</ul>
+
+<hr>
+
+<h2 id="en-s2">2. <code>MegaScale-MoE</code> Intra-Operator Overlap and Persistent Megakernels (<code>arXiv:2505.11432</code>)<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Even without SM contention, coarse-grained stages—waiting for an entire <code>All-to-All</code> dispatch before launching <code>GroupedGEMM</code>, then running a full <code>All-to-All</code> combine—expose communication latency on the critical path. <strong>Figure 1</strong> shows the intra-operator overlap pipeline from Jin et al. (2025, <code>arXiv:2505.11432</code>, Fig. 10) in <strong>MegaScale-MoE</strong>:</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/gpu-training-mfu-killers-nccl-overlap-and-python-gc/megascale-moe-comm-overlap.png" alt="Original paper figure (Jin et al., 2025, Fig. 10): Fine-grained intra-operator communication–computation overlap in MoE training: (a) tile-level A2A+GEMM data flow, (b) interleaved warp-level A2A+GEMM execution across SMs, and (c) AG+Scatter+GroupedGEMM pipeline (arXiv:2505.11432)." width="1400" height="436" style="aspect-ratio: 1400 / 436;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Fine-grained intra-operator communication–computation overlap in MoE training: (a) tile-level A2A+GEMM data flow, (b) interleaved warp-level A2A+GEMM execution across SMs, and (c) AG+Scatter+GroupedGEMM pipeline (<a href="https://arxiv.org/abs/2505.11432" target="_blank" rel="noopener">arXiv:2505.11432</a>). (Source: Jin et al., 2025, Fig. 10)</figcaption>
+</figure>
+
+<p>Walking through <strong>Figure 1</strong>'s three panels shows how fine-grained scheduling hides collective barriers:</p>
+
+<ul>
+  <li><strong>Panel (a) Tile-level <code>A2A + GEMM</code></strong>: Remote loads write arrival tiles and raise per-tile signals so local MatMul warps compute on ready tiles immediately without waiting for the entire tensor.</li>
+  <li><strong>Panel (b) Concurrent Warp Interleaving</strong>: On shared SMs, communication (<code>C</code>), signal-wait/local updates (<code>L</code>), and GEMM (<code>G</code>) warps interleave at fine granularity, shrinking synchronization stalls to single-tile durations.</li>
+  <li><strong>Panel (c) <code>AG + Scatter + GroupedGEMM</code> Pipeline</strong>: Remote loads and expert scatter fuse directly into <code>Subtask</code> input tiles feeding <code>Expert 0</code> <code>GroupedGEMM</code> tiles, eliminating intermediate permutation buffers.</li>
+</ul>
+
+<p>Recent stacks push this further via <code>MoonEP</code> (locking static <code>S×K</code> per-rank shapes with dynamic redundant experts to prevent skew OOMs) and single persistent <code>NVL72</code> megakernels like <code>Mixture-of-Kittens</code> (<code>arXiv:2609.36070</code>), reporting <strong><code>1.41×</code></strong> end-to-end speedups on 512× GB300 NVL72.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Python GC Pauses, <code>CUDA_SCALE_LAUNCH_QUEUES</code>, and the <code>8×H100 35B-A3B</code> MFU Climb<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Once hardware SM overlap is clean, Python trainers—and long-lived Python serving engines like <code>SGLang</code>—regularly hit a software wall mistaken for cluster networking jitter: <strong>cyclic stop-the-world garbage collection and launch-queue saturation</strong>.</p>
+
+<h3 id="en-s3-1">3.1 <code>~130k</code> <code>torch.compile</code> Objects, <code>CUPTI</code>, and Launch Queue Stalls<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<ul>
+  <li><strong>~130k <code>torch.compile</code> objects &amp; <code>protobuf</code> cycles</strong>: Complex imports bloat memory, <code>torch.compile</code> retains ~<strong>130,000 GC-tracked objects</strong>, and <code>protobuf</code> closures defeat refcounting—triggering stop-the-world GC pauses on main-thread kernel launches.</li>
+  <li><strong><code>CUPTI</code> over heavy <code>Kineto</code> wrappers</strong>: Heavy Kineto captures add host overhead and stall Perfetto web viewers. Pull device timestamps directly via <strong><code>CUPTI</code></strong> (or Blackwell HES) to isolate host Python stalls from GPU compute.</li>
+  <li><strong><code>CUDA_SCALE_LAUNCH_QUEUES</code> for <code>Command Buffer Full</code></strong>: Fragmented small-kernel runs (AMP + FSDP + uncoalesced ops) saturate hardware command queues with <code>Command Buffer Full</code> stalls; raise queue depth via <code>CUDA_SCALE_LAUNCH_QUEUES</code>.</li>
+  <li><strong>Deterministic runtime hygiene</strong>: Pre-tokenize to binary shards, offload I/O to <strong>Rust/C++ pools</strong>, and disable cyclic GC during steps—mirroring TPU <code>HostGCLifecycle</code> (<code>gc.freeze()</code> + <code>gc.disable()</code>, <a href="../nexttransformer-cloud-tpu-gspmd-porting/">Porting 7 LLM Architectures to Cloud TPU</a>).</li>
+</ul>
+
+<h3 id="en-s3-2">3.2 <code>8×H100</code> <code>35B-A3B</code> (<code>16K</code> BF16) MFU Climb: <code>19.5% → 23%</code> (<code>~83k TPS</code>)<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<p>Profiling <strong><code>35B-A3B</code></strong> (<code>~3B</code> active, <code>40</code>-layer 3:1 GDN hybrid, <code>16K</code> context, <code>BF16</code>) on <strong><code>8×H100</code></strong> illustrates how iterative runtime isolation restores throughput:</p>
+
+<ol>
+  <li><strong>Baseline <code>19.5%</code> MFU</strong>: Bottlenecked by Python runtime jitter, fragmented GDN linear-attention ops, and MoE routing inefficiencies.</li>
+  <li><strong>Lift to <code>21%</code> MFU</strong>: Eliminating host stalls and consolidating forward GDN and MoE kernels.</li>
+  <li><strong>Reach <code>23%</code> MFU (<code>~83k tokens/s</code>)</strong>: Aligning FSDP compute-comm overlap lifts MFU to <code>23%</code>. Always check denominators: dense <code>6 * N_act</code> FLOPs give <strong><code>18.9%</code></strong>, while adding <code>16K</code> causal attention (<code>6 * L_attn * hq * dh * S</code>) yields <strong><code>23.1%</code></strong>.</li>
+</ol>
+
+<hr>
+
+<h2 id="en-s4">4. Executable Sanity Check: Contention Dilation, NVLink Sharing, and MFU Parity<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>This runnable <code>python3</code> script checks step dilation under <code>1.81×</code> recompute slowdown and <code>+9.5%..+13%</code> recovery, shared H100 NVLink bandwidth (<code>450 GB/s</code> unidirectional) when Copy-Engine <code>AG</code> overlaps SM <code>RS</code>, and the <code>18.9%</code> vs. <code>23.1%</code> MFU accounting gap on <code>8×H100 35B-A3B</code>.</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-com"># 1. NCCL SM contention (1.81x recompute) &amp; 4-step recovery</span>
+recomp_frac = <span class="tok-num">0.25</span>
+contended = (<span class="tok-num">1.0</span> - recomp_frac) + recomp_frac * <span class="tok-num">1.81</span>
+rec_lo, rec_hi = contended / <span class="tok-num">1.130</span>, contended / <span class="tok-num">1.095</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Step={contended:.4f}x -&gt; {rec_lo:.4f}x..{rec_hi:.4f}x&quot;</span>)
+
+<span class="tok-com"># 2. Copy-Engine AG + SM RS sharing H100 NVLink bandwidth</span>
+nvlink_uni_gbs = <span class="tok-num">450.0</span>
+grad_gb = <span class="tok-num">35.0</span> * <span class="tok-num">2.0</span> / <span class="tok-num">8.0</span>
+ag_time_solo_ms = (grad_gb / nvlink_uni_gbs) * <span class="tok-num">1000.0</span>
+concurrent_ms = ((<span class="tok-num">2.0</span> * grad_gb) / nvlink_uni_gbs) * <span class="tok-num">1000.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;AG solo={ag_time_solo_ms:.1f}ms, &quot;</span>
+      f<span class="tok-str">&quot;AG+RS shared-NVLink floor={concurrent_ms:.1f}ms&quot;</span>)
+
+<span class="tok-com"># 3. 8xH100 35B-A3B @ 16K BF16 MFU check (83k TPS, 3:1 hybrid)</span>
+n_act, l_attn, hq, dh = <span class="tok-num">3.0e9</span>, <span class="tok-num">10</span>, <span class="tok-num">32</span>, <span class="tok-num">128</span>
+S, tps, peak = <span class="tok-num">16384</span>, <span class="tok-num">83000</span>, <span class="tok-num">8</span> * <span class="tok-num">989.5e12</span>
+mfu_dense = (<span class="tok-num">6</span> * n_act * tps) / peak
+attn_16k = <span class="tok-num">6</span> * l_attn * hq * dh * S
+mfu_16k = ((<span class="tok-num">6</span> * n_act + attn_16k) * tps) / peak
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;MFU 6N={mfu_dense:.1%}, w/16K-attn={mfu_16k:.1%}&quot;</span>)</code></pre>
+</div>
+
+<p>Running this script prints: <code>Step=1.2025x -&gt; 1.0642x..1.0982x</code>; <code>AG solo=19.4ms, AG+RS shared-NVLink floor=38.9ms</code>; and <code>MFU 6N=18.9%, w/16K-attn=23.1%</code>.</p>
+
+<h3 id="en-s4-1">Triage Checklist<a class="heading-anchor" href="#en-s4-1" aria-label="Copy section link">#</a></h3>
+
+<ol>
+  <li><strong>Inspect <code>nsys</code> / <code>CUPTI</code> timelines first</strong>: Verify Copy-Engine <code>AG</code>, off-stream <code>grad.zero_()</code>, and SM reservations before modifying NCCL, and budget shared NVLink bandwidth across concurrent <code>AG + RS</code>.</li>
+  <li><strong>Clamp Python host jitter</strong>: Disable automatic cyclic GC with synchronized boundary collection, offload logging/I/O to C++/Rust pools, and set <code>CUDA_SCALE_LAUNCH_QUEUES</code> when <code>Command Buffer Full</code> stalls appear.</li>
+  <li><strong>Standardize MFU accounting</strong>: Report both <code>6N</code> dense FLOPs and <code>16K+</code> causal attention FLOPs beside raw tokens/s so optimizations track real throughput gains.</li>
+</ol>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Chao Jin, Ziheng Jiang, Zhihao Bai, et al. (2025). <em>MegaScale-MoE: Large-Scale Communication-Efficient Training of Mixture-of-Experts Models in Production</em>. <a href="https://arxiv.org/abs/2505.11432" target="_blank" rel="noopener">arXiv:2505.11432</a>.</li>
+  <li>Stuart H. Sul et al. (2026). <em>Mixture-of-Kittens: MoE Megakernel for NVL72s</em>. <a href="https://arxiv.org/abs/2609.36070" target="_blank" rel="noopener">arXiv:2609.36070</a>.</li>
+  <li>DeepSeek-AI (2025–2026). <em>DeepEP</em> (<a href="https://github.com/deepseek-ai/DeepEP" target="_blank" rel="noopener">deepseek-ai/DeepEP</a>) &amp; MoonshotAI <em>MoonEP</em> (<a href="https://github.com/MoonshotAI/MoonEP" target="_blank" rel="noopener">MoonshotAI/MoonEP</a>).</li>
+  <li>NVIDIA CUDA Documentation. <em>CUPTI (CUDA Profiling Tools Interface)</em>, <em>Green Contexts</em>, &amp; <code>CUDA_SCALE_LAUNCH_QUEUES</code> Launch Queue Controls.</li>
+  <li><code>NextTransformer</code> Runtime Engineering. <em><code>HostGCLifecycle</code> Synchronized GC Freeze and Interval Collection</em> — cross-referenced in <a href="../nexttransformer-cloud-tpu-gspmd-porting/">Porting 7 LLM Architectures to Cloud TPU with Zero Upstream Edits</a>.</li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="Kernels, Distributed Systems &amp; Numerical Hygiene" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a>
+    <a class="doc-pager-card is-next" href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="分布式系统、Kernel 与数值卫生" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">分布式框架选型、5D 并行与 Context Parallel</span></a>
+    <a class="doc-pager-card is-next" href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a>
+  </nav>
+
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: 'GPU 算子没错训练 MFU 为何掉一半：NCCL SM 争用、算子内重叠与 Python GC 停顿', en: 'Why Training MFU Drops in Half with Healthy Kernels: NCCL SM Contention, Intra-Op Overlap, and Python GC Pauses' };
+    var pills = { zh: '分布式训练', en: 'Distributed Training' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Distributed%20Training&lang=zh', en: '../../?cat=handbook&topic=Distributed%20Training' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

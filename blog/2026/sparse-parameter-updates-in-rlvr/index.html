@@ -1,0 +1,962 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <title>Sparse Parameter Updates and Subnetwork Fine-Tuning in RLVR · Feiyang Liu</title>
+  <meta name="description" content="Why 1-bit/episode RLVR feedback creates a 40x diagonal Fisher sparsity bound, off-principal subnetwork updates, BF16 precision rules, MoE router freeze, and LoRA capacity.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Sparse Parameter Updates and Subnetwork Fine-Tuning in RLVR">
+  <meta property="og:description" content="Why 1-bit/episode RLVR feedback creates a 40x diagonal Fisher sparsity bound, off-principal subnetwork updates, BF16 precision rules, MoE router freeze, and LoRA capacity.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/sparse-parameter-updates-in-rlvr/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/sparse-parameter-updates-in-rlvr.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="RLVR">
+  <meta property="article:tag" content="Parameter Sparsity">
+  <meta property="article:tag" content="Fisher Information">
+  <meta property="article:tag" content="LoRA">
+  <meta property="article:tag" content="MoE">
+  <meta property="article:tag" content="Training &amp; RL">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Sparse Parameter Updates and Subnetwork Fine-Tuning in RLVR">
+  <meta name="twitter:description" content="Why 1-bit/episode RLVR feedback creates a 40x diagonal Fisher sparsity bound, off-principal subnetwork updates, BF16 precision rules, MoE router freeze, and LoRA capacity.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/sparse-parameter-updates-in-rlvr.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/sparse-parameter-updates-in-rlvr/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Sparse Parameter Updates and Subnetwork Fine-Tuning in RLVR", "alternativeHeadline": "RLVR 的稀疏参数更新与子网络微调：为什么千分之一参数也能训对推理", "description": "Deriving why 1-bit/episode RLVR feedback induces a 40x diagonal Fisher sparsity bound and sparse off-principal updates, explaining PiSSA stalls, Adam vs. Muon divergence, MoE router freezing, and why O(1)-bit RL fits LoRA.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/sparse-parameter-updates-in-rlvr/"}, "image": ["https://zaychikliu.github.io/assets/img/og/sparse-parameter-updates-in-rlvr.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["RLVR", "Parameter Sparsity", "Fisher Information", "LoRA", "MoE"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li class="is-active"><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li class="is-active"><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Training%20%26%20RL">Training &amp; RL</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Sparse Parameter Updates and Subnetwork Fine-Tuning in RLVR</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="8 min read" data-read-zh="约 10 分钟"><time datetime="2026-12-07">7 December 2026</time> · 8 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=RLVR" data-tag="RLVR">#RLVR</a> <a class="post-tag-pill" href="../../?tag=Parameter%20Sparsity" data-tag="Parameter Sparsity">#Parameter Sparsity</a> <a class="post-tag-pill" href="../../?tag=Fisher%20Information" data-tag="Fisher Information">#Fisher Information</a> <a class="post-tag-pill" href="../../?tag=LoRA" data-tag="LoRA">#LoRA</a> <a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Binary RLVR transmits H(R|x) &lt;= 1 bit/episode with a 40.0x diagonal Fisher sparsity bound (0.800 vs. 0.020), concentrating updates into 5%-30% active weights.</li>
+      <li>Reasoning gains live in sparse off-principal high-rank subnetworks (2511.08567; 14/16 rank &gt; 1e-3), explaining PiSSA stalls, Adam vs. Muon divergence, and why FP32 master weights prevent BF16 ULP swallowing.</li>
+      <li>MoE RLVR requires disabling Aux Loss and freezing router biases b_i, bridging directly to why O(1)-bit RL fits inside low-rank LoRA capacity.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>二值 RLVR 每回合最多传入 H(R|x) &lt;= 1 bit/ep，On-Policy 对角 Fisher 稀疏上界比达 40.0x（0.800 vs. 0.020），把实际变动集中在 5%-30% 的活跃子网上。</li>
+      <li>真正承载推理增益的是偏主轴高秩子网（2511.08567，离线验证偏主轴秩 14/16 &gt; 1e-3），直接解释了为何 PiSSA 初始化坍缩、Muon 在推理 RL 偏慢以及必须使用 FP32 主权重防 BF16 吞没。</li>
+      <li>MoE 推理 RL 须关闭 Aux Loss 并冻结路由门控偏置 b_i；同时天然解释了为何 O(1)-bit 信号无需撑满全参自由度、能适配低秩 LoRA 微调边界。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 1-bit 反馈容量上限与对角 Fisher 稀疏律</a></li>
+      <li><a href="#zh-s2">2. 偏主轴高秩更新、BF16 舍入吞没与 Muon 分化</a></li>
+      <li><a href="#zh-s3">3. 从 O(1)-bit LoRA 容量匹配到 MoE 路由冻结</a></li>
+      <li><a href="#zh-s4">4. 用 Python 核对 Fisher 上界、BF16 舍入吞没与高秩稀疏性</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. The 1-Bit Feedback Ceiling and Diagonal Fisher Sparsity</a></li>
+      <li><a href="#en-s2">2. Off-Principal High-Rank Updates, BF16 Rounding, and Muon Divergence</a></li>
+      <li><a href="#en-s3">3. Bridging O(1)-Bit LoRA Fit and MoE Router Freezing</a></li>
+      <li><a href="#en-s4">4. Verifying Fisher Bounds, BF16 Truncation, and High-Rank Sparsity</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 1-bit 反馈容量上限与对角 Fisher 稀疏律</a></li>
+      <li><a href="#zh-s2">2. 偏主轴高秩更新、BF16 舍入吞没与 Muon 分化</a></li>
+      <li><a href="#zh-s3">3. 从 O(1)-bit LoRA 容量匹配到 MoE 路由冻结</a></li>
+      <li><a href="#zh-s4">4. 用 Python 核对 Fisher 上界、BF16 舍入吞没与高秩稀疏性</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. The 1-Bit Feedback Ceiling and Diagonal Fisher Sparsity</a></li>
+      <li><a href="#en-s2">2. Off-Principal High-Rank Updates, BF16 Rounding, and Muon Divergence</a></li>
+      <li><a href="#en-s3">3. Bridging O(1)-Bit LoRA Fit and MoE Router Freezing</a></li>
+      <li><a href="#en-s4">4. Verifying Fisher Bounds, BF16 Truncation, and High-Rank Sparsity</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>做完几千步可验证奖励强化学习（RLVR）后，若把训练前后的千亿级权重矩阵逐项做差，工程团队往往会撞见一连串反直觉的测量结果：在可测的 BF16 尺度上发生改动的权重通常只占 <strong>5% 到 30%</strong>（分布上甚至只相当于不到 10% 的词元决策偏移）；调参恰当的低秩 LoRA 往往能跟住全参微调的 RL 分数，但沿主奇异轴初始化的高学习率适配器 <code>PiSSA</code> 却很容易早早停滞；就连预训练期高歌猛进的谱优化器 <code>Muon</code>，到了推理 RL 里也常常比 <code>Adam</code> 涨分慢得多。</p>
+
+<p>把这几条现象穿在同一条因果链上的，是 <strong>1-bit 末端反馈容量上限</strong>、<strong>同策略对角 Fisher 坐标稀疏律</strong>，以及<strong>偏主轴（Off-Principal）高秩稀疏更新</strong>与 <strong>BF16 舍入陷阱</strong>的叠加。</p>
+
+<p>在展开信息论与权重几何之前，先明确本文与两篇姊妹篇的分工：关于 RLVR 如何改变采样覆盖剖面 $\mathrm{Cov}_N$ 与如何用 OPO/OTB 压低策略梯度方差，见《<a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh">为什么 RLVR 拉高 Pass@1 却拉低 Pass@k：覆盖率剖面与最小方差基线</a>》；而当手里已有强教师时如何用逐词元密集监督替代稀疏 1-bit 奖励，见《<a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh">On-Policy 蒸馏为什么 1 条样本就能生效：反向 KL 动力学与失效边界</a>》。本文聚焦的，是那至多 1 bit 的结果反馈到底如何在参数空间内选中并修改子网络。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 1-bit 反馈容量上限与对角 Fisher 稀疏律<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>信息论先给出了一条硬天花板。无论思维链拉出多少千个词元，只要环境在轨迹末端只返回一个二值对错奖励 $R \in \{0, 1\}$，单回合反馈携带的条件结果熵至多只有：</p>
+
+<p>$$H(R \mid x) \le 1\text{ bit/回合}$$</p>
+
+<p>这比每步给出词表指向的监督微调（每条轨迹携带 $O(T)$ bit 监督）整整窄了几个数量级。<a href="https://www.beren.io/2026-07-26-How-Can-LLM-RL-Work-Despite-Information-Theoretic-Inefficiency/" target="_blank" rel="noopener"><code>beren.io</code></a>（2026）用信噪比（SNR）解释了为什么窄通道依然能训出强推理：预训练阶段塞进权重的海量比特对推理任务而言大多属于高方差背景噪声，而这至多 1 bit 的结果比特高度对齐最终奖励。</p>
+
+<p>这一信息瓶颈立刻解释了两类高频工程现象。第一，为什么 <strong>WSD（Warmup-Stable-Decay）</strong> 退火末段常出现得分突然跃升与锯齿波动——高学习率平台期里每步噪声淹没了微弱的 1 bit 信号，学习率缩进平坦区后信噪比才骤然显影；第二，为什么极微小的内核算子漂移就会把 RL 训崩——当有效信号本身只有 1 bit/回合时，采样端与训练端哪怕出现微弱的同权重对数概率偏差，也会直接吞噬奖励信号，具体的逐比特对齐与重要性采样保护见《<a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh">RL 训推不一致排查手册：从同权重漂移、IS 爆炸到逐比特对齐</a>》。</p>
+
+<p>那么，在完全不加任何显式 $L_1$ 稀疏惩罚的前提下，这 1 bit 信号为什么会自动落进极少数坐标？写出第 $j$ 维权重的对数概率得分梯度 $g_j(\theta) = \partial_{\theta_j} \log \pi_\theta(y \mid x)$、中心化后的轨迹优势权重 $w(x, y)$ 以及同策略对角 Fisher 信息量 $F_{jj}(\theta) = \mathbb{E}_{y \sim \pi_\theta}[g_j(\theta)^2]$。对期望梯度幅度直接应用柯西-施瓦茨不等式：</p>
+
+<p>$$\left|\mathbb{E}_{y \sim \pi_\theta}\big[w(x, y)\, g_j(\theta)\big]\right| \le \sqrt{\mathbb{E}[w^2] \cdot F_{jj}(\theta)}, \qquad F_{jj}(\theta) = \mathbb{E}_{y \sim \pi_\theta}\!\left[\big(\partial_{\theta_j} \log \pi_\theta(y \mid x)\big)^2\right]$$</p>
+
+<p>这条不等式不依赖任何外部正则项，只要保持严格同策略采样<span class="math-paren">（$y \sim \pi_\theta$）</span>，那些当前生成轨迹极少触发的休眠坐标<span class="math-paren">（$F_{jj}(\theta) \approx 0$）</span>其单步期望更新天花板就会被自动锁死在零附近。</p>
+
+<p>看一组双坐标算例：设活跃推理坐标 $\theta_1$ 对当前推导路径高度敏感（$g_1 \in \{+0.80, -0.80\}$，$F_{11} = 0.64$），而一个负责闲聊句法的休眠坐标 $\theta_2$ 几乎不被唤醒（$g_2 \in \{+0.02, -0.02\}$，$F_{22} = 0.0004$）。取归一化优势方差 $\mathbb{E}[w^2] = 1$ 代入上式，两者期望更新上界分别为 $0.800$ 与 $0.020$——无需人工掩码，休眠坐标的步长上限就被压缩了整整 <strong>40 倍</strong>。</p>
+
+<p>这里必须守住一条理论边界：<strong>40 倍比较的是严格同策略采样下的期望更新上界</strong>。一旦训练管线混入大量来自外部强模型的 Off-Policy 轨迹（例如用外部样本做 SFT 或离线 replay），采样分布不再等于 $\pi_\theta$，条件得分梯度 $\mathbb{E}_{y \sim \mu}[g_j(\theta)]$ 不再保证以当前策略居中零均值，原本休眠的风格或句法坐标就会被外部分布二阶矩连带唤醒，破坏局部稀疏隔离。</p>
+
+<hr>
+
+<h2 id="zh-s2">2. 偏主轴高秩更新、BF16 舍入吞没与 Muon 分化<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>有了对角 Fisher 上界，紧接着要厘清一个极易误判的几何事实：<strong>参数更新稀疏，绝不等于更新矩阵低秩</strong>。</p>
+
+<p>Hanqing Zhu 等人在 <em>The Path Not Taken: RLVR Provably Learns Off the Principals</em>（<a href="https://arxiv.org/abs/2511.08567" target="_blank" rel="noopener">arXiv:2511.08567</a>）中对 RLVR 训练前后的权重差矩阵 $\Delta W$ 做了实证谱测量。研究发现，真正产生可测 BF16 改动的 <strong>5% 到 30% 活跃权重</strong>，并没有集中在预训练矩阵 $W$ 的前几个最大奇异向量（Principal Singular Vectors）上，而是分散在大量<strong>偏主轴（Off-Principal）次要奇异子空间</strong>内。经过 Adam 逐坐标归一化放大后，最终形成的是一个<strong>稀疏但高秩</strong>（Sparse yet High-Rank）的更新矩阵。</p>
+
+<p>用极简的奇异值与精度算术，就能看清这条谱分布如何直接引爆两类常见工程故障：</p>
+
+<p><strong>1. 为什么主轴初始化 <code>PiSSA</code> 容易早期停滞，而纯 BF16 权重会“吞掉”更新</strong></p>
+
+<p><code>PiSSA</code>（Principal Singular Values and Singular Vectors Adaptation）把可训练旁路刻意初始化在预训练权重 $W$ 的前 $r$ 个最大奇异方向上。对于需要大步长重塑表征的任务这能加速收敛，但在 RLVR 下，真正携带奖励改进的方向落在大量偏主轴方向上；主轴锁定既把有限的低秩容量押错了方向，又与纯 BF16 训练的舍入悬崖正面相撞。在权重值 $w = 1.0$ 附近，BF16 的最小可表示步长（1 ULP）为 $2^{-7} \approx 7.81 \times 10^{-3}$，半步长舍入门限约 $3.91 \times 10^{-3}$。只要单步偏主轴更新 $|\Delta w| &lt; 3.91 \times 10^{-3}$ 且缺少 FP32 主权重副本（Master Weights），每步微弱的正确梯度都会被就地舍入回原值，连跑 20 步累计变动依然是 <code>0.0</code>。</p>
+
+<p><strong>2. 为什么预训练神器 <code>Muon</code> 在推理 RL 里经常涨分慢得多</strong></p>
+
+<p>正如《<a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh">Muon 为什么比 AdamW 更省迭代：正交矩阵更新、Hyperball 与 Pion</a>》拆解的，<code>Muon</code> 在预训练之所以高效，在于利用 Newton-Schulz 迭代对整块梯度矩阵做奇异值等谱化（把 $\nabla W \approx U \Sigma V^\top$ 推向近似半正交矩阵 $U V^\top$），把所有奇异方向拉到同一尺度协同前进。可到了 1-bit RLVR 里，真正有信号的梯度只集中在 5%–30% 的局部坐标与偏主轴上；<code>Muon</code> 强行把更新在奇异谱上拉平，等于把有限信噪比摊薄进大片与当前推理无关的背景子空间，在数值上变成稠密全谱扰动，从而输给按坐标独立跟踪二阶矩、天然保护稀疏活跃坐标的 <code>Adam</code>（或带 FP32 缓冲的局部更新器）。</p>
+
+<p><strong>图 1</strong> 把 1-bit 信息瓶颈、对角 Fisher 40 倍上界、偏主轴高秩稀疏分布以及后文即将对比的 <code>O(1)</code>-bit LoRA 与 MoE 路由锁定机制画在同一张机制全景图里，方便对照各条硬件与算法边界。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="左：1-bit 反馈信息天花板与对角 Fisher 40× 稀疏界；右：偏主轴高秩子网与 BF16 吞没陷阱">
+      <defs>
+      <marker id="j21f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j21f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j21f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j21f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j21f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：1-bit 反馈信息天花板与对角 Fisher 40× 稀疏界；右：偏主轴高秩子网与 BF16 吞没陷阱</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="192" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.2" font-weight="600">① 1-bit RLVR 天花板与 40× Fisher 比例</text>
+
+      <rect class="tz-node" x="40" y="80" width="336" height="44" rx="8"/>
+      <text class="tz-label" x="208" y="99" text-anchor="middle" font-size="9.8" font-weight="600">信息论通道上限: H(R|x) ≤ 1 bit/回合</text>
+      <text class="tz-sub" x="208" y="116" text-anchor="middle" font-size="9.3">每条轨迹只传回对/错 ≤ 1 bit 信号</text>
+
+      <rect class="tz-op" x="40" y="134" width="336" height="92" rx="8"/>
+      <rect x="56" y="148" width="210" height="16" rx="3" fill="var(--tz-op-stroke)" fill-opacity="0.85"/>
+      <text class="tz-op-text" x="274" y="160" font-size="9.3" font-weight="600">活跃维 F_ii = 0.800</text>
+      <rect x="56" y="172" width="12" height="16" rx="2" fill="var(--crimson)"/>
+      <text class="tz-warn-text" x="76" y="184" font-size="9.3" font-weight="600">休眠维 F_ii = 0.020 (40.0× 界)</text>
+      <text class="tz-sub" x="208" y="212" text-anchor="middle" font-size="9.2">KL ≤ 0.05 预算向高频活跃子网集中 5%–30% 权重</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="192" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.2" font-weight="600">② 偏主轴高秩更新与 BF16 主权重规则</text>
+
+      <rect class="tz-node" x="420" y="82" width="340" height="66" rx="8"/>
+      <text class="tz-label" x="590" y="103" text-anchor="middle" font-size="9.8" font-weight="600">偏主轴高秩子网 (秩 14/16 &gt; 1e-3)</text>
+      <text class="tz-sub" x="590" y="122" text-anchor="middle" font-size="9.2">PiSSA/Muon 主奇异轴停滞 · LoRA 可承接 O(1)-bit</text>
+      <text class="tz-mono" x="590" y="139" text-anchor="middle" font-size="9.2">‖ΔW_S‖_F / ‖ΔW‖_F &gt; 0.90 · rank 14/16</text>
+
+      <rect class="tz-warn" x="420" y="160" width="340" height="66" rx="8"/>
+      <text class="tz-warn-text" x="590" y="181" text-anchor="middle" font-size="9.8" font-weight="600">Pure BF16 (ULP = 3.91e-3): 1.0000 锁死</text>
+      <text class="tz-mono" x="590" y="199" text-anchor="middle" font-size="9.2">pure_bf16=1.0000 vs fp32_master=1.0312</text>
+      <text class="tz-sub" x="590" y="217" text-anchor="middle" font-size="9.2">FP32 Master (1.0312) + 冻结 MoE 路由门控偏置 b_i</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 1</strong>：RLVR 1-bit/回合反馈天花板与对角 Fisher 40× 稀疏界（0.800 vs. 0.020）、偏主轴高秩子网更新（秩 14/16 > 1e-3）及 Pure BF16 吞没对 FP32 主权重规则。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s3">3. 从 O(1)-bit LoRA 容量匹配到 MoE 路由冻结<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>既然偏主轴高秩更新不等于低秩，那为什么在工程实测中，调好超参的低秩 <strong>LoRA</strong> 在 RLVR 上依然常常能跟上全参微调的最终分数？</p>
+
+<p>这正是连接《<a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh">LoRA 容量墙与 SFT 工程卫生：何时别用 LoRA、掩码防线与千倍 Batch SPT</a>》的关键信息论桥梁。两类后训练范式的区别不在优化器名字，而在<strong>任务需要往权重里硬塞多少比特的新信息</strong>：</p>
+
+<ul>
+  <li><strong>密集 SFT 是高比特注入，会撞穿 LoRA 容量墙</strong>：SFT 强记新格式与实体时每条注入 $O(T)$ bit，总需求跨过 <code>&gt;50%</code> 临界墙；受限秩 $\le r$ 会长出入侵维，并引发 <code>Q(1536) &gt; KV(512)</code> 失衡与 <code>4K -&gt; 7K</code> 提前截断。</li>
+  <li><strong>RLVR 是 $O(1)$-bit 策略塑形，刚好落进 LoRA 稳态区间</strong>：每回合至多 1 bit 的分布偏移远小于 SFT；只要避开主轴初始化并留足精度，LoRA 足以容纳策略塑形（低秩隔离边界见上文所引持续学习篇）。</li>
+</ul>
+
+<p>把视角切回 <strong>MoE（混合专家）</strong> 底座，坐标级稀疏更新还有一道在生产集群极易被忽略的对应约束：<strong>进入高度集中的数学或代码长程 RLVR 后，应主动关闭 <code>Aux Loss</code> 并冻结路由器偏置 $b_i$</strong>（参见《<a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh">MoE 负载均衡为什么总把模型训坏：Aux-Loss、Loss-Free、分位数均衡与 FP32 路由</a>》）。</p>
+
+<p>原因有两条，一条偏表征保护，一条偏系统一致：</p>
+
+<ul>
+  <li><strong>防止负向 RL 梯度污染无关专家</strong>：强行均衡会把数学难题硬派给非数学专家，负优势 $A_i &lt; 0$ 将摧毁通用能力；关掉均衡后，非相关专家保持零 Fisher 信息量而自然退出更新。</li>
+  <li><strong>杜绝双源路由漂移</strong>：哪怕在线微调 Loss-Free 偏置 $b_i$，也会使采样与训练端选出不同 Top-K 专家，放大同权重 TII 漂移并淹没脆弱的 1 bit 信号。</li>
+</ul>
+
+<p>将上述信息论上限、参数载体选择与路由隔离边界收拢为上线前必查的四项开关：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>检查阶段</th><th>工程配置动作</th><th>规避的静默退化</th></tr></thead>
+    <tbody>
+      <tr><td><strong>优化器与精密主副本</strong></td><td>保留 <code>Adam</code> 与 FP32 主权重副本（或高动态范围低秩缓存）；慎用 <code>Muon</code> 硬跑 1-bit RL</td><td>BF16 半 ULP<span class="math-paren">（$3.91 \times 10^{-3}$）</span>吞没偏主轴小步更新；谱等化摊薄信噪比</td></tr>
+      <tr><td><strong>适配器与秩预算</strong></td><td>优先全参高秩或标准随机初始化 LoRA；避开主轴初始化 <code>PiSSA</code> 与过高学习率</td><td>信号死锁在前 $r$ 条主奇异方向而卡死；SFT 阶段误用低秩撞穿容量墙</td></tr>
+      <tr><td><strong>MoE 路由锁态</strong></td><td>关闭训练期 <code>Aux Loss</code> 并冻结偏置 $b_i$；严防 Off-Policy 异源轨迹过度混入</td><td>负梯度跨专家污染通用语料抽屉；路由翻转引发 TII 崩盘</td></tr>
+      <tr><td><strong>监督密度切换</strong></td><td>拥有更强教师时从 1-bit RLVR 切换至逐词元密集监督的 OPD</td><td>千词链条末端仅挤出 1 bit 导致的漫长摸黑探索</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="zh-s4">4. 用 Python 核对 Fisher 上界、BF16 舍入吞没与高秩稀疏性<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>下面这段可独立运行的 <code>python3</code> 脚本（无额外重依赖，仅需标准库与 NumPy）从数值上验证全篇三个关键机制：</p>
+
+<ol>
+  <li><strong>对角 Fisher 40× 理论上界</strong>：验证 $F_{11}=0.64$ 与 $F_{22}=0.0004$ 在 $\mathbb{E}[w^2]=1$ 下给出 $0.800$ 对 $0.020$ 的 40 倍步长天花板差距；</li>
+  <li><strong>BF16 舍入吞没仿真</strong>：在 $w_0 = 1.0$ 处用 IEEE-754 偶舍入连续累加 20 步 $\Delta w = 1.5 \times 10^{-3}$，对比纯 BF16（净变 <code>0.0</code>）与 FP32 主权重（<code>1.0312</code>）；</li>
+  <li><strong>稀疏但高秩的偏主轴矩阵检查</strong>：在 <code>16×16</code> SVD 基底上仅沿 <code>14</code> 个偏主轴奇异方向（<code>87.5%</code> 偏主轴方向）叠加 <code>0.05</code> 扰动，测算其有效奇异值秩达 <code>14/16</code>，显著高于 rank-2 主轴更新，直观证伪“偏主轴子网 = 低秩”。</li>
+</ol>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
+<span class="tok-kw">import</span> struct
+<span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+<span class="tok-com"># 1. Diagonal Fisher Cauchy-Schwarz upper bound (40x ratio)</span>
+f_act, f_dorm, ew2 = <span class="tok-num">0.80</span> ** <span class="tok-num">2</span>, <span class="tok-num">0.02</span> ** <span class="tok-num">2</span>, <span class="tok-num">1.0</span>
+b_act, b_dorm = <span class="tok-bi">math</span>.sqrt(ew2 * f_act), <span class="tok-bi">math</span>.sqrt(ew2 * f_dorm)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Fisher bound: act={b_act:.3f}, dorm={b_dorm:.3f}, &quot;</span>
+      f<span class="tok-str">&quot;ratio={b_act / b_dorm:.1f}x&quot;</span>)
+
+
+<span class="tok-com"># 2. Exact IEEE-754 float32 -&gt; bfloat16 round-to-nearest-even</span>
+<span class="tok-kw">def</span> <span class="tok-fn">to_bf16</span>(x: <span class="tok-bi">float</span>) -&gt; <span class="tok-bi">float</span>:
+    u32 = struct.unpack(<span class="tok-str">&quot;&lt;I&quot;</span>, struct.pack(<span class="tok-str">&quot;&lt;f&quot;</span>, x))[<span class="tok-num">0</span>]
+    lsb = (u32 &gt;&gt; <span class="tok-num">16</span>) &amp; <span class="tok-num">1</span>
+    u32 = (u32 + <span class="tok-num">0x7FFF</span> + lsb) &amp; <span class="tok-num">0xFFFF0000</span>
+    <span class="tok-kw">return</span> struct.unpack(<span class="tok-str">&quot;&lt;f&quot;</span>, struct.pack(<span class="tok-str">&quot;&lt;I&quot;</span>, u32))[<span class="tok-num">0</span>]
+
+
+w_bf16, w_fp32 = <span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>
+<span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">20</span>):
+    w_bf16 = to_bf16(w_bf16 + <span class="tok-num">1.5e-3</span>)
+    w_fp32 += <span class="tok-num">1.5e-3</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;20x1.5e-3 at 1.0: pure_bf16={w_bf16:.4f}, &quot;</span>
+      f<span class="tok-str">&quot;fp32_master-&gt;bf16={to_bf16(w_fp32):.4f}&quot;</span>)
+
+<span class="tok-com"># 3. Sparse off-principal update is NOT low-rank (16x16 check)</span>
+rng = <span class="tok-bi">np</span>.random.default_rng(<span class="tok-num">7</span>)
+u_b, _, vt_b = <span class="tok-bi">np</span>.linalg.svd(rng.standard_normal((<span class="tok-num">16</span>, <span class="tok-num">16</span>)))
+delta_sp = <span class="tok-bi">np</span>.zeros((<span class="tok-num">16</span>, <span class="tok-num">16</span>))
+<span class="tok-kw">for</span> idx <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">2</span>, <span class="tok-num">16</span>):  <span class="tok-com"># off-principal singular directions</span>
+    delta_sp += <span class="tok-num">0.05</span> * <span class="tok-bi">np</span>.outer(u_b[:, idx], vt_b[idx, :])
+svals = <span class="tok-bi">np</span>.linalg.svd(delta_sp, compute_uv=<span class="tok-kw">False</span>)
+eff_rank = <span class="tok-bi">int</span>(<span class="tok-bi">np</span>.<span class="tok-bi">sum</span>(svals &gt; <span class="tok-num">1e-3</span>))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Off-principal sparse rank (&gt;1e-3): {eff_rank}/16&quot;</span>)</code></pre>
+</div>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">衍生边界与方法论对照说明</span></summary>
+  <div class="tb-details-body">
+<p><strong>1. <code>O(1)</code>-bit LoRA 匹配轨迹与 SFT 入侵维的边界</strong>：LoRA 在 RLVR 阶段能够追平全参微调分数，前提是奖励信号本身受限于每回合 1 bit，权重总位移较小、未触及 $\operatorname{rank}(BA) \le r$ 的表达容量墙；一旦把同样配置切回高比特密度的 SFT（或混入大规模静态事实灌注），依然会诱发入侵维并损伤原主奇异谱（参见前文所引 LoRA 容量墙与持续学习两篇）。</p>
+<p><strong>2. 局部更新与持续学习遗忘的对称性</strong>：严格同策略 RLVR 借助对角 Fisher 上界保住休眠能力，与持续学习里依靠 PKM 稀疏槽隔离事实记忆（参见《<a href="../continual-learning-wsm-and-sparse-memory/?lang=zh">参数持续学习为什么难防遗忘：WSM 权重合并、SAM 盆地与稀疏记忆</a>》）分享同一底层逻辑——只有把新任务的梯度能量锁死在独立子空间，才能避免稠密参数共享带来的互相覆盖。</p>
+  </div>
+</details>
+
+<p>二值 RLVR 的成败都系于同一条约束：末端 1 bit 信号靠同策略对角 Fisher 稀疏律避开了无关背景噪声，却也把有效更新挤进偏主轴细微子空间，一旦缺了 FP32 主权重或冻结路由器就会在 BF16 舍入下静默归零。纯验证器场景下守住这几条底线就能放行稀疏子网络微调；手里有更强教师时，切到逐词元反向 KL 的 On-Policy 蒸馏即可突破 1 bit 信道上限。</p>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Hanqing Zhu, Zhenyu Zhang, Hanxian Huang et al., <em>The Path Not Taken: RLVR Provably Learns Off the Principals</em>, <a href="https://arxiv.org/abs/2511.08567" target="_blank" rel="noopener">arXiv:2511.08567</a> (2025).</li>
+  <li>Beren Millidge, <a href="https://www.beren.io/2026-07-26-How-Can-LLM-RL-Work-Despite-Information-Theoretic-Inefficiency/" target="_blank" rel="noopener"><em>How Can LLM RL Work Despite Information-Theoretic Inefficiency</em></a> (<code>beren.io</code>, 2026).</li>
+  <li>Fan Chen, Adam Block, Audrey Huang, Dylan J. Foster et al., <em>The Coverage Principle: How Pre-Training Enables Post-Training</em>, <a href="https://arxiv.org/abs/2510.15020" target="_blank" rel="noopener">arXiv:2510.15020</a> (2025).</li>
+  <li>Reece Shuttleworth et al., <em>LoRA vs Full Fine-tuning: An Illusion of Equivalence</em>, <a href="https://arxiv.org/abs/2410.21228" target="_blank" rel="noopener">arXiv:2410.21228</a>, NeurIPS (2025).</li>
+  <li>Fan Meng et al., <em>PiSSA: Principal Singular Values and Singular Vectors Adaptation of Large Language Models</em>, <a href="https://arxiv.org/abs/2404.02948" target="_blank" rel="noopener">arXiv:2404.02948</a>, NeurIPS (2024).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Compare parameter matrices before and after a multi-thousand-step run of verifiable-reward reinforcement learning (RLVR) on a 100B+ backbone, and a cluster of counter-intuitive measurements stands out. Measurable BF16 edits appear in only <strong>5% to 30% of weights</strong> (often corresponding to under 10% token-level shift). Well-tuned LoRA adapters routinely match full fine-tuning trajectories in RL, yet high-LR adapters initialized along top singular directions (<code>PiSSA</code>) stall early. Even <code>Muon</code>—a pretraining workhorse—frequently improves reasoning RL scores noticeably slower than <code>Adam</code>.</p>
+
+<p>One connected mechanism explains all of these results: a <strong>1-bit/episode feedback ceiling</strong>, the <strong>on-policy diagonal Fisher sparsity law</strong>, and <strong>off-principal high-rank sparse updates</strong> colliding with BF16 rounding limits.</p>
+
+<p>Before unpacking the information geometry, keep the boundary with two companion posts clear. For how RLVR reshapes multi-sample tail coverage <span class="math-paren">($\mathrm{Cov}_N$)</span> and reduces gradient variance via OPO/OTB, see <a href="../rlvr-passk-coverage-and-optimal-baselines/">RLVR Pass@K Coverage & Minimum-Variance Baselines</a>. For replacing sparse 1-bit outcome rewards with dense per-token teacher curvature when a stronger model is available, see <a href="../on-policy-distillation-rkl-and-failure-modes/">Why On-Policy Distillation Works From a Single Prompt: Reverse KL Dynamics and Failure Modes</a>. This post isolates how at most 1 bit of feedback locates and updates a sparse reasoning subnetwork.</p>
+
+<hr>
+
+<h2 id="en-s1">1. The 1-Bit Feedback Ceiling and Diagonal Fisher Sparsity<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Information theory sets the budget before any optimizer runs. No matter how many thousands of reasoning tokens a model generates, returning a single binary <code>PASS/FAIL</code> score $R \in \{0, 1\}$ at the end of a trajectory transmits at most:</p>
+
+<p>$$H(R \mid x) \le 1\text{ bit/episode}$$</p>
+
+<p>That channel is orders of magnitude narrower than dense next-token supervised fine-tuning ($O(T)$ bits per trajectory). As <a href="https://www.beren.io/2026-07-26-How-Can-LLM-RL-Work-Despite-Information-Theoretic-Inefficiency/" target="_blank" rel="noopener"><code>beren.io</code></a> (2026) explains via signal-to-noise intuition, most bits encoded during pretraining act as high-variance background noise relative to a reasoning verifier, whereas RL's single outcome bit aligns directly with task success.</p>
+
+<p>That narrow 1-bit channel immediately explains two widespread training observations. First, why <strong>WSD (Warmup-Stable-Decay)</strong> schedules often show sharp score jumps and sawtooth trajectories during cooldown: high-LR plateau noise overwhelms the 1-bit signal until decaying step sizes expose the aligned direction. Second, why tiny kernel discrepancies derail RL runs: when only 1 bit/episode drives learning, subtle same-weight probability drift between rollout and training engines swamps the true advantage—requiring the bitwise alignment and importance-sampling safeguards covered in <a href="../rl-train-inference-mismatch-bitwise-tii/">Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment</a>.</p>
+
+<p>How does that 1-bit signal isolate only a small fraction of coordinates without any explicit $L_1$ penalty? Write coordinate $j$'s log-probability score gradient $g_j(\theta) = \partial_{\theta_j} \log \pi_\theta(y \mid x)$, centered trajectory advantage $w(x, y)$, and on-policy diagonal Fisher entry $F_{jj}(\theta) = \mathbb{E}_{y \sim \pi_\theta}[g_j(\theta)^2]$. Applying Cauchy–Schwarz bounds every coordinate's expected update:</p>
+
+<p>$$\left|\mathbb{E}_{y \sim \pi_\theta}\big[w(x, y)\, g_j(\theta)\big]\right| \le \sqrt{\mathbb{E}[w^2] \cdot F_{jj}(\theta)}, \qquad F_{jj}(\theta) = \mathbb{E}_{y \sim \pi_\theta}\!\left[\big(\partial_{\theta_j} \log \pi_\theta(y \mid x)\big)^2\right]$$</p>
+
+<p>Under strict on-policy rollouts <span class="math-paren">($y \sim \pi_\theta$)</span>, any dormant coordinate rarely excited along the model's own reasoning paths <span class="math-paren">($F_{jj}(\theta) \approx 0$)</span> has its expected step ceiling pinned near zero automatically.</p>
+
+<p>Check a two-coordinate example: an active reasoning coordinate $\theta_1$ with high sensitivity ($g_1 \in \{+0.80, -0.80\}$, $F_{11} = 0.64$) versus a dormant style coordinate $\theta_2$ ($g_2 \in \{+0.02, -0.02\}$, $F_{22} = 0.0004$). Under normalized advantage variance $\mathbb{E}[w^2] = 1$, their theoretical update ceilings evaluate to $0.800$ versus $0.020$—a <strong>40x</strong> isolation ratio without hand-crafted parameter masks.</p>
+
+<p>Keep the regime boundary clear: that 40x comparison applies to theoretical ceilings under strict on-policy sampling. Mixing substantial off-policy rollouts from external teachers shifts the sampling second moments and breaks zero-mean score centering at $\pi_\theta$, waking dormant syntax coordinates and eroding subnetwork isolation.</p>
+
+<hr>
+
+<h2 id="en-s2">2. Off-Principal High-Rank Updates, BF16 Rounding, and Muon Divergence<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>The diagonal Fisher bound introduces a crucial geometric distinction: <strong>parameter sparsity does not imply low-rank compressibility</strong>.</p>
+
+<p>In <em>The Path Not Taken: RLVR Provably Learns Off the Principals</em> (<a href="https://arxiv.org/abs/2511.08567" target="_blank" rel="noopener">arXiv:2511.08567</a>), Hanqing Zhu et al. audited weight-difference spectra $\Delta W$ after RLVR and found that the <strong>5% to 30%</strong> of weights exhibiting measurable BF16 edits do not cluster along the top principal singular vectors of pretrained $W$. Instead, active updates scatter across <strong>off-principal singular subspaces</strong>, forming a <strong>sparse yet high-rank</strong> delta matrix under Adam's coordinate scaling.</p>
+
+<p>Elementary ULP and spectral arithmetic reveals why this geometry breaks two common engineering choices:</p>
+
+<p><strong>1. Why <code>PiSSA</code> stalls while pure BF16 swallows RL steps</strong></p>
+
+<p><code>PiSSA</code> initializes low-rank adapters along the top $r$ singular directions of pretrained $W$. That helps high-bandwidth representation reshaping, yet traps RL's 1-bit signal on top singular axes while missing off-principal directions. Worse, around weight $w = 1.0$, BF16 spacing (1 ULP) is $2^{-7} \approx 7.81 \times 10^{-3}$ with a round-to-nearest-even threshold of $3.91 \times 10^{-3}$. Without FP32 master weights, consecutive off-principal steps smaller than $3.91 \times 10^{-3}$ round straight back to <code>1.0</code>—producing zero net movement after 20 updates.</p>
+
+<p><strong>2. Why pretraining star <code>Muon</code> lags <code>Adam</code> in reasoning RL</strong></p>
+
+<p>As analyzed in <a href="../isospectral-optimizers-muon-hyperball-pion/">Why Muon Outpaces AdamW in Pretraining: Orthogonal Updates, Hyperball, and Pion</a>, <code>Muon</code> accelerates pretraining by applying Newton–Schulz iterations to equalize singular values across $\nabla W \approx U \Sigma V^\top \to U V^\top$. Under 1-bit RLVR, however, informative gradients reside in a thin 5%–30% off-principal slice; spectral orthogonalization spreads update energy densely across noisy background singular directions, diluting SNR relative to coordinate-wise <code>Adam</code>.</p>
+
+<p><strong>Figure 1</strong> ties these mechanics together: left, the 1-bit channel and 40x diagonal Fisher isolation versus off-principal spectral scattering; right, BF16 ULP truncation compared against FP32 master weights, <code>O(1)</code>-bit LoRA capacity fit, and MoE router freezing.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 264" role="img" aria-label="Left: 1-Bit RLVR Bound &amp; 40x Fisher Ratio; Right: Off-Principal Subnetworks &amp; BF16 ULP Trap">
+      <defs>
+      <marker id="j21f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j21f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j21f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j21f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j21f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="240" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: 1-Bit RLVR Bound &amp; 40x Fisher Ratio; Right: Off-Principal Subnetworks &amp; BF16 ULP Trap</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="192" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. 1-Bit Ceiling &amp; 40x Diagonal Fisher</text>
+
+      <rect class="tz-node" x="40" y="80" width="336" height="44" rx="8"/>
+      <text class="tz-label" x="208" y="99" text-anchor="middle" font-size="9.8" font-weight="600">Channel Ceiling: H(R|x) ≤ 1 bit/episode</text>
+      <text class="tz-sub" x="208" y="116" text-anchor="middle" font-size="9.3">Binary verifiable outcome conveys at most 1 bit</text>
+
+      <rect class="tz-op" x="40" y="134" width="336" height="92" rx="8"/>
+      <rect x="56" y="148" width="210" height="16" rx="3" fill="var(--tz-op-stroke)" fill-opacity="0.85"/>
+      <text class="tz-op-text" x="274" y="160" font-size="9.3" font-weight="600">Active F_ii = 0.800</text>
+      <rect x="56" y="172" width="12" height="16" rx="2" fill="var(--crimson)"/>
+      <text class="tz-warn-text" x="76" y="184" font-size="9.3" font-weight="600">Dormant F_ii = 0.020 (40.0x)</text>
+      <text class="tz-sub" x="208" y="212" text-anchor="middle" font-size="9.2">KL ≤ 0.05 shifts concentrate in 5%–30% active weights</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="192" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. Off-Principal Rank &amp; FP32 Master Weights</text>
+
+      <rect class="tz-node" x="420" y="82" width="340" height="66" rx="8"/>
+      <text class="tz-label" x="590" y="103" text-anchor="middle" font-size="9.8" font-weight="600">Off-Principal Rank 14/16 (&gt;1e-3)</text>
+      <text class="tz-sub" x="590" y="122" text-anchor="middle" font-size="9.2">PiSSA/Muon stall on top SVD axes · O(1)-bit LoRA fits</text>
+      <text class="tz-mono" x="590" y="139" text-anchor="middle" font-size="9.2">‖ΔW_S‖_F / ‖ΔW‖_F &gt; 0.90 · rank 14/16</text>
+
+      <rect class="tz-warn" x="420" y="160" width="340" height="66" rx="8"/>
+      <text class="tz-warn-text" x="590" y="181" text-anchor="middle" font-size="9.8" font-weight="600">Pure BF16 (ULP = 3.91e-3): stalls at 1.0000</text>
+      <text class="tz-mono" x="590" y="199" text-anchor="middle" font-size="9.2">pure_bf16=1.0000 vs fp32_master=1.0312</text>
+      <text class="tz-sub" x="590" y="217" text-anchor="middle" font-size="9.2">FP32 Master (1.0312) + Freeze MoE Router Bias b_i</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 1</strong>: 1-bit/episode RLVR ceiling and 40x diagonal Fisher sparsity bound (0.800 vs. 0.020), off-principal high-rank subnetworks (rank 14/16 > 1e-3), and Pure BF16 ULP stalling vs. FP32 master weights.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s3">3. Bridging O(1)-Bit LoRA Fit and MoE Router Freezing<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>If off-principal RL updates are high-rank, why does standard random-init <strong>LoRA</strong> often match full-parameter RLVR in practice? This bridges directly to the capacity wall analyzed in <a href="../lora-sft-hygiene-merging-and-upcycling/">LoRA Capacity Walls and SFT Hygiene: When Not to Use LoRA, Mask Guards, and 1000x-Batch SPT</a>. The split between SFT and RL comes down to <strong>bits of new information injected per step</strong>:</p>
+
+<ul>
+  <li><strong>Dense SFT injects $O(T)$ bits and hits the LoRA wall</strong>: Teaching new formats or facts past the &gt;50% capacity threshold forces $\operatorname{rank}(BA) \le r$ adapters to sprout <strong>intruder dimensions</strong>, <code>Q(1536) &gt; KV(512)</code> asymmetry, and <code>4K -&gt; 7K</code> early EOS truncation.</li>
+  <li><strong>RLVR injects $O(1)$ bit/episode and fits LoRA</strong>: Binary rewards keep cumulative distribution shift small; avoiding <code>PiSSA</code> and retaining precision lets LoRA absorb policy shaping (see <a href="../continual-learning-wsm-and-sparse-memory/">continual learning</a>).</li>
+</ul>
+
+<p>On <strong>MoE</strong> backbones, coordinate sparsity has an exact routing counterpart: <strong>once domain-concentrated math or coding RLVR starts, disable <code>Aux Loss</code> and freeze router bias $b_i$</strong> (see <a href="../moe-routing-load-balancing-and-fp32-hygiene/">MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and FP32 Hygiene</a>).</p>
+
+<p>Two failure modes force that freeze:</p>
+
+<ul>
+  <li><strong>Preventing cross-expert contamination</strong>: Load balancing forces math queries onto non-math experts, whose negative RL advantages <span class="math-paren">($A_i &lt; 0$)</span> overwrite general skills; freezing keeps idle experts at $F_{jj} \approx 0$.</li>
+  <li><strong>Eliminating dual-source routing drift</strong>: Even slight online updates to Loss-Free bias $b_i$ shift Top-K routing between sampler and trainer, amplifying TII noise over the 1-bit reward signal.</li>
+</ul>
+
+<p>Use this four-point checklist before launching sparse RLVR runs:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Stage</th><th>Configuration Action</th><th>Silent Failure Prevented</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Optimizer &amp; Precision</strong></td><td>Keep <code>Adam</code> with FP32 master weights (or high-precision adapter buffers); avoid naive <code>Muon</code> on 1-bit RL</td><td>BF16 half-ULP <span class="math-paren">($3.91 \times 10^{-3}$)</span> swallowing off-principal deltas; spectral flattening diluting SNR</td></tr>
+      <tr><td><strong>Carrier &amp; Adapter Init</strong></td><td>Prefer full high-rank weights or standard LoRA over high-LR principal-axis <code>PiSSA</code></td><td>Trapping 1-bit edits along top singular axes; mistaking RL LoRA fit for SFT capacity</td></tr>
+      <tr><td><strong>MoE Router Lock</strong></td><td>Disable <code>Aux Loss</code> and freeze router bias $b_i$; limit off-policy mixing</td><td>Negative gradients damaging idle domain experts; routing-flip TII noise</td></tr>
+      <tr><td><strong>Supervision Density</strong></td><td>Switch to per-token On-Policy Distillation whenever a stronger teacher exists</td><td>Spending excessive compute extracting 1 bit from multi-thousand-token chains</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="en-s4">4. Verifying Fisher Bounds, BF16 Truncation, and High-Rank Sparsity<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>This standalone <code>python3</code> check verifies all three core mechanisms end to end:</p>
+
+<ol>
+  <li><strong>40x diagonal Fisher bound</strong>: confirms $F_{11} = 0.64$ versus $F_{22} = 0.0004$ under $\mathbb{E}[w^2] = 1$ yields $0.800$ vs. $0.020$;</li>
+  <li><strong>BF16 rounding swallow</strong>: applies exact IEEE-754 float32-to-bfloat16 round-to-nearest-even across 20 updates of $1.5 \times 10^{-3}$ starting at $1.0$, showing zero net change in pure BF16 (<code>1.0000</code>) versus <code>1.0312</code> with FP32 master accumulation;</li>
+  <li><strong>High-rank sparse check</strong>: builds a 16x16 matrix populated across 14 off-principal singular vectors, confirming high effective singular rank despite coordinate sparsity.</li>
+</ol>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
+<span class="tok-kw">import</span> struct
+<span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+<span class="tok-com"># 1. Diagonal Fisher Cauchy-Schwarz upper bound (40x ratio)</span>
+f_act, f_dorm, ew2 = <span class="tok-num">0.80</span> ** <span class="tok-num">2</span>, <span class="tok-num">0.02</span> ** <span class="tok-num">2</span>, <span class="tok-num">1.0</span>
+b_act, b_dorm = <span class="tok-bi">math</span>.sqrt(ew2 * f_act), <span class="tok-bi">math</span>.sqrt(ew2 * f_dorm)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Fisher bound: act={b_act:.3f}, dorm={b_dorm:.3f}, &quot;</span>
+      f<span class="tok-str">&quot;ratio={b_act / b_dorm:.1f}x&quot;</span>)
+
+
+<span class="tok-com"># 2. Exact IEEE-754 float32 -&gt; bfloat16 round-to-nearest-even</span>
+<span class="tok-kw">def</span> <span class="tok-fn">to_bf16</span>(x: <span class="tok-bi">float</span>) -&gt; <span class="tok-bi">float</span>:
+    u32 = struct.unpack(<span class="tok-str">&quot;&lt;I&quot;</span>, struct.pack(<span class="tok-str">&quot;&lt;f&quot;</span>, x))[<span class="tok-num">0</span>]
+    lsb = (u32 &gt;&gt; <span class="tok-num">16</span>) &amp; <span class="tok-num">1</span>
+    u32 = (u32 + <span class="tok-num">0x7FFF</span> + lsb) &amp; <span class="tok-num">0xFFFF0000</span>
+    <span class="tok-kw">return</span> struct.unpack(<span class="tok-str">&quot;&lt;f&quot;</span>, struct.pack(<span class="tok-str">&quot;&lt;I&quot;</span>, u32))[<span class="tok-num">0</span>]
+
+
+w_bf16, w_fp32 = <span class="tok-num">1.0</span>, <span class="tok-num">1.0</span>
+<span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">20</span>):
+    w_bf16 = to_bf16(w_bf16 + <span class="tok-num">1.5e-3</span>)
+    w_fp32 += <span class="tok-num">1.5e-3</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;20x1.5e-3 at 1.0: pure_bf16={w_bf16:.4f}, &quot;</span>
+      f<span class="tok-str">&quot;fp32_master-&gt;bf16={to_bf16(w_fp32):.4f}&quot;</span>)
+
+<span class="tok-com"># 3. Sparse off-principal update is NOT low-rank (16x16 check)</span>
+rng = <span class="tok-bi">np</span>.random.default_rng(<span class="tok-num">7</span>)
+u_b, _, vt_b = <span class="tok-bi">np</span>.linalg.svd(rng.standard_normal((<span class="tok-num">16</span>, <span class="tok-num">16</span>)))
+delta_sp = <span class="tok-bi">np</span>.zeros((<span class="tok-num">16</span>, <span class="tok-num">16</span>))
+<span class="tok-kw">for</span> idx <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">2</span>, <span class="tok-num">16</span>):  <span class="tok-com"># off-principal singular directions</span>
+    delta_sp += <span class="tok-num">0.05</span> * <span class="tok-bi">np</span>.outer(u_b[:, idx], vt_b[idx, :])
+svals = <span class="tok-bi">np</span>.linalg.svd(delta_sp, compute_uv=<span class="tok-kw">False</span>)
+eff_rank = <span class="tok-bi">int</span>(<span class="tok-bi">np</span>.<span class="tok-bi">sum</span>(svals &gt; <span class="tok-num">1e-3</span>))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Off-principal sparse rank (&gt;1e-3): {eff_rank}/16&quot;</span>)</code></pre>
+</div>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">Regime Boundaries &amp; Cross-Method Notes</span></summary>
+  <div class="tb-details-body">
+<p><strong>1. Why <code>O(1)</code>-bit RL LoRA differs from SFT intruder dimensions</strong>: LoRA matches full-parameter RLVR when binary outcomes limit total weight displacement and avoid saturating $\operatorname{rank}(BA) \le r$. Switching the same adapter setup to dense factual SFT breaks that budget, creating intruder dimensions and degrading out-of-distribution generalization (see the LoRA capacity wall and continual-learning posts linked above).</p>
+<p><strong>2. Subnetwork isolation across RL and continual learning</strong>: On-policy diagonal Fisher isolation protects dormant weights during RLVR through the exact same structural principle used by PKM + TF-IDF slot routing in continual learning (<a href="../continual-learning-wsm-and-sparse-memory/">Why Parametric Continual Learning Forgets: WSM Merging, SAM Basins, and Sparse Memory</a>): isolating gradient energy inside task-relevant subspaces prevents cross-skill interference.</p>
+  </div>
+</details>
+
+<p>Both the selectivity and fragility of binary RLVR stem from the same bottleneck: a 1-bit outcome signal uses on-policy diagonal Fisher sparsity to filter out pretraining background variance, yet forces updates into delicate off-principal subspaces that require FP32 master weights, coordinate-wise <code>Adam</code> or properly bounded <code>LoRA</code>, and frozen MoE router biases. Whenever a stronger teacher checkpoint is available, stepping up to dense per-token Reverse KL via On-Policy Distillation removes that 1-bit bottleneck directly.</p>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Hanqing Zhu, Zhenyu Zhang, Hanxian Huang et al., <em>The Path Not Taken: RLVR Provably Learns Off the Principals</em>, <a href="https://arxiv.org/abs/2511.08567" target="_blank" rel="noopener">arXiv:2511.08567</a> (2025).</li>
+  <li>Beren Millidge, <a href="https://www.beren.io/2026-07-26-How-Can-LLM-RL-Work-Despite-Information-Theoretic-Inefficiency/" target="_blank" rel="noopener"><em>How Can LLM RL Work Despite Information-Theoretic Inefficiency</em></a> (<code>beren.io</code>, 2026).</li>
+  <li>Fan Chen, Adam Block, Audrey Huang, Dylan J. Foster et al., <em>The Coverage Principle: How Pre-Training Enables Post-Training</em>, <a href="https://arxiv.org/abs/2510.15020" target="_blank" rel="noopener">arXiv:2510.15020</a> (2025).</li>
+  <li>Reece Shuttleworth et al., <em>LoRA vs Full Fine-tuning: An Illusion of Equivalence</em>, <a href="https://arxiv.org/abs/2410.21228" target="_blank" rel="noopener">arXiv:2410.21228</a>, NeurIPS (2025).</li>
+  <li>Fan Meng et al., <em>PiSSA: Principal Singular Values and Singular Vectors Adaptation of Large Language Models</em>, <a href="https://arxiv.org/abs/2404.02948" target="_blank" rel="noopener">arXiv:2404.02948</a>, NeurIPS (2024).</li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="Post-Training, RL, SFT &amp; Model Merging" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a>
+    <a class="doc-pager-card is-next" href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="后训练、强化学习与模型合并" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">RLVR Pass@k 覆盖边界与最优基线</span></a>
+    <a class="doc-pager-card is-next" href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a>
+  </nav>
+
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: 'RLVR 的稀疏参数更新与子网络微调：为什么千分之一参数也能训对推理', en: 'Sparse Parameter Updates and Subnetwork Fine-Tuning in RLVR' };
+    var pills = { zh: '训练稳态与 RL', en: 'Training & RL' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Training%20%26%20RL&lang=zh', en: '../../?cat=handbook&topic=Training%20%26%20RL' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

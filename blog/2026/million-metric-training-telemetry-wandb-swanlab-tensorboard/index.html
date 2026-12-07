@@ -1,0 +1,1028 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <title>Million-Metric Training Telemetry: Why wandb Stalls, SwanLab Bottlenecks, and Async Event Streams · Feiyang Liu</title>
+  <meta name="description" content="Why 90+ layer MoE runs hit 10^5-10^6+ scalar metrics, why wandb stalls (~100 USD/seat/mo) vs. SwanLab, and how async TensorBoard/Parquet keeps step() fast.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Million-Metric Training Telemetry: Why wandb Stalls, SwanLab Bottlenecks, and Async Event Streams">
+  <meta property="og:description" content="Why 90+ layer MoE runs hit 10^5-10^6+ scalar metrics, why wandb stalls (~100 USD/seat/mo) vs. SwanLab, and how async TensorBoard/Parquet keeps step() fast.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/million-metric-training-telemetry-wandb-swanlab-tensorboard/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/million-metric-training-telemetry-wandb-swanlab-tensorboard.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="Telemetry">
+  <meta property="article:tag" content="Distributed Training">
+  <meta property="article:tag" content="Pretraining">
+  <meta property="article:tag" content="MoE">
+  <meta property="article:tag" content="Observability">
+  <meta property="article:tag" content="Training &amp; RL">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Million-Metric Training Telemetry: Why wandb Stalls, SwanLab Bottlenecks, and Async Event Streams">
+  <meta name="twitter:description" content="Why 90+ layer MoE runs hit 10^5-10^6+ scalar metrics, why wandb stalls (~100 USD/seat/mo) vs. SwanLab, and how async TensorBoard/Parquet keeps step() fast.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/million-metric-training-telemetry-wandb-swanlab-tensorboard.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/million-metric-training-telemetry-wandb-swanlab-tensorboard/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Million-Metric Training Telemetry: Why wandb Stalls, SwanLab Bottlenecks, and Async Event Streams", "alternativeHeadline": "百万级大模型训练遥测：wandb 卡顿、SwanLab 瓶颈与异步分层事件流", "description": "Why 90+ layer MoE and hybrid-attention runs explode to 10^5-10^6+ scalar metrics, why wandb stalls (plus ~100 USD/seat costs) vs. SwanLab and async TensorBoard/Parquet/DuckDB streams, and how tiered cadences keep step() fast.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/million-metric-training-telemetry-wandb-swanlab-tensorboard/"}, "image": ["https://zaychikliu.github.io/assets/img/og/million-metric-training-telemetry-wandb-swanlab-tensorboard.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Telemetry", "Distributed Training", "Pretraining", "MoE", "Observability"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li class="is-active"><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li class="is-active"><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Distributed%20Training">Distributed Training</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Million-Metric Training Telemetry: Why wandb Stalls, SwanLab Bottlenecks, and Async Event Streams</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="6 min read" data-read-zh="约 8 分钟"><time datetime="2026-12-07">7 December 2026</time> · 6 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Telemetry" data-tag="Telemetry">#Telemetry</a> <a class="post-tag-pill" href="../../?tag=Distributed%20Training" data-tag="Distributed Training">#Distributed Training</a> <a class="post-tag-pill" href="../../?tag=Pretraining" data-tag="Pretraining">#Pretraining</a> <a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a> <a class="post-tag-pill" href="../../?tag=Observability" data-tag="Observability">#Observability</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Enabling full probes on a 96-layer, 128-expert, 64-head MoE yields 49,752 Rank-0 scalars and 943,488 series with 16 unreduced DP shards and histograms.</li>
+      <li>wandb stalls past several thousand series (~100 USD/seat/mo); SwanLab scales into 100k+ metrics (with historical CSV-via-OSS exports and 100k clone caps), pushing frontier stacks toward local TensorBoard or Parquet + DuckDB.</li>
+      <li>Combining 1/10/100/500 tiered cadences with Rank-0 reduction cuts emissions by 1,087x; with 6,144-key snapshot construction inside the boundary, sync serialization blocks 1.94 ms/step while bounded queue.Queue async buffering (~0.94 ms dict assembly) drops 0/20 steady-state and 2/20 during a 35 ms I/O stall.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>96 层 × 128 专家 × 64 头 MoE 全开探针时，单 Rank-0 即达 49,752 条标量，叠加 16 路并发与直方图直冲 943,488 条活跃序列。</li>
+      <li>wandb 在几千条指标后前端与同步即卡顿（且约 100 美元/月/席）；SwanLab 可扛十万级但早期存在 CSV 对象存储中转导出与 10 万跨组复制上限，大型基座常回落至本地 TensorBoard 或 Parquet + DuckDB。</li>
+      <li>落地 1/10/100/500 步四级降频与 Rank-0 集合归约可把写入量压缩 1,087x；将 6,144 键构建计入边界后，同步序列化阻塞 1.94 ms/step，而有界 queue.Queue 异步落盘（~0.94 ms 键构建）正常步 0 丢包、35 ms 磁盘抖动仅丢弃 2/20 溢出快照，保证训练主步零反压。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 从 $10^3$ 到 $10^6+$：90+ 层 MoE 遥测基数为什么呈乘法爆炸</a></li>
+      <li><a href="#zh-s2">2. 跟踪后端真实边界：wandb、SwanLab 与 TensorBoard / Parquet</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 为什么一线大型基座团队常回退到本地事件流</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 为什么 wandb 会在几千条指标就开始卡顿</a></li>
+      <li><a href="#zh-s3">3. 治本的三条遥测卫生纪律</a></li>
+      <li><a href="#zh-s4">4. 数值核验：96 层 MoE 基数折叠与异步队列延迟实测</a></li>
+      <li><a href="#zh-s5">工程选型判断</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. From $10^3$ to $10^6+$: Why 90+ Layer MoE Telemetry Explodes</a></li>
+      <li><a href="#en-s2">2. Backend Realities: wandb, SwanLab, and TensorBoard / Parquet</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Why Frontier Pretraining Stacks Revert to Local Event Streams</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Why wandb Buckles Above a Few Thousand Metrics</a></li>
+      <li><a href="#en-s3">3. Three Mandatory Telemetry Hygiene Rules</a></li>
+      <li><a href="#en-s4">4. Executable Verification: 96-Layer MoE Cardinality &amp; Async Queue Latency</a></li>
+      <li><a href="#en-s5">Engineering Verdict</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 从 $10^3$ 到 $10^6+$：90+ 层 MoE 遥测基数为什么呈乘法爆炸</a></li>
+      <li><a href="#zh-s2">2. 跟踪后端真实边界：wandb、SwanLab 与 TensorBoard / Parquet</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 为什么一线大型基座团队常回退到本地事件流</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 为什么 wandb 会在几千条指标就开始卡顿</a></li>
+      <li><a href="#zh-s3">3. 治本的三条遥测卫生纪律</a></li>
+      <li><a href="#zh-s4">4. 数值核验：96 层 MoE 基数折叠与异步队列延迟实测</a></li>
+      <li><a href="#zh-s5">工程选型判断</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. From $10^3$ to $10^6+$: Why 90+ Layer MoE Telemetry Explodes</a></li>
+      <li><a href="#en-s2">2. Backend Realities: wandb, SwanLab, and TensorBoard / Parquet</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Why Frontier Pretraining Stacks Revert to Local Event Streams</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Why wandb Buckles Above a Few Thousand Metrics</a></li>
+      <li><a href="#en-s3">3. Three Mandatory Telemetry Hygiene Rules</a></li>
+      <li><a href="#en-s4">4. Executable Verification: 96-Layer MoE Cardinality &amp; Async Queue Latency</a></li>
+      <li><a href="#en-s5">Engineering Verdict</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>在小模型时代，预训练可观测性几乎不需要架构设计：每步记录全局 <code>loss</code>、学习率 <code>lr</code>、全局梯度范数 <code>grad_norm</code> 和 <code>tokens/s</code>，整场实验往往只有几十条时间序列。但当模型迈过 <strong>90 层以上</strong>、叠加密集 <code>MoE</code> 路由与混合线性注意力后，监控体系会在不触发任何 CUDA 报错的前提下悄然崩盘：训练还在跑，看板却先卡死、客户端队列把主机内存撑爆，甚至同步日志刷新反过来拖慢了每一步的迭代节拍。</p>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">边界注意</span>
+  <p>本文聚焦<strong>百万级训练遥测管线与实验跟踪系统边界</strong>；同系列基础设施中关于推理输出边界的约束解码退化，以及 <code>GPFS</code> / <code>NFS</code> / <code>3FS</code> 小文件元数据风暴，请分别参见<a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh">《结构化输出崩坏与约束解码边界：JSON 分布漂移、XML 先验与 Markdown TPOT 代价》</a>与<a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh">《分布式文件系统元数据风暴：为什么 GPFS、NFS 与 3FS 带宽充足却卡死 conda 和 IDE》</a>。</p>
+</div>
+
+<p>问题的核心不是单条标量有多大，而是<strong>高基数探针的乘法爆炸</strong>（见 图 1）。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 286" role="img" aria-label="90+ 层百万级训练遥测：标量基数爆炸、同步序列化阻塞与异步分层管线">
+      <defs>
+      <marker id="j29f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j29f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j29f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j29f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j29f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="262" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="10.6" font-weight="600">90+ 层百万级训练遥测：标量基数爆炸、同步序列化阻塞与异步分层管线</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="214" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="9.6" font-weight="600">1. 96 层 MoE 遥测基数 (96L × 128E × 64H)</text>
+
+      <rect class="tz-node" x="36" y="80" width="344" height="168" rx="8"/>
+      <text class="tz-label" x="48" y="106" font-size="8.8" font-weight="600">全局 (24)</text>
+      <rect x="204" y="96" width="6" height="13" rx="2" fill="var(--tz-op-stroke)" fill-opacity="0.85"/>
+      <text class="tz-label" x="48" y="136" font-size="8.8" font-weight="600">Rank-0 探针 (49,752)</text>
+      <rect x="204" y="126" width="114" height="13" rx="3" fill="var(--tz-warn-stroke)" fill-opacity="0.85"/>
+      <text class="tz-label" x="48" y="166" font-size="8.8" font-weight="600">16卡+直方图 (943,488)</text>
+      <rect x="204" y="156" width="162" height="13" rx="3" fill="var(--crimson)" fill-opacity="0.85"/>
+      <text class="tz-label" x="48" y="196" font-size="8.8" font-weight="600">分层+归约 (868/步)</text>
+      <rect x="204" y="186" width="18" height="13" rx="3" fill="var(--tz-op-stroke)" fill-opacity="0.90"/>
+      <text class="tz-sub" x="208" y="232" text-anchor="middle" font-size="8.3">分层频率 (1/10/100/500 步) + Rank-0 归约削减 1,087×</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="214" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="9.6" font-weight="600">2. 跟踪后端边界与异步解耦策略</text>
+
+      <rect class="tz-warn" x="416" y="80" width="348" height="50" rx="8"/>
+      <text class="tz-warn-text" x="590" y="99" text-anchor="middle" font-size="8.9" font-weight="600">wandb: 数千指标即卡死 (约 100 美元/席/月)</text>
+      <text class="tz-sub" x="590" y="118" text-anchor="middle" font-size="8.2">同步 json.dumps 阻塞 step() · 6K 键 ~1.9 ms</text>
+
+      <rect class="tz-node" x="416" y="138" width="348" height="50" rx="8"/>
+      <text class="tz-label" x="590" y="157" text-anchor="middle" font-size="8.9" font-weight="600">SwanLab: 扛十万级 · 曾有 10 万复制硬限</text>
+      <text class="tz-sub" x="590" y="176" text-anchor="middle" font-size="8.2">早期 API 先导 CSV 到对象存储，非 ClickHouse 直读</text>
+
+      <rect class="tz-op" x="416" y="196" width="348" height="52" rx="8"/>
+      <text class="tz-op-text" x="590" y="216" text-anchor="middle" font-size="8.9" font-weight="600">TensorBoard / Parquet + queue.Queue 异步环</text>
+      <text class="tz-sub" x="590" y="235" text-anchor="middle" font-size="8.2">键构建 ~0.94 ms · 35 ms 抖动仅丢 2/20 快照</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 1</strong>：96 层 MoE 百万级训练遥测基数膨胀（49,752 Rank-0 标量至 943,488 活跃序列）、wandb/SwanLab 工程边界，与 1/10/100/500 步分层降频 + queue.Queue 异步解耦管线。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s1">1. 从 $10^3$ 到 $10^6+$：90+ 层 MoE 遥测基数为什么呈乘法爆炸<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>一个现代 96 层混合架构 MoE 基座，在排查静默数值退化与路由坍缩时，工程团队往往会打开四层诊断探针：</p>
+
+<ul>
+  <li><strong>逐层骨架指标</strong>：每层的激活 RMS、权重更新范数 <code>update_norm</code>、参数范数与残差比例；</li>
+  <li><strong>逐头注意力探针</strong>：混合线性注意力（如衰减率均值、状态奇异值或 <code>safe_gate</code> 饱和度）与周期性全注意力层的熵/注意力权重极值；</li>
+  <li><strong>逐层逐专家 MoE 路由指标</strong>：<code>128</code> 乃至 <code>256</code> 路专家的负载均衡比、死专家计数、<code>top1 == top2</code> 撞车率与门控偏置方差；</li>
+  <li><strong>分布式通信与拓扑拆分</strong>：按 TP/PP/EP 通信域拆开的 <code>All-to-All</code> 耗时与显存水位。</li>
+</ul>
+
+<p>把指标基数写成显式公式就能看清悬崖所在。设模型层数为 $L$、每层专家数为 $E$、注意力头数为 $H$、未预先归约的并发数据并行（或监控上报进程）数为 $R$，全局黄金标量为 $p_{\text{global}}$，每步各自挂 $p_{\text{layer}}$、$p_{\text{head}}$、$p_{\text{exp}}$ 个标量探针及 $b_{\text{hist}}$ 个直方图分桶（直方图仅在 Rank-0 汇总后按 $b_{\text{hist}}$ 发射一次，不再随 $R$ 倍乘）：</p>
+
+<p>$$N_{\text{rank0}} = p_{\text{global}} + L \cdot p_{\text{layer}} + L H \cdot p_{\text{head}} + L E \cdot p_{\text{exp}}, \qquad N_{\text{series}} = R \cdot N_{\text{rank0}} + L(E + H) \cdot b_{\text{hist}}$$</p>
+
+<p>代入一组真实规模数字——$p_{\text{global}} = 24$ 个全局标量、$L = 96$ 层、$E = 128$ 专家、$H = 64$ 头、$p_{\text{layer}} = 6$、$p_{\text{head}} = 2$、$p_{\text{exp}} = 3$：即便<strong>仅在 Rank-0</strong> 汇报<span class="math-paren">（$R = 1$）</span>，活跃标量也已经达到 $24 + 576 + 12{,}288 + 36{,}864 = \mathbf{49{,}752}$ 条；如果叠加 $R = 16$ 路未做卡间归约的并发分片<span class="math-paren">（$16 \times 49{,}752 = 796{,}032$）</span>与 Rank-0 <code>8</code> 桶直方图（$96 \times 192 \times 8 = 147{,}456$），总活跃序列精确冲上 <strong><code>943,488</code> 条</strong>（接近一百万）。在全量每步刷新的配置下，一次普通 <code>step()</code> 的序列化与时间序列索引开销就能轻易突破传统 SaaS 实验平台的承受极限。</p>
+
+<hr>
+
+<h2 id="zh-s2">2. 跟踪后端真实边界：<code>wandb</code>、<code>SwanLab</code> 与 <code>TensorBoard</code> / <code>Parquet</code><a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>百万级基数打穿的不仅是前端图表渲染，还有服务端时间序列元数据表、网络传输与客户端序列化线程。以下关于 <code>wandb</code>（Team/Enterprise 席位定价快照与几千条曲线处的浏览器卡顿上限）与 <code>SwanLab</code>（<code>10 万</code> 跨组复制硬限与早期经对象存储导出 CSV 路径）的对比，均属于多支一线训练团队的工具选型实践与价格快照记录（而非正式同行评审受控基准），实际配额与实现路径随软件版本持续演进：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>跟踪后端</th><th>舒适指标量级</th><th>生产瓶颈与工程摩擦</th><th>适用分工</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>Weights &amp; Biases</code>（<code>wandb</code>）</strong></td><td>数百至 ~2,000 条</td><td>超过几千条活跃曲线后 Web UI 与客户端同步明显卡顿甚至崩溃；企业版按席位计费（约 <span class="no-katex">&#36;</span>100/month/seat）在百人团队与高频自动实验下成本高昂</td><td>轻量对比实验、小规模消融、论文主指标汇报</td></tr>
+      <tr><td><strong><code>SwanLab</code></strong></td><td>数万至十万级</td><td>扛压能力显著优于早期 <code>wandb</code>，但指标接近几十万条时交互仍变慢；早期工程实践曾遇到 API 拉取先导出 CSV 到对象存储而非直读 <code>ClickHouse</code>，以及跨项目复制曾有 <code>10 万</code> 指标硬限</td><td>中等规模预训练与团队内实验看板</td></tr>
+      <tr><td><strong><code>TensorBoard</code>（本地事件流）</strong></td><td>数十万（配合降频）</td><td>本地写入二进制 <code>tfevents</code> 彻底避开 SaaS 握手阻塞；但原生长时间加载百万级 tag 时前端内存开销依然偏大</td><td>高并发 Rank-0 零阻塞落盘 + 专用静态日志卷按需拉取</td></tr>
+      <tr><td><strong><code>Parquet</code> + <code>DuckDB</code> / <code>ClickHouse</code></strong></td><td>$10^6+$ 标量与明细</td><td>缺乏现成实时折线美学 UI，需自建或搭配 Grafana/轻量前端；但列存压缩比极高且支持事后 SQL 任意切片</td><td>超大规模预训练全量探针归档与根因回溯</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="zh-s2-1">2.1 为什么一线大型基座团队常回退到本地事件流<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>不少前沿大模型基座团队（例如 Kimi 类大规模训练栈）在踩过重型托管平台卡死与同步拖步后，反而回归了 <strong><code>TensorBoard</code> 本地事件流</strong>，或将其与 <code>Neptune</code> / 列存 <code>Parquet</code> 搭配使用。背后的工程逻辑非常朴素：<strong>训练步与监控查看必须物理隔离。</strong> 训练过程只需要把紧凑二进制事件顺序追加到高速本地盘或专用日志卷，哪怕前端看板当天根本没人打开，或者某次排查只抽查 3 个异常层，主训练循环也绝对不能为远程 HTTP 握手或 WebSocket 反压让路。</p>
+
+<h3 id="zh-s2-2">2.2 为什么 <code>wandb</code> 会在几千条指标就开始卡顿<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>多数实验跟踪 SDK 默认把每一次 <code>log(dict, step)</code> 视作键值扁平字典：服务端需要为每一个新出现的 metric key 维护索引元数据、分片写入时序引擎并向浏览器前端推送全量元数据目录。一旦实验同时挂上 5 万个 <code>layer_XX/expert_YYY/...</code> 键名，光前端拉取 metric tree 并重绘折叠分组就足以卡死浏览器标签页，客户端本地序列化与重传队列也会迅速膨胀。</p>
+
+<hr>
+
+<h2 id="zh-s3">3. 治本的三条遥测卫生纪律<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>要把 90+ 层预训练的监控管线修到既能定位微弱数值病灶、又绝不反噬训练吞吐，必须强制落地三条硬规则：</p>
+
+<ol>
+  <li><strong>四级分层采样频率（Tiered Cadences）</strong>：</li>
+</ol>
+
+<ul>
+  <li><code>step % 1</code>：仅保留几十个全局黄金标量（<code>loss</code>、全局 <code>grad_norm</code>、<code>lr</code>、MFU、tokens/s）；</li>
+  <li><code>step % 10</code>：记录逐层汇总标量（每层激活 RMS、更新比、路由负载均衡极值）；</li>
+  <li><code>step % 100</code>：记录高基数逐头/逐专家明细标量；</li>
+  <li><code>step % 500–1000</code>：写入重量级参数直方图与分位数分布。</li>
+</ul>
+
+<ol start="2">
+  <li><strong>卡间先归约、仅 Rank-0 上报</strong>：绝不允许 64 或 512 个数据并行 Rank 各自向遥测服务端建立扇入连接。逐专家负载均衡、死专家数或梯度分位数，先通过一次轻量集合通信在 GPU 或主机侧完成 <code>min / max / mean / p99</code> 归约，再由 Rank-0 统一落盘。</li>
+  <li><strong>非阻塞异步环形队列（Fail-Open Drop）</strong>：训练主进程只允许向有界内存队列执行 <code>put_nowait()</code>；独立守护线程负责异步序列化与刷盘。一旦磁盘或网络瞬间抖动导致队列打满，<strong>直接丢弃非关键诊断快照并累加丢包计数</strong>，绝不允许反压阻塞训练主循环的 <code>step()</code>。</li>
+</ol>
+
+<hr>
+
+<h2 id="zh-s4">4. 数值核验：96 层 MoE 基数折叠与异步队列延迟实测<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>以下自包含 <code>python3</code> 脚本直接完成两项核验：第一，精确核对 <code>96 层 × 128 专家 × 64 头</code> 在 16 路未归约与开启分层降频 + Rank-0 归约之间的活跃序列压缩比；第二，在真实 <code>6,144</code> 个专家监控键（<code>48 × 128</code>）上把每步监控字典构建（<code>build_snapshot</code>）一并计入主线程计时边界，并在更贴近真实训练节拍的 <code>4 ms</code> 步间隔（叠加第 8 步模拟 <code>35 ms</code> 磁盘刷盘抖动）下，对比<strong>主线程同步构建 + <code>json.dumps</code> 序列化</strong>与 <strong><code>queue.Queue(maxsize=4)</code> 非阻塞异步入队</strong>的耗时与丢包护栏：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> json
+<span class="tok-kw">import</span> queue
+<span class="tok-kw">import</span> threading
+<span class="tok-kw">import</span> time
+
+L, E, H, DP = <span class="tok-num">96</span>, <span class="tok-num">128</span>, <span class="tok-num">64</span>, <span class="tok-num">16</span>
+s_glob = <span class="tok-num">24</span>
+s_layer = L * <span class="tok-num">6</span>
+s_head = L * H * <span class="tok-num">2</span>
+s_exp = L * E * <span class="tok-num">3</span>
+rank0 = s_glob + s_layer + s_head + s_exp
+hist = L * (E + H) * <span class="tok-num">8</span>
+unreduced = rank0 * DP + hist
+tiered = (
+    s_glob + s_layer / <span class="tok-num">10</span> + (s_head + s_exp) / <span class="tok-num">100</span> + hist / <span class="tok-num">500</span>
+)
+<span class="tok-bi">print</span>(
+    f<span class="tok-str">&quot;Rank0={rank0:,}, Unreduced={unreduced:,}, &quot;</span>
+    f<span class="tok-str">&quot;Tiered/step={tiered:.1f} ({unreduced/tiered:.0f}x)&quot;</span>
+)
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">build_snapshot</span>(step: <span class="tok-bi">int</span>) -&gt; <span class="tok-bi">dict</span>[<span class="tok-bi">str</span>, <span class="tok-bi">float</span>]:
+    <span class="tok-kw">return</span> {
+        f<span class="tok-str">&quot;l{l}/e{e}/g&quot;</span>: <span class="tok-num">0.125</span> + step * <span class="tok-num">1e-4</span>
+        <span class="tok-kw">for</span> l <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">48</span>)
+        <span class="tok-kw">for</span> e <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">128</span>)
+    }
+
+
+t0 = time.perf_counter()
+<span class="tok-kw">for</span> s <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">5</span>):
+    _ = json.dumps(build_snapshot(s))
+sync_ms = (time.perf_counter() - t0) / <span class="tok-num">5</span> * <span class="tok-num">1000</span>
+
+q = queue.Queue(maxsize=<span class="tok-num">4</span>)
+stop = threading.Event()
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">writer</span>():
+    idx = <span class="tok-num">0</span>
+    <span class="tok-kw">while</span> <span class="tok-kw">not</span> stop.is_set() <span class="tok-kw">or</span> <span class="tok-kw">not</span> q.empty():
+        <span class="tok-kw">try</span>:
+            item = q.get(timeout=<span class="tok-num">0.005</span>)
+            <span class="tok-kw">if</span> idx == <span class="tok-num">8</span>:
+                time.sleep(<span class="tok-num">0.035</span>)
+            _ = json.dumps(item)
+            q.task_done()
+            idx += <span class="tok-num">1</span>
+        <span class="tok-kw">except</span> queue.Empty:
+            <span class="tok-kw">pass</span>
+
+
+th = threading.Thread(target=writer, daemon=<span class="tok-kw">True</span>)
+th.start()
+dropped, async_tot = <span class="tok-num">0</span>, <span class="tok-num">0.0</span>
+<span class="tok-kw">for</span> s <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">20</span>):
+    t1 = time.perf_counter()
+    snap = build_snapshot(s)
+    <span class="tok-kw">try</span>:
+        q.put_nowait(snap)
+    <span class="tok-kw">except</span> queue.Full:
+        dropped += <span class="tok-num">1</span>
+    async_tot += time.perf_counter() - t1
+    time.sleep(<span class="tok-num">0.004</span>)
+async_ms = async_tot / <span class="tok-num">20</span> * <span class="tok-num">1000</span>
+stop.<span class="tok-bi">set</span>()
+th.join()
+<span class="tok-bi">print</span>(
+    f<span class="tok-str">&quot;Sync={sync_ms:.2f}ms vs Async={async_ms:.2f}ms, &quot;</span>
+    f<span class="tok-str">&quot;dropped={dropped}/20&quot;</span>
+)</code></pre>
+</div>
+
+<p>本机执行上述脚本输出如下：96 层 MoE 模型单 Rank-0 全探针基数为 <code>49,752</code>，叠加 16 路未归约并发分片与 Rank-0 <code>8</code> 桶直方图后精确达到 <code>943,488</code> 条；切入 <code>1 / 10 / 100 / 500</code> 步分层降频与 Rank-0 归约后，平均每步写入量直降至 <code>868.0</code> 条，<strong>吞吐压缩比高达 <code>1,087×</code></strong>。在延迟实测中，主线程同步构建 <code>6,144</code> 个键并执行 <code>json.dumps</code> 总计阻塞 <code>1.94 ms/step</code>（如果放到 5 万–10 万键再叠加远程 HTTP flush，耗时可达数十毫秒）；而异步路径将 <code>json.dumps</code> 剥离到后台线程后，主线程耗时降至 <code>0.94 ms/step</code>（这 <code>0.94 ms</code> 几乎全来自每步新建 <code>6,144</code> 个 Python 字符串键，生产端改用预分配静态句柄或整数组即可压到微秒级）。在 <code>4 ms</code> 正常步节拍下后台消费完全不丢包（<code>0/20</code>），仅在遭遇模拟 <code>35 ms</code> 刷盘抖动时主动丢弃 <code>2/20</code> 份溢出诊断快照，确保训练主循环零反压阻塞。</p>
+
+<hr>
+
+<h2 id="zh-s5">工程选型判断<a class="heading-anchor" href="#zh-s5" aria-label="复制小节链接">#</a></h2>
+
+<ol>
+  <li><strong>不要拿全局对比板当全量诊断仓</strong>：<code>wandb</code> 保留给几十到几百条核心实验对比曲线，切勿把数万条逐层/逐专家探针直接打进 SaaS WebSocket。</li>
+  <li><strong>中大规模看板做好配额与直连压测</strong>：采用 <code>SwanLab</code> 等新一代跟踪工具时，优先验证百万级指标下导出路径是否直连列存引擎（如 <code>ClickHouse</code>）及跨组克隆上限，避开对象存储中转瓶颈。</li>
+  <li><strong>超大规模基座坚持“分层 + Rank-0 + 本地异步流”</strong>：每步只写核心标量，高频探针分级降频并做卡间聚合，底层以本地 <code>TensorBoard</code> 或 <code>Parquet</code> + <code>DuckDB</code> 兜底，宁可丢弃溢出诊断也不阻塞训练主步。</li>
+</ol>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>SwanLab Team, <em>SwanLab: Open-Source AI Training Tracking &amp; Visualization Tool</em>, <a href="https://github.com/SwanHubX/SwanLab" target="_blank" rel="noopener">GitHub</a> (2025).</li>
+  <li>TensorFlow Authors, <em>TensorBoard: TensorFlow's Visualization Toolkit &amp; Event File Writer</em>, <a href="https://github.com/tensorflow/tensorboard" target="_blank" rel="noopener">GitHub</a> (2024).</li>
+  <li>DuckDB Foundation, <em>DuckDB: Analytical In-Process SQL Database for Parquet Event Streams</em>, <a href="https://duckdb.org/" target="_blank" rel="noopener">duckdb.org</a> (2025).</li>
+  <li>Apache Software Foundation, <em>Apache Parquet Columnar Storage Format</em>, <a href="https://parquet.apache.org/" target="_blank" rel="noopener">parquet.apache.org</a> (2025).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>In smaller dense baselines, training observability barely requires engineering thought: logging global <code>loss</code>, learning rate, total <code>grad_norm</code>, and step throughput produces a few dozen scalar curves. Once pretraining scales past <strong>90+ layers</strong> with fine-grained <code>MoE</code> routing and hybrid linear attention, telemetry systems often fail before any CUDA error fires—dashboards freeze mid-run, client buffers spike host RAM, and synchronous metric serialization steals wall-clock time directly from <code>step()</code>.</p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p>This note isolates <strong>million-metric training telemetry and tracking-backend ceilings</strong>; for companion infrastructure bottlenecks covering constrained decoding breakdown and <code>GPFS</code> / <code>NFS</code> / <code>3FS</code> metadata storms, see <a href="../constrained-decoding-json-drift-and-markdown-tpot/">Constrained Decoding Breakdown: JSON Distribution Drift, XML Priors, and the Markdown TPOT Tax</a> and <a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/">Distributed Filesystem Metadata Storms: Why GPFS, NFS, and 3FS Stall on conda and IDE Watchers</a>.</p>
+</div>
+
+<p>The root cause is multiplicative probe cardinality rather than individual scalar size (Figure 1).</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 286" role="img" aria-label="Million-Metric Training Telemetry: Cardinality Explosion vs. Async Tiered Pipelines">
+      <defs>
+      <marker id="j29f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j29f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j29f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j29f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j29f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="262" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="10.6" font-weight="600">Million-Metric Training Telemetry: Cardinality Explosion vs. Async Tiered Pipelines</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="214" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="9.6" font-weight="600">1. 96-Layer MoE Cardinality (96L × 128E × 64H)</text>
+
+      <rect class="tz-node" x="36" y="80" width="344" height="168" rx="8"/>
+      <text class="tz-label" x="48" y="106" font-size="8.8" font-weight="600">Global (24)</text>
+      <rect x="204" y="96" width="6" height="13" rx="2" fill="var(--tz-op-stroke)" fill-opacity="0.85"/>
+      <text class="tz-label" x="48" y="136" font-size="8.8" font-weight="600">Rank-0 probes (49,752)</text>
+      <rect x="204" y="126" width="114" height="13" rx="3" fill="var(--tz-warn-stroke)" fill-opacity="0.85"/>
+      <text class="tz-label" x="48" y="166" font-size="8.8" font-weight="600">16 DP + hist (943,488)</text>
+      <rect x="204" y="156" width="162" height="13" rx="3" fill="var(--crimson)" fill-opacity="0.85"/>
+      <text class="tz-label" x="48" y="196" font-size="8.8" font-weight="600">Tiered+Rank0 (868/step)</text>
+      <rect x="204" y="186" width="18" height="13" rx="3" fill="var(--tz-op-stroke)" fill-opacity="0.90"/>
+      <text class="tz-sub" x="208" y="232" text-anchor="middle" font-size="8.3">Tiered cadences (1/10/100/500) + Rank-0 cuts 1,087x</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="214" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="9.6" font-weight="600">2. Backend Cliffs &amp; Async Ring Buffer</text>
+
+      <rect class="tz-warn" x="416" y="80" width="348" height="50" rx="8"/>
+      <text class="tz-warn-text" x="590" y="99" text-anchor="middle" font-size="8.9" font-weight="600">wandb: stalls past ~10^3 series (~100 USD/seat/mo)</text>
+      <text class="tz-sub" x="590" y="118" text-anchor="middle" font-size="8.2">Sync serialization + dict build ~1.94 ms/step</text>
+
+      <rect class="tz-node" x="416" y="138" width="348" height="50" rx="8"/>
+      <text class="tz-label" x="590" y="157" text-anchor="middle" font-size="8.9" font-weight="600">SwanLab: handles 100k+ · legacy 100k clone cap</text>
+      <text class="tz-sub" x="590" y="176" text-anchor="middle" font-size="8.2">Early API exported CSV via OSS instead of ClickHouse</text>
+
+      <rect class="tz-op" x="416" y="196" width="348" height="52" rx="8"/>
+      <text class="tz-op-text" x="590" y="216" text-anchor="middle" font-size="8.9" font-weight="600">TensorBoard / Parquet + queue.Queue Ring Buffer</text>
+      <text class="tz-sub" x="590" y="235" text-anchor="middle" font-size="8.2">Dict build ~0.94 ms · 35 ms stall drops 2/20</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 1</strong>: 96-layer MoE telemetry cardinality explosion (49,752 Rank-0 scalars to 943,488 active series), wandb vs. SwanLab engineering cliffs, and 1/10/100/500 tiered reduction with queue.Queue async buffering.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s1">1. From $10^3$ to $10^6+$: Why 90+ Layer MoE Telemetry Explodes<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>When debugging silent numerical drift or expert routing collapse in a 96-layer hybrid MoE run, engineers turn on four nested probe families:</p>
+
+<ul>
+  <li><strong>Per-layer backbone probes</strong>: activation RMS, parameter norms, update norms (<code>update_norm</code>), and residual ratios at every layer;</li>
+  <li><strong>Per-head attention probes</strong>: linear-attention decay rates, state effective rank or <code>safe_gate</code> saturation alongside periodic full-attention entropy;</li>
+  <li><strong>Per-layer, per-expert MoE probes</strong>: load balance ratios, dead-expert counts, <code>top1 == top2</code> tie rates, and router gate variance across <code>128–256</code> experts;</li>
+  <li><strong>Per-domain communication timings</strong>: <code>All-to-All</code> and <code>AllGather</code> latencies across TP, PP, and EP groups.</li>
+</ul>
+
+<p>Writing the total active series count explicitly exposes the scaling cliff. With $L$ layers, $E$ experts per layer, $H$ attention heads, $R$ unreduced reporting ranks, $p_{\text{global}}$ global headline scalars, probe multipliers $(p_{\text{layer}}, p_{\text{head}}, p_{\text{exp}})$, and Rank-0 histogram bin count $b_{\text{hist}}$ (emitted once per layer-expert/head group rather than multiplied across $R$):</p>
+
+<p>$$N_{\text{rank0}} = p_{\text{global}} + L \cdot p_{\text{layer}} + L H \cdot p_{\text{head}} + L E \cdot p_{\text{exp}}, \qquad N_{\text{series}} = R \cdot N_{\text{rank0}} + L(E + H) \cdot b_{\text{hist}}$$</p>
+
+<p>Plug in realistic frontier parameters—$p_{\text{global}} = 24$ global scalars, $L = 96$ layers, $E = 128$ experts, $H = 64$ heads, $p_{\text{layer}} = 6$, $p_{\text{head}} = 2$, and $p_{\text{exp}} = 3$. Even when reporting <strong>strictly from Rank 0</strong> <span class="math-paren">($R = 1$)</span>, active scalars reach $24 + 576 + 12{,}288 + 36{,}864 = \mathbf{49{,}752}$ series. With $R = 16$ unreduced worker shards <span class="math-paren">($16 \times 49{,}752 = 796{,}032$)</span> plus Rank-0 <code>8</code>-bin histograms ($96 \times 192 \times 8 = 147{,}456$), total cardinality hits <strong><code>943,488</code> active series</strong>—nearly one million metrics updating alongside training.</p>
+
+<hr>
+
+<h2 id="en-s2">2. Backend Realities: <code>wandb</code>, <code>SwanLab</code>, and <code>TensorBoard</code> / <code>Parquet</code><a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>At $10^5$–$10^6+$ active series, bottlenecks shift from raw network bandwidth to time-series key indexing, browser DOM trees, and host serialization threads. The comparison below summarizes practitioner tool-selection experience and pricing snapshots—specifically <code>wandb</code>'s Team/Enterprise seat pricing (around <span class="no-katex">&#36;</span>100/seat/mo) and multi-thousand-series browser ceiling alongside <code>SwanLab</code>'s <code>100k</code> cross-group copy cap and historical OSS CSV export path—rather than formal peer-reviewed benchmarks, as limits evolve across releases:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Tracking Backend</th><th>Comfortable Scale</th><th>Observed Bottlenecks &amp; Friction</th><th>Best Role</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>Weights &amp; Biases</code> (<code>wandb</code>)</strong></td><td>Hundreds to ~2k series</td><td>Web UI and client sync visibly stall or freeze past several thousand active metrics; Enterprise seat pricing (around <span class="no-katex">&#36;</span>100/month/seat) compounds across 100-engineer orgs and automated sweeps</td><td>Core headline comparisons, small ablations, final run summaries</td></tr>
+      <tr><td><strong><code>SwanLab</code></strong></td><td>Tens to low hundreds of thousands</td><td>Built for heavier LLM throughput than legacy <code>wandb</code>, though UI responsiveness slows near hundreds of thousands; empirical reports noted early API pulls exporting CSV to object storage before download rather than reading <code>ClickHouse</code> directly, plus a <code>100k</code>-metric cap on cross-group cloning</td><td>Mid-to-large team runs with audited export/clone limits</td></tr>
+      <tr><td><strong><code>TensorBoard</code> (local event files)</strong></td><td>Hundreds of thousands (with tiering)</td><td>Appending compact <code>tfevents</code> locally decouples training from SaaS backpressure; browser loading still gets heavy if a million raw tags are opened simultaneously</td><td>Zero-stall Rank-0 local event logging on dedicated log volumes</td></tr>
+      <tr><td><strong><code>Parquet</code> + <code>DuckDB</code> / <code>ClickHouse</code></strong></td><td>$10^6+$ scalars &amp; diagnostics</td><td>Requires lightweight internal dashboards or ad-hoc notebooks rather than turnkey UI charts; excels at high columnar compression and fast post-mortem SQL slicing</td><td>Full-fidelity archival of per-layer/per-expert telemetry</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="en-s2-1">2.1 Why Frontier Pretraining Stacks Revert to Local Event Streams<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>Large foundation-model teams (such as Kimi-scale training stacks) frequently fall back to local <strong><code>TensorBoard</code></strong> event files—or pair local streams with <code>Neptune</code> / columnar <code>Parquet</code>—for one simple reason: <strong>training execution and dashboard rendering must not share a failure domain.</strong> Writing sequential binary events onto a dedicated local or fast log volume ensures that if nobody opens the UI for 48 hours, or if an engineer later slices three anomalous layers in <code>DuckDB</code>, the GPU training loop never waits on remote ingestion locks.</p>
+
+<h3 id="en-s2-2">2.2 Why <code>wandb</code> Buckles Above a Few Thousand Metrics<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Most SaaS experiment trackers assume each <code>log(dict, step)</code> step emits a modest dictionary of flat keys. Every new <code>layer_XX/expert_YYY/...</code> name registers metadata rows, sharded time-series entries, and catalog entries shipped to the browser. Once active keys climb past several thousand, rendering the metric sidebar tree alone stalls browser tabs while client-side retry queues build host memory pressure.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Three Mandatory Telemetry Hygiene Rules<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Keeping million-series diagnostics observable without stalling training requires enforcing three structural invariants:</p>
+
+<ol>
+  <li><strong>Four-tier logging cadences</strong>:</li>
+</ol>
+
+<ul>
+  <li><code>step % 1</code>: log only ~20–30 headline scalars (<code>loss</code>, global <code>grad_norm</code>, <code>lr</code>, MFU, tokens/s);</li>
+  <li><code>step % 10</code>: emit per-layer summary norms and routing balance extrema;</li>
+  <li><code>step % 100</code>: emit high-cardinality per-head and per-expert diagnostic scalars;</li>
+  <li><code>step % 500–1000</code>: emit heavy histograms and quantile distributions.</li>
+</ul>
+
+<ol start="2">
+  <li><strong>Aggregate on-rank before shipping</strong>: Never let 64 or 512 data-parallel ranks fan telemetry connections into a central server. Reduce per-expert loads, dead-expert counts, and gradient quantiles across DP/EP workers via fast collective ops first, then emit once from Rank 0.</li>
+  <li><strong>Fail-open non-blocking ring buffers</strong>: The training loop may only call <code>put_nowait()</code> into a bounded host queue drained by a background writer thread. If disk or network throughput dips and the queue fills, <strong>drop non-critical diagnostic snapshots and increment a drop counter</strong> rather than blocking <code>step()</code>.</li>
+</ol>
+
+<hr>
+
+<h2 id="en-s4">4. Executable Verification: 96-Layer MoE Cardinality &amp; Async Queue Latency<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>The self-contained Python script below computes exact metric cardinality for a <code>96-layer × 128-expert × 64-head</code> MoE run before and after tiered cadence + Rank-0 reduction. It then benchmarks synchronous vs. bounded <code>queue.Queue(maxsize=4)</code> logging across <code>6,144</code> expert keys (<code>48 × 128</code>) with <strong>per-step dictionary construction (<code>build_snapshot</code>) placed inside both timed paths</strong> and a realistic <code>4 ms</code> step cadence plus one simulated <code>35 ms</code> disk stall at step 8:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> json
+<span class="tok-kw">import</span> queue
+<span class="tok-kw">import</span> threading
+<span class="tok-kw">import</span> time
+
+L, E, H, DP = <span class="tok-num">96</span>, <span class="tok-num">128</span>, <span class="tok-num">64</span>, <span class="tok-num">16</span>
+s_glob = <span class="tok-num">24</span>
+s_layer = L * <span class="tok-num">6</span>
+s_head = L * H * <span class="tok-num">2</span>
+s_exp = L * E * <span class="tok-num">3</span>
+rank0 = s_glob + s_layer + s_head + s_exp
+hist = L * (E + H) * <span class="tok-num">8</span>
+unreduced = rank0 * DP + hist
+tiered = (
+    s_glob + s_layer / <span class="tok-num">10</span> + (s_head + s_exp) / <span class="tok-num">100</span> + hist / <span class="tok-num">500</span>
+)
+<span class="tok-bi">print</span>(
+    f<span class="tok-str">&quot;Rank0={rank0:,}, Unreduced={unreduced:,}, &quot;</span>
+    f<span class="tok-str">&quot;Tiered/step={tiered:.1f} ({unreduced/tiered:.0f}x)&quot;</span>
+)
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">build_snapshot</span>(step: <span class="tok-bi">int</span>) -&gt; <span class="tok-bi">dict</span>[<span class="tok-bi">str</span>, <span class="tok-bi">float</span>]:
+    <span class="tok-kw">return</span> {
+        f<span class="tok-str">&quot;l{l}/e{e}/g&quot;</span>: <span class="tok-num">0.125</span> + step * <span class="tok-num">1e-4</span>
+        <span class="tok-kw">for</span> l <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">48</span>)
+        <span class="tok-kw">for</span> e <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">128</span>)
+    }
+
+
+t0 = time.perf_counter()
+<span class="tok-kw">for</span> s <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">5</span>):
+    _ = json.dumps(build_snapshot(s))
+sync_ms = (time.perf_counter() - t0) / <span class="tok-num">5</span> * <span class="tok-num">1000</span>
+
+q = queue.Queue(maxsize=<span class="tok-num">4</span>)
+stop = threading.Event()
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">writer</span>():
+    idx = <span class="tok-num">0</span>
+    <span class="tok-kw">while</span> <span class="tok-kw">not</span> stop.is_set() <span class="tok-kw">or</span> <span class="tok-kw">not</span> q.empty():
+        <span class="tok-kw">try</span>:
+            item = q.get(timeout=<span class="tok-num">0.005</span>)
+            <span class="tok-kw">if</span> idx == <span class="tok-num">8</span>:
+                time.sleep(<span class="tok-num">0.035</span>)
+            _ = json.dumps(item)
+            q.task_done()
+            idx += <span class="tok-num">1</span>
+        <span class="tok-kw">except</span> queue.Empty:
+            <span class="tok-kw">pass</span>
+
+
+th = threading.Thread(target=writer, daemon=<span class="tok-kw">True</span>)
+th.start()
+dropped, async_tot = <span class="tok-num">0</span>, <span class="tok-num">0.0</span>
+<span class="tok-kw">for</span> s <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">20</span>):
+    t1 = time.perf_counter()
+    snap = build_snapshot(s)
+    <span class="tok-kw">try</span>:
+        q.put_nowait(snap)
+    <span class="tok-kw">except</span> queue.Full:
+        dropped += <span class="tok-num">1</span>
+    async_tot += time.perf_counter() - t1
+    time.sleep(<span class="tok-num">0.004</span>)
+async_ms = async_tot / <span class="tok-num">20</span> * <span class="tok-num">1000</span>
+stop.<span class="tok-bi">set</span>()
+th.join()
+<span class="tok-bi">print</span>(
+    f<span class="tok-str">&quot;Sync={sync_ms:.2f}ms vs Async={async_ms:.2f}ms, &quot;</span>
+    f<span class="tok-str">&quot;dropped={dropped}/20&quot;</span>
+)</code></pre>
+</div>
+
+<p>Running this locally confirms <code>49,752</code> Rank-0 scalars and <code>943,488</code> unreduced series with 16 DP workers (<code>796,032</code>) plus Rank-0 8-bin histograms (<code>147,456</code>). Applying <code>1 / 10 / 100 / 500</code> step tiering with Rank-0 aggregation cuts average emissions per step to <code>868.0</code>—a <strong><code>1,087×</code></strong> cardinality reduction. On the latency check, building <code>6,144</code> metric keys and running synchronous <code>json.dumps</code> blocks the training thread for <code>1.94 ms/step</code> (growing into tens of milliseconds at 50K–100K keys plus network flushes). Moving <code>json.dumps</code> onto the background writer drops caller latency to <code>0.94 ms/step</code> (dominated by per-step Python f-string key allocation, which pre-interned or integer metric IDs trim to microseconds); under a <code>4 ms</code> step cadence steady-state drops stay at <code>0/20</code>, with only <code>2/20</code> snapshots dropped fail-open during the injected <code>35 ms</code> I/O stall so <code>step()</code> never blocks.</p>
+
+<hr>
+
+<h2 id="en-s5">Engineering Verdict<a class="heading-anchor" href="#en-s5" aria-label="Copy section link">#</a></h2>
+
+<ol>
+  <li><strong>Keep <code>wandb</code> for headline run comparisons</strong>: Reserve SaaS experiment trackers for tens to hundreds of key curves rather than streaming tens of thousands of per-layer probes.</li>
+  <li><strong>Audit export and cloning paths before scaling <code>SwanLab</code></strong>: Verify direct <code>ClickHouse</code> query throughput and cross-project clone caps under realistic 100K+ series counts before standardizing cluster-wide.</li>
+  <li><strong>Anchor frontier runs on tiered local async streams</strong>: Combine Rank-0 collective reduction, tiered <code>1 / 10 / 100 / 500</code> cadences, fail-open <code>queue.Queue</code> writer threads, and local <code>TensorBoard</code> or <code>Parquet</code> + <code>DuckDB</code> storage so observability never stalls training.</li>
+</ol>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>SwanLab Team, <em>SwanLab: Open-Source AI Training Tracking &amp; Visualization Tool</em>, <a href="https://github.com/SwanHubX/SwanLab" target="_blank" rel="noopener">GitHub</a> (2025).</li>
+  <li>TensorFlow Authors, <em>TensorBoard: TensorFlow's Visualization Toolkit &amp; Event File Writer</em>, <a href="https://github.com/tensorflow/tensorboard" target="_blank" rel="noopener">GitHub</a> (2024).</li>
+  <li>DuckDB Foundation, <em>DuckDB: Analytical In-Process SQL Database for Parquet Event Streams</em>, <a href="https://duckdb.org/" target="_blank" rel="noopener">duckdb.org</a> (2025).</li>
+  <li>Apache Software Foundation, <em>Apache Parquet Columnar Storage Format</em>, <a href="https://parquet.apache.org/" target="_blank" rel="noopener">parquet.apache.org</a> (2025).</li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="Kernels, Distributed Systems &amp; Numerical Hygiene" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a>
+    <a class="doc-pager-card is-next" href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="分布式系统、Kernel 与数值卫生" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a>
+    <a class="doc-pager-card is-next" href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a>
+  </nav>
+
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '百万级大模型训练遥测：wandb 卡顿、SwanLab 瓶颈与异步分层事件流', en: 'Million-Metric Training Telemetry: Why wandb Stalls, SwanLab Bottlenecks, and Async Event Streams' };
+    var pills = { zh: '分布式训练', en: 'Distributed Training' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Distributed%20Training&lang=zh', en: '../../?cat=handbook&topic=Distributed%20Training' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

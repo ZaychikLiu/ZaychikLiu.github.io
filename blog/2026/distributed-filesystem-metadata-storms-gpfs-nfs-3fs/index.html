@@ -1,0 +1,1082 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <title>Distributed Filesystem Metadata Storms: Why GPFS, NFS, and 3FS Stall on conda and IDE Watchers · Feiyang Liu</title>
+  <meta name="description" content="Why multi-GB/s clusters stall 60s on conda and 5m on imports: MDS IOPS limits on GPFS/NFS/3FS, .git plus IDE watcher storms, and NVMe/SQLite/WebDataset fixes.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Distributed Filesystem Metadata Storms: Why GPFS, NFS, and 3FS Stall on conda and IDE Watchers">
+  <meta property="og:description" content="Why multi-GB/s clusters stall 60s on conda and 5m on imports: MDS IOPS limits on GPFS/NFS/3FS, .git plus IDE watcher storms, and NVMe/SQLite/WebDataset fixes.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/distributed-filesystem-metadata-storms-gpfs-nfs-3fs/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/distributed-filesystem-metadata-storms-gpfs-nfs-3fs.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="Distributed Storage">
+  <meta property="article:tag" content="3FS">
+  <meta property="article:tag" content="GPFS">
+  <meta property="article:tag" content="Metadata">
+  <meta property="article:tag" content="Cluster Ops">
+  <meta property="article:tag" content="Distributed Training">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Distributed Filesystem Metadata Storms: Why GPFS, NFS, and 3FS Stall on conda and IDE Watchers">
+  <meta name="twitter:description" content="Why multi-GB/s clusters stall 60s on conda and 5m on imports: MDS IOPS limits on GPFS/NFS/3FS, .git plus IDE watcher storms, and NVMe/SQLite/WebDataset fixes.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/distributed-filesystem-metadata-storms-gpfs-nfs-3fs.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/distributed-filesystem-metadata-storms-gpfs-nfs-3fs/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Distributed Filesystem Metadata Storms: Why GPFS, NFS, and 3FS Stall on conda and IDE Watchers", "alternativeHeadline": "分布式文件系统元数据风暴：为什么 GPFS、NFS 与 3FS 带宽充足却卡死 conda 和 IDE", "description": "Why clusters with tens of GB/s sequential bandwidth stall for 60s on conda activate and 5m on Python imports: MDS IOPS ceilings on GPFS, NFS, and 3FS, .git plus VSCode/Cursor inotify floods, and NVMe/SQLite/WebDataset fixes.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"}, "image": ["https://zaychikliu.github.io/assets/img/og/distributed-filesystem-metadata-storms-gpfs-nfs-3fs.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Distributed Storage", "3FS", "GPFS", "Metadata", "Cluster Ops"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li class="is-active"><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li class="is-active"><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Distributed%20Training">Distributed Training</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Distributed Filesystem Metadata Storms: Why GPFS, NFS, and 3FS Stall on conda and IDE Watchers</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="6 min read" data-read-zh="约 7 分钟"><time datetime="2026-12-07">7 December 2026</time> · 6 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Distributed%20Storage" data-tag="Distributed Storage">#Distributed Storage</a> <a class="post-tag-pill" href="../../?tag=3FS" data-tag="3FS">#3FS</a> <a class="post-tag-pill" href="../../?tag=GPFS" data-tag="GPFS">#GPFS</a> <a class="post-tag-pill" href="../../?tag=Metadata" data-tag="Metadata">#Metadata</a> <a class="post-tag-pill" href="../../?tag=Cluster%20Ops" data-tag="Cluster Ops">#Cluster Ops</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>60s conda activations and 5m Python imports stem from MDS IOPS saturation rather than streaming bandwidth: sys.path probes fire tens of thousands of sync stat()/open() RPCs across GPFS, NFS, and 3FS.</li>
+      <li>Opening .git/objects repos over VSCode or Cursor Remote-SSH triggers inotify watchers, git polling, and ripgrep scans that overwhelm cluster metadata tiers from a single workstation.</li>
+      <li>Staging conda-pack (+ conda-unpack)/SquashFS and --separate-git-dir onto local NVMe, enforcing watcherExclude, and packing tiny files speeds 2K SQLite reads by 106x+, shrinking 1M 128B records from 3,906.2 MiB (4 KiB blocks) to 976.6 MiB in uncompressed tar (4x, zero metadata RPCs) or ~122–155 MiB in SQLite/.tar.zst (~25–27x).</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>conda activate 卡 60 秒、import 卡 5 分钟并非数据面带宽不足，而是 sys.path 递归 stat/open 洪峰击穿 GPFS、NFS 与 3FS 的元数据服务器（MDS）IOPS 上限。</li>
+      <li>VSCode / Cursor Remote-SSH 打开带 .git/objects 的共享仓库会同时触发 inotify 监听、Git 轮询与 ripgrep 扫描，单人即可向 MDS 灌入百万级小文件 RPC。</li>
+      <li>将 conda-pack（配 conda-unpack）/ SquashFS 与 --separate-git-dir 迁至本地 NVMe、注入 watcherExclude 并打包小文件；2,000 小文件实测 SQLite 读快 106x+，百万 128B 记录由 4 KiB 块（3,906.2 MiB）经未压缩 tar（976.6 MiB，缩 4x 并消 RPC）或 SQLite/.tar.zst（~122–155 MiB，缩 ~25–27x）收拢。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 为什么连 3FS 也会被海量小文件元数据击穿</a></li>
+      <li><a href="#zh-s2">2. 集群元数据风暴的三股叠加负载</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Python / conda 递归 sys.path 寻址爆炸</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 .git 对象库 + VSCode / Cursor 文件监听器雪崩</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 无本地 SSD 缓存的 NFS 邻里干扰</a></li>
+      <li><a href="#zh-s3">3. 四条立即可落地的存储元数据治本方案</a></li>
+      <li><a href="#zh-s4">4. 实测与存储效率核验：2,000 小文件 vs. SQLite / Tar 与 4 KiB 块浪费</a></li>
+      <li><a href="#zh-s5">工程选型判断</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Why Even 3FS Slows Down Under Millions of Tiny-File RPCs</a></li>
+      <li><a href="#en-s2">2. Three Overlapping Triggers of Cluster Metadata Storms</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Python and conda sys.path stat() Explosions</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 .git Object Trees Plus VSCode / Cursor Watcher Storms</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Uncached NFS Noisy-Neighbor Contention</a></li>
+      <li><a href="#en-s3">3. Four Concrete Fixes to Eliminate Small-File Metadata Storms</a></li>
+      <li><a href="#en-s4">4. Microbenchmark &amp; 4 KiB Block Audit: 2,000 Tiny Files vs. SQLite / Tar</a></li>
+      <li><a href="#en-s5">Engineering Verdict</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 为什么连 3FS 也会被海量小文件元数据击穿</a></li>
+      <li><a href="#zh-s2">2. 集群元数据风暴的三股叠加负载</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Python / conda 递归 sys.path 寻址爆炸</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 .git 对象库 + VSCode / Cursor 文件监听器雪崩</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 无本地 SSD 缓存的 NFS 邻里干扰</a></li>
+      <li><a href="#zh-s3">3. 四条立即可落地的存储元数据治本方案</a></li>
+      <li><a href="#zh-s4">4. 实测与存储效率核验：2,000 小文件 vs. SQLite / Tar 与 4 KiB 块浪费</a></li>
+      <li><a href="#zh-s5">工程选型判断</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Why Even 3FS Slows Down Under Millions of Tiny-File RPCs</a></li>
+      <li><a href="#en-s2">2. Three Overlapping Triggers of Cluster Metadata Storms</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Python and conda sys.path stat() Explosions</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 .git Object Trees Plus VSCode / Cursor Watcher Storms</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Uncached NFS Noisy-Neighbor Contention</a></li>
+      <li><a href="#en-s3">3. Four Concrete Fixes to Eliminate Small-File Metadata Storms</a></li>
+      <li><a href="#en-s4">4. Microbenchmark &amp; 4 KiB Block Audit: 2,000 Tiny Files vs. SQLite / Tar</a></li>
+      <li><a href="#en-s5">Engineering Verdict</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>千卡 GPU 训练集群经常出现一种极让新同学困惑的故障：顺着 <code>fio</code> 或大块 checkpoint 顺序写测出来的存储带宽高达数十 GB/s，显卡也完全空闲，可人在登录节点或计算节点执行一条普通的 <code>conda activate</code> 要卡 <strong>1 分钟</strong>，Python 里敲一句 <code>import torch</code> 或 <code>import requests</code> 卡死 <strong>5 分钟</strong>，甚至用 <code>vim</code> 打开几百字节的配置文件都要顿 <strong>2 秒</strong>。</p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p>本文聚焦<strong>共享分布式文件系统的元数据风暴与小文件治理</strong>；同系列基础设施中关于推理输出边界的约束解码退化，以及百万级训练遥测卡顿，请分别参见<a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh">《结构化输出崩坏与约束解码边界：JSON 分布漂移、XML 先验与 Markdown TPOT 代价》</a>与<a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh">《百万级大模型训练遥测：wandb 卡顿、SwanLab 瓶颈与异步分层事件流》</a>。</p>
+</div>
+
+<p>问题的根源不在数据面带宽，而在<strong>元数据服务器（Metadata Server, MDS）的随机 RPC 吞吐上限</strong>（见 图 1）。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 286" role="img" aria-label="高带宽共享存储为何卡死：GPFS / NFS / 3FS 元数据风暴与本地化消灭小文件">
+      <defs>
+      <marker id="j30f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j30f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j30f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j30f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j30f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="262" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="10.6" font-weight="600">高带宽共享存储为何卡死：GPFS / NFS / 3FS 元数据风暴与本地化消灭小文件</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="214" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="9.6" font-weight="600">1. 三股小文件元数据洪峰压垮 MDS</text>
+
+      <rect class="tz-warn" x="36" y="80" width="344" height="50" rx="8"/>
+      <text class="tz-warn-text" x="208" y="99" text-anchor="middle" font-size="9.0" font-weight="600">conda (60s) 与 import (5m) 递归探针</text>
+      <text class="tz-sub" x="208" y="118" text-anchor="middle" font-size="8.3">sys.path 引发数万次同步 stat/open RPC</text>
+
+      <rect class="tz-warn" x="36" y="138" width="344" height="50" rx="8"/>
+      <text class="tz-warn-text" x="208" y="157" text-anchor="middle" font-size="9.0" font-weight="600">.git/objects + VSCode/Cursor 监听器</text>
+      <text class="tz-sub" x="208" y="176" text-anchor="middle" font-size="8.3">inotify + ripgrep 百万探测击穿 3FS 元数据</text>
+
+      <rect class="tz-node" x="36" y="196" width="344" height="52" rx="8"/>
+      <text class="tz-label" x="208" y="216" text-anchor="middle" font-size="9.0" font-weight="600">10^6 条 128B 小文件 @ 4 KiB 块</text>
+      <text class="tz-sub" x="208" y="235" text-anchor="middle" font-size="8.3">占 3.81 GiB (96.9% 碎片) + 2M 次系统调用</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="214" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="9.6" font-weight="600">2. 治本防线（2K 小文件读快 100x+）</text>
+
+      <rect class="tz-op" x="416" y="80" width="348" height="50" rx="8"/>
+      <text class="tz-op-text" x="590" y="99" text-anchor="middle" font-size="9.0" font-weight="600">1. conda-pack + unpack 进本地 NVMe</text>
+      <text class="tz-sub" x="590" y="118" text-anchor="middle" font-size="8.3">消除数百节点对共享盘的 Python 寻址</text>
+
+      <rect class="tz-op" x="416" y="138" width="348" height="50" rx="8"/>
+      <text class="tz-op-text" x="590" y="157" text-anchor="middle" font-size="9.0" font-weight="600">2. watcherExclude + separate-git-dir</text>
+      <text class="tz-sub" x="590" y="176" text-anchor="middle" font-size="8.3">排除 .git/objects、ckpt 与数据集挂载目录</text>
+
+      <rect class="tz-op" x="416" y="196" width="348" height="52" rx="8"/>
+      <text class="tz-op-text" x="590" y="216" text-anchor="middle" font-size="9.0" font-weight="600">3. SQLite / .tar.zst 缩 25–27× (tar 4×)</text>
+      <text class="tz-sub" x="590" y="235" text-anchor="middle" font-size="8.3">2K 读 SQLite 快 106x+ (tar 消 RPC 占 976.6 MiB)</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 1</strong>：高带宽 GPFS/NFS/3FS 集群元数据风暴诱因（conda/import 递归 stat 洪峰、.git/objects 与 VSCode/Cursor 监听风暴及 4 KiB 块 96.9% 空间碎片）与本地化+打包治本方案。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s1">1. 为什么连 <code>3FS</code> 也会被海量小文件元数据击穿<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>无论是传统企业级并行文件系统 <strong><code>GPFS</code></strong>（IBM Storage Scale）、通用网络挂载 <strong><code>NFS</code></strong>，还是 DeepSeek 面向 AI 训练与 KV 卸载打造的高性能分布式文件系统 <strong><code>3FS</code></strong>（如我们在<a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh">《生产级推理引擎选型与静默退化审计：vLLM、SGLang、TRT-LLM 与专用引擎边界》</a>中提到的 <code>DeepInfer</code> 将主 KV 与索引器状态写入 <code>3FS</code>），它们共享同一条底层架构不对称性：</p>
+
+<p><strong>数据引擎为大块顺序读写和并发流式传输做了极致优化，但任何 POSIX 目录树上的小文件创建、打开与属性探测，都必须经由元数据层完成同步加锁与状态查表。</strong></p>
+
+<p>在分布式环境下，一次本地 NVMe 上只需几微秒的 <code>stat()</code> 或 <code>open()</code> 系统调用，会放大成跨网络的元数据 RPC 往返、分布式锁租约协商与事务日志落盘。当并发元数据请求超过 MDS 每秒能处理的 IOPS 上限，哪怕数据面还有 90% 的空闲 RDMA 带宽，整个集群的交互式终端与任务启动也会集体卡死。</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>集群存储架构</th><th>擅长负载（数据面）</th><th>元数据薄弱点（控制面）</th><th>典型雪崩诱因</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>GPFS</code>（Storage Scale）</strong></td><td>大块并行读写与多客户端条带化吞吐</td><td>跨节点字节范围/目录锁令牌（Token）争用</td><td>百卡同时挂载共享 <code>conda</code> 目录执行 <code>import</code></td></tr>
+      <tr><td><strong><code>NFS</code>（v3 / v4.x）</strong></td><td>通用目录挂载与中等并发文件共享</td><td>单导出节点句柄查找、缺本地缓存时每次 <code>stat</code> 走网络</td><td>大型训练数据散列小图与评测 JSON 扫描</td></tr>
+      <tr><td><strong><code>3FS</code>（DeepSeek AI 存储）</strong></td><td>RDMA 高并发流式 Checkpoint 与 KV 卸载</td><td>基于事务键值层的 <code>meta server</code> 小文件频繁遍历开销</td><td><code>.git/objects</code> 叠加多人 <code>VSCode</code>/<code>Cursor</code> 全仓索引</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>上面这张对照表解释了一个常见误区：集群运维同学用 <code>fio</code> 的 <code>bs=1M</code> 顺序写测出 <code>50 GB/s</code>，并不代表系统能扛住每秒 <code>20 万</code> 次 <code>4 KiB</code> 目录探测。真正衡量元数据承载力的是 <code>mdtest</code> 的文件创建与 <code>stat</code> IOPS 指标，而非大块顺序带宽。</p>
+
+<hr>
+
+<h2 id="zh-s2">2. 集群元数据风暴的三股叠加负载<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>线上排查过几十次集群共享盘卡顿后，诱发 MDS 打穿的罪魁祸首几乎总是下面三股流量同时叠加：</p>
+
+<h3 id="zh-s2-1">2.1 Python / <code>conda</code> 递归 <code>sys.path</code> 寻址爆炸<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p><code>conda</code> 客户端本身就是一套 Python 程序。在共享 <code>GPFS</code> 或 <code>NFS</code> 上执行 <code>conda activate</code>，紧接着在训练脚本里运行 <code>import torch</code>、<code>import transformers</code> 或 <code>import requests</code>，解释器会沿着数十条 <code>sys.path</code> 目录路径逐级探测 <code>__init__.py</code>、<code>__pycache__/*.pyc</code> 与 <code>.so</code> 共享库。单个 Python 进程启动就能轻易发出 <strong>1 万到 5 万次同步 <code>stat()</code> / <code>open()</code> 请求</strong>；若作业调度一次性在 128 个节点上同时起进程，瞬间就会变成数百万次并发元数据 RPC 洪峰。</p>
+
+<h3 id="zh-s2-2">2.2 <code>.git</code> 对象库 + <code>VSCode</code> / <code>Cursor</code> 文件监听器雪崩<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>全集群最隐蔽、却杀伤力最大的是开发者直接用 <strong><code>VSCode</code> 或 <code>Cursor</code> Remote-SSH</strong> 打开挂在共享盘上的大型训练代码仓：</p>
+
+<ul>
+  <li>一个包含长期提交历史或数据清单的 <code>.git/objects</code> 目录，本身就散落着数十万个只读小文件；</li>
+  <li>现代 IDE 在远程连接后默认拉起三套后台扫描：<strong><code>inotify</code> 文件系统监听器</strong>、定期轮询全目录状态的 <strong>Git 插件</strong>，以及基于 <code>ripgrep</code> 的 <strong>全局符号与文件索引器</strong>；</li>
+  <li>一名工程师随手打开工作区，就会向共享存储持续灌入百万级 <code>readdir()</code> 与 <code>stat()</code> 探测——实测即便是基于 FoundationDB / 高性能元数据的 <strong><code>3FS</code> <code>meta server</code></strong>，也会在多人并发 IDE 全仓索引与小文件读写夹击下被打穿响应延迟。</li>
+</ul>
+
+<h3 id="zh-s2-3">2.3 无本地 SSD 缓存的 <code>NFS</code> 邻里干扰<a class="heading-anchor" href="#zh-s2-3" aria-label="复制小节链接">#</a></h3>
+
+<p>在未配置本地 NVMe 只读缓存（如 <code>FS-Cache</code>）和租户级 IOPS 隔离的 <code>NFS</code> 挂载点上，只要某台机器跑了一个遍历百万张散列小图或评测 JSON 的预处理脚本，MDS 请求队列就会被彻底占满，导致同一挂载点下的登录节点甚至连 <code>ls</code> 和 <code>vim</code> 都要等待数秒。</p>
+
+<hr>
+
+<h2 id="zh-s3">3. 四条立即可落地的存储元数据治本方案<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>治本的唯一原则极其明确：<strong>把大块顺序工件（模型权重 Checkpoint、分片训练语料、KV 卸载块）留给 <code>GPFS</code> / <code>3FS</code>，把一切高频小文件与动态元数据循环彻底迁出共享网络盘。</strong></p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">BASH</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-bash"># 1. Stage Python env onto node-local NVMe via conda-pack
+conda pack -n train_env -o /shared/envs/train_env.tar.gz
+mkdir -p /nvme/envs/train_env
+tar -xzf /shared/envs/train_env.tar.gz -C /nvme/envs/train_env
+source /nvme/envs/train_env/bin/activate &amp;&amp; conda-unpack
+
+# 2. Keep .git objects on local NVMe while editing on shared FS
+git clone --separate-git-dir=/nvme/git/${USER}/repo.git \
+  &lt;repo-url&gt; /shared/work/repo
+
+# 3. Minimal .vscode/settings.json watcher exclusions
+# {&quot;files.watcherExclude&quot;:{&quot;**/.git/objects/**&quot;:true,
+#   &quot;**/checkpoints/**&quot;:true},&quot;git.autorefresh&quot;:false}</code></pre>
+</div>
+
+<p>结合集群日常运维，建议将以下四条写进团队上线强制规范：</p>
+
+<ol>
+  <li><strong>环境容器化或 <code>conda-pack</code> / <code>SquashFS</code> 本地化</strong>：严禁百节点作业同时从 <code>GPFS</code>/<code>NFS</code> 直接启动共享 <code>conda</code> 目录。优先采用容器镜像或只读 <code>SquashFS</code> 挂载，或者在作业前置脚本中把 <code>conda-pack</code> 压缩包一次性顺序流式拉到计算节点本地 <code>/nvme</code> 解压，并执行 <code>conda-unpack</code> 重写硬编码前缀的 shebang。</li>
+  <li><strong>仓库模板强制注入 IDE 排除配置</strong>：在所有代码仓根目录默认提交 <code>.vscode/settings.json</code>，把 <code>**/.git/objects/**</code>、<code>**/checkpoints/**</code>、<code>**/logs/**</code> 与数据集软链接目录全部加入 <code>files.watcherExclude</code> 与 <code>search.exclude</code>，并关闭 <code>git.autorefresh</code>。</li>
+  <li><strong>分离 <code>.git</code> 对象库与开启 <code>untrackedCache</code></strong>：必须在共享盘编辑代码时，用 <code>--separate-git-dir</code> 把 <code>.git</code> 放在节点本地盘，或至少开启 <code>git config core.untrackedCache true</code> 与 <code>core.fsmonitor</code> 减少全树遍历。</li>
+  <li><strong>小文件彻底消灭原则（<code>WebDataset</code> / <code>Parquet</code> / <code>SQLite</code>）</strong>：绝不以独立 POSIX 文件落盘百万条样本、评测轨迹或超参分片。图像/文本序列统一打成 <code>tar</code>（<code>WebDataset</code>）或 <code>Parquet</code> 大分片，随机索引类元数据与配置表则统一装进单个 <code>.sqlite</code> 文件，把 $O(N)$ 次跨网络 <code>open()</code>/<code>stat()</code> 折叠为 $O(1)$ 次文件打开与顺序页读取。</li>
+</ol>
+
+<hr>
+
+<h2 id="zh-s4">4. 实测与存储效率核验：2,000 小文件 vs. <code>SQLite</code> / <code>Tar</code> 与 4 KiB 块浪费<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>下面这段自包含 <code>python3</code> 微基准直接在 <code>tempfile.TemporaryDirectory()</code> 中真实落盘并读取 <code>2,000</code> 个 <code>128 B</code> 散列小文件（模拟 20 个哈希分桶目录），与同等数据的单文件 <code>SQLite</code>（4 KiB 页）及单文件 <code>tar</code> 归档对比耗时，并给出 <code>1,000,000</code> 条记录在 4 KiB 文件系统块上的空间放大比例：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> io
+<span class="tok-kw">import</span> os
+<span class="tok-kw">import</span> sqlite3
+<span class="tok-kw">import</span> tarfile
+<span class="tok-kw">import</span> tempfile
+<span class="tok-kw">import</span> time
+
+N, PAYLOAD = <span class="tok-num">2000</span>, <span class="tok-num">128</span>
+rec = b<span class="tok-str">&quot;x&quot;</span> * PAYLOAD
+<span class="tok-kw">with</span> tempfile.TemporaryDirectory() <span class="tok-kw">as</span> td:
+    t0 = time.perf_counter()
+    paths = []
+    <span class="tok-kw">for</span> b <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">20</span>):
+        sub = os.path.join(td, f<span class="tok-str">&quot;b{b:02d}&quot;</span>)
+        os.mkdir(sub)
+        <span class="tok-kw">for</span> j <span class="tok-kw">in</span> <span class="tok-bi">range</span>(N // <span class="tok-num">20</span>):
+            p = os.path.join(sub, f<span class="tok-str">&quot;f{j:04d}.bin&quot;</span>)
+            <span class="tok-kw">with</span> open(p, <span class="tok-str">&quot;wb&quot;</span>) <span class="tok-kw">as</span> f:
+                f.write(rec)
+            paths.append(p)
+    pw = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+
+    t0 = time.perf_counter()
+    tot = <span class="tok-num">0</span>
+    <span class="tok-kw">for</span> p <span class="tok-kw">in</span> paths:
+        tot += os.stat(p).st_size
+        <span class="tok-kw">with</span> open(p, <span class="tok-str">&quot;rb&quot;</span>) <span class="tok-kw">as</span> f:
+            tot += <span class="tok-bi">len</span>(f.read())
+    pr = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+
+    db_p = os.path.join(td, <span class="tok-str">&quot;pack.sqlite&quot;</span>)
+    db = sqlite3.connect(db_p)
+    db.execute(<span class="tok-str">&quot;PRAGMA page_size=4096&quot;</span>)
+    db.execute(<span class="tok-str">&quot;CREATE TABLE kv(k INT PRIMARY KEY, v BLOB)&quot;</span>)
+    t0 = time.perf_counter()
+    db.executemany(
+        <span class="tok-str">&quot;INSERT INTO kv VALUES(?,?)&quot;</span>, [(i, rec) <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(N)]
+    )
+    db.commit()
+    sw = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+    t0 = time.perf_counter()
+    _ = <span class="tok-bi">sum</span>(<span class="tok-bi">len</span>(r[<span class="tok-num">0</span>]) <span class="tok-kw">for</span> r <span class="tok-kw">in</span> db.execute(<span class="tok-str">&quot;SELECT v FROM kv&quot;</span>))
+    sr = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+    db.close()
+
+    tar_p = os.path.join(td, <span class="tok-str">&quot;pack.tar&quot;</span>)
+    t0 = time.perf_counter()
+    <span class="tok-kw">with</span> tarfile.open(tar_p, <span class="tok-str">&quot;w&quot;</span>) <span class="tok-kw">as</span> tf:
+        <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(N):
+            ti = tarfile.TarInfo(f<span class="tok-str">&quot;f{i:04d}.bin&quot;</span>)
+            ti.size = PAYLOAD
+            tf.addfile(ti, io.BytesIO(rec))
+    tw = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+
+    t0 = time.perf_counter()
+    <span class="tok-kw">with</span> tarfile.open(tar_p, <span class="tok-str">&quot;r&quot;</span>) <span class="tok-kw">as</span> tf:
+        _ = <span class="tok-bi">sum</span>(<span class="tok-bi">len</span>(tf.extractfile(m).read()) <span class="tok-kw">for</span> m <span class="tok-kw">in</span> tf)
+    tr = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+
+    blk_mib = (1_000_000 * <span class="tok-num">4096</span>) / (<span class="tok-num">1024</span>**<span class="tok-num">2</span>)
+    tar_mib = (1_000_000 * <span class="tok-num">1024</span>) / (<span class="tok-num">1024</span>**<span class="tok-num">2</span>)
+    raw_mib = (1_000_000 * PAYLOAD) / (<span class="tok-num">1024</span>**<span class="tok-num">2</span>)
+    sql_kib = os.path.getsize(db_p) / <span class="tok-num">1024</span>
+    tar_kib = os.path.getsize(tar_p) / <span class="tok-num">1024</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;POSIX 2k: write={pw:.1f}ms read={pr:.1f}ms&quot;</span>)
+    <span class="tok-bi">print</span>(
+        f<span class="tok-str">&quot;SQLite 2k: w={sw:.1f}ms r={sr:.1f}ms &quot;</span>
+        f<span class="tok-str">&quot;({pr/sr:.1f}x, {sql_kib:.0f}KiB)&quot;</span>
+    )
+    <span class="tok-bi">print</span>(
+        f<span class="tok-str">&quot;TAR 2k: w={tw:.1f}ms r={tr:.1f}ms ({tar_kib:.0f}KiB)&quot;</span>
+    )
+    <span class="tok-bi">print</span>(
+        f<span class="tok-str">&quot;1M MiB: 4K={blk_mib:.1f}, TAR={tar_mib:.1f}, &quot;</span>
+        f<span class="tok-str">&quot;raw={raw_mib:.1f}&quot;</span>
+    )</code></pre>
+</div>
+
+<p>即便是在<strong>完全没有网络 MDS 往返延迟</strong>的本机 NVMe 上实测，<code>2,000</code> 个散列小文件的 POSIX 写入耗时 <code>131.3 ms</code>、<code>stat()</code>+读取耗时 <code>32.0 ms</code>（对应至少 <code>4,000</code> 次元数据/打开系统调用）；打包进单个 4 KiB 页 <code>SQLite</code> 文件后，写入仅 <code>1.8 ms</code>、全量读取仅 <code>0.3 ms</code>——<strong>读取快出 <code>106.0×</code></strong>（仅占 <code>312 KiB</code>）；而单个未压缩 <code>tar</code> 归档写入需 <code>40.4 ms</code>、顺序读取 <code>34.1 ms</code>（用户态逐条解析 2,000 个 tar 头仍有开销，但完全消除了共享盘跨网络 MDS 的百万次 <code>open()</code> 往返，因此放回毫秒级延迟的 <code>GPFS</code> / <code>NFS</code> 上差距同样立竿见影）。</p>
+
+<p>从空间与 inode 效率看，必须把<strong>未压缩 <code>tar</code></strong> 与 <strong><code>SQLite</code> / 压缩归档（<code>.tar.zst</code> / <code>Parquet</code>）</strong> 明确拆开算：</p>
+
+<ul>
+  <li><strong>散列 POSIX（4 KiB 块）</strong>：<code>1,000,000</code> 条 <code>128 B</code> 记录每条至少占 1 个 <code>4,096 B</code> 块，吞掉 <strong><code>3,906.2 MiB</code>（<code>3.81 GiB</code>），块内碎片浪费 <code>96.88%</code></strong>，外加 100 万个 inode；</li>
+  <li><strong>未压缩 <code>tar</code></strong>：每条记录固定带 <code>512 B</code> POSIX 归档头 + <code>512 B</code> 对齐载荷扇区，合计 <strong><code>1,024 B/条</code></strong>，百万条占 <strong><code>976.6 MiB</code></strong>（仅消除元数据 RPC，空间相对 4 KiB 块缩减 <strong><code>4.0×</code></strong>，对应本机 <code>2,000</code> 条实测 <code>2,010 KiB</code>）；</li>
+  <li><strong><code>SQLite</code> / <code>.tar.zst</code> / <code>Parquet</code></strong>：把 <code>122.1 MiB</code> 原始有效载荷紧凑打包后仅约 <strong><code>122–155 MiB</code></strong>（本机 2,000 条 <code>SQLite</code> 为 <code>312 KiB</code>），真正实现 <strong><code>~25–27×</code> 空间压缩 + 元数据 RPC 归零</strong>的双重收益。</li>
+</ul>
+
+<hr>
+
+<h2 id="zh-s5">工程选型判断<a class="heading-anchor" href="#zh-s5" aria-label="复制小节链接">#</a></h2>
+
+<ol>
+  <li><strong>把带宽基准和元数据压测拆开做</strong>：集群存储验收不能只跑大块顺序 <code>fio</code>，必须单列高并发小文件 <code>mdtest</code> 指标，明确 <code>GPFS</code> / <code>NFS</code> / <code>3FS</code> 的 MDS IOPS 红线。</li>
+  <li><strong>计算节点本地 NVMe 是小文件防洪堤</strong>：Python 环境（<code>conda-pack</code> / <code>SquashFS</code>）、<code>.git</code> 对象库以及 <code>VSCode</code> / <code>Cursor</code> 监听范围全部隔离到本地盘或显式屏蔽，绝不让单个开发者的编辑器锁死百卡集群。</li>
+  <li><strong>训练数据与评测产线全面“去散列化”</strong>：流式样本上 <code>WebDataset</code> / <code>Parquet</code>，随机读写键值上 <code>SQLite</code>，让昂贵的共享分布式文件系统专注服务于它最擅长的大块顺序 I/O。</li>
+</ol>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>DeepSeek-AI, <em>Fire-Flyer File System (<code>3FS</code>): High-Performance Distributed File System for AI Workloads</em>, <a href="https://github.com/deepseek-ai/3FS" target="_blank" rel="noopener">GitHub</a> (2025).</li>
+  <li>SQLite Consortium, <em>35% Faster Than the Filesystem: Binary Blob I/O vs. POSIX Small Files</em>, <a href="https://www.sqlite.org/fasterthanfs.html" target="_blank" rel="noopener">sqlite.org/fasterthanfs.html</a> (2024).</li>
+  <li>WebDataset Contributors, <em>WebDataset: High-Performance Sequential I/O for Large-Scale Deep Learning Datasets</em>, <a href="https://github.com/webdataset/webdataset" target="_blank" rel="noopener">GitHub</a> (2025).</li>
+  <li>Conda-Pack Maintainers, <em>conda-pack: Package Existing Conda Environments for Relocation to Local Node Storage</em>, <a href="https://conda.github.io/conda-pack/" target="_blank" rel="noopener">conda.github.io/conda-pack</a> (2024).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Shared GPU clusters frequently exhibit a baffling failure mode: sequential <code>fio</code> benchmarks and checkpoint writes hit tens of GB/s without breaking a sweat, yet running <code>conda activate</code> on a login node stalls for <strong>60 seconds</strong>, <code>import torch</code> or <code>import requests</code> hangs for <strong>5 minutes</strong>, and opening a tiny config file in <code>vim</code> freezes for <strong>2 seconds</strong>.</p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p>This note isolates <strong>distributed filesystem metadata storms and tiny-file consolidation</strong>; for companion infrastructure bottlenecks covering constrained decoding breakdown and million-series training telemetry, see <a href="../constrained-decoding-json-drift-and-markdown-tpot/">Constrained Decoding Breakdown: JSON Distribution Drift, XML Priors, and the Markdown TPOT Tax</a> and <a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/">Million-Metric Training Telemetry: Why wandb Stalls, SwanLab Bottlenecks, and Async Event Streams</a>.</p>
+</div>
+
+<p>The bottleneck is never streaming bandwidth; it is the <strong>Metadata Server (<code>MDS</code>) random IOPS ceiling</strong> (Figure 1).</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 286" role="img" aria-label="High-Bandwidth Storage, Stalled Shells: GPFS / NFS / 3FS Metadata Storms &amp; Fixes">
+      <defs>
+      <marker id="j30f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j30f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j30f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j30f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j30f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="262" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="10.6" font-weight="600">High-Bandwidth Storage, Stalled Shells: GPFS / NFS / 3FS Metadata Storms &amp; Fixes</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="214" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="9.6" font-weight="600">1. Three Tiny-File Floods Saturating MDS</text>
+
+      <rect class="tz-warn" x="36" y="80" width="344" height="50" rx="8"/>
+      <text class="tz-warn-text" x="208" y="99" text-anchor="middle" font-size="9.0" font-weight="600">conda (60s) &amp; import (5m) sys.path sweeps</text>
+      <text class="tz-sub" x="208" y="118" text-anchor="middle" font-size="8.3">10^4+ synchronous stat()/open() metadata RPCs</text>
+
+      <rect class="tz-warn" x="36" y="138" width="344" height="50" rx="8"/>
+      <text class="tz-warn-text" x="208" y="157" text-anchor="middle" font-size="9.0" font-weight="600">.git/objects + VSCode/Cursor Watchers</text>
+      <text class="tz-sub" x="208" y="176" text-anchor="middle" font-size="8.3">inotify + ripgrep floods overwhelm even 3FS</text>
+
+      <rect class="tz-node" x="36" y="196" width="344" height="52" rx="8"/>
+      <text class="tz-label" x="208" y="216" text-anchor="middle" font-size="9.0" font-weight="600">10^6 x 128B Files on 4 KiB Blocks</text>
+      <text class="tz-sub" x="208" y="235" text-anchor="middle" font-size="8.3">3.81 GiB (96.9% slack waste) + 2M syscalls</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="214" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="9.6" font-weight="600">2. Four Mitigations (106x+ Faster 2K Reads)</text>
+
+      <rect class="tz-op" x="416" y="80" width="348" height="50" rx="8"/>
+      <text class="tz-op-text" x="590" y="99" text-anchor="middle" font-size="9.0" font-weight="600">1. Stage conda-pack (+ unpack) to NVMe</text>
+      <text class="tz-sub" x="590" y="118" text-anchor="middle" font-size="8.3">Eliminate cross-node Python path lookups</text>
+
+      <rect class="tz-op" x="416" y="138" width="348" height="50" rx="8"/>
+      <text class="tz-op-text" x="590" y="157" text-anchor="middle" font-size="9.0" font-weight="600">2. watcherExclude + separate-git-dir</text>
+      <text class="tz-sub" x="590" y="176" text-anchor="middle" font-size="8.3">Mute .git/objects, ckpts &amp; dataset mounts</text>
+
+      <rect class="tz-op" x="416" y="196" width="348" height="52" rx="8"/>
+      <text class="tz-op-text" x="590" y="216" text-anchor="middle" font-size="9.0" font-weight="600">3. SQLite / zst ~25-27x (tar 4x, 0 RPCs)</text>
+      <text class="tz-sub" x="590" y="235" text-anchor="middle" font-size="8.3">SQLite 2K reads ~106x faster (tar=976.6 MiB)</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 1</strong>: GPFS/NFS/3FS metadata storm triggers (conda/import sys.path stat floods, .git/objects plus VSCode/Cursor watchers, and 96.9% 4 KiB slack waste) alongside NVMe staging and SQLite/WebDataset consolidation.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s1">1. Why Even <code>3FS</code> Slows Down Under Millions of Tiny-File RPCs<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Whether a cluster mounts enterprise parallel storage (<strong><code>GPFS</code></strong> / IBM Storage Scale), classic network shares (<strong><code>NFS</code></strong>), or RDMA-accelerated AI storage built for checkpoints and KV cache offloading (<strong><code>3FS</code></strong>, as used by <code>DeepInfer</code> in <a href="../production-serving-engines-vllm-sglang-fp8-kv/">Production Serving Engines and Silent Degradation Audits: vLLM, SGLang, TRT-LLM, and Custom Runtimes</a>), all three share the same architectural asymmetry:</p>
+
+<p><strong>Storage data planes are engineered for large sequential reads and writes, whereas POSIX directory traversal, <code>stat()</code>, and <code>open()</code> calls synchronize through metadata locks and distributed RPC tables.</strong></p>
+
+<p>A single <code>stat()</code> that takes microseconds on local NVMe turns into a network round-trip, distributed lock lease check, and metadata transaction over shared storage. Once concurrent metadata probes exceed the <code>MDS</code> IOPS budget, interactive shells and job launchers hang cluster-wide even while 90% of sequential RDMA bandwidth sits idle.</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Cluster Filesystem</th><th>Data-Plane Strength</th><th>Metadata Bottleneck</th><th>Typical Trigger</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>GPFS</code> (Storage Scale)</strong></td><td>Striped parallel throughput across clients</td><td>Distributed byte-range and directory lock token contention</td><td>100+ nodes running Python <code>import</code> off shared <code>conda</code></td></tr>
+      <tr><td><strong><code>NFS</code> (v3 / v4.x)</strong></td><td>General-purpose POSIX directory mounts</td><td>Single-head lookup queues and uncached per-<code>stat()</code> network hops</td><td>Loose-file dataset crawls and small eval JSON sweeps</td></tr>
+      <tr><td><strong><code>3FS</code> (DeepSeek AI FS)</strong></td><td>RDMA-accelerated streaming checkpoints &amp; KV</td><td>Transactional <code>meta server</code> RPC pressure on dense directory walks</td><td><code>.git/objects</code> plus multi-user <code>VSCode</code>/<code>Cursor</code> indexing</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>That contrast explains why a cluster can report <code>50 GB/s</code> on sequential <code>1 MiB</code> <code>fio</code> writes while stalling on basic logins: metadata capacity must be audited with small-file <code>mdtest</code> create/<code>stat</code> IOPS rather than streaming bandwidth.</p>
+
+<hr>
+
+<h2 id="en-s2">2. Three Overlapping Triggers of Cluster Metadata Storms<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Post-mortems across stalled training clusters consistently trace <code>MDS</code> saturation to three overlapping workloads:</p>
+
+<h3 id="en-s2-1">2.1 Python and <code>conda</code> <code>sys.path</code> <code>stat()</code> Explosions<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p><code>conda</code> itself runs on Python. Activating a shared environment on <code>GPFS</code> or <code>NFS</code> and executing <code>import torch</code> or <code>import requests</code> forces Python's import machinery to probe dozens of <code>sys.path</code> entries for <code>__init__.py</code>, <code>__pycache__/*.pyc</code>, and <code>.so</code> libraries. A single launch routinely fires <strong>10,000–50,000 synchronous <code>stat()</code> and <code>open()</code> calls</strong>; spawning 128 distributed ranks simultaneously amplifies that into millions of serialized metadata RPCs.</p>
+
+<h3 id="en-s2-2">2.2 <code>.git</code> Object Trees Plus <code>VSCode</code> / <code>Cursor</code> Watcher Storms<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>The most destructive single-user trigger comes from opening a large shared-filesystem repository directly in <strong><code>VSCode</code> or <code>Cursor</code> Remote-SSH</strong>:</p>
+
+<ul>
+  <li>Mature <code>.git/objects</code> directories and dataset manifests contain hundreds of thousands of loose tiny files;</li>
+  <li>Connecting an IDE fires recursive <strong><code>inotify</code> file watchers</strong>, background <code>git status</code> index refreshes, and <code>ripgrep</code> full-tree search scans;</li>
+  <li>A single developer opening a monorepo can flood the metadata tier with millions of <code>readdir()</code> and <code>stat()</code> calls—empirical cluster incidents confirm that even <strong>FoundationDB-backed <code>3FS</code> metadata servers</strong> experience severe latency spikes under concurrent IDE watcher and tiny-file storms.</li>
+</ul>
+
+<h3 id="en-s2-3">2.3 Uncached <code>NFS</code> Noisy-Neighbor Contention<a class="heading-anchor" href="#en-s2-3" aria-label="Copy section link">#</a></h3>
+
+<p>Without node-local SSD read caches (<code>FS-Cache</code>) and per-tenant metadata rate limits, a single preprocessing job reading millions of loose JSON or image files fills the <code>MDS</code> request queue, stalling simple <code>ls</code> and <code>vim</code> commands across every node sharing that mount.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Four Concrete Fixes to Eliminate Small-File Metadata Storms<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>The governing rule is simple: <strong>keep large sequential artifacts (model checkpoints, sharded corpora, KV blocks) on <code>GPFS</code> / <code>3FS</code>, and isolate every high-frequency small-file and metadata loop onto node-local NVMe.</strong></p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">BASH</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-bash"># 1. Stage Python env onto node-local NVMe via conda-pack
+conda pack -n train_env -o /shared/envs/train_env.tar.gz
+mkdir -p /nvme/envs/train_env
+tar -xzf /shared/envs/train_env.tar.gz -C /nvme/envs/train_env
+source /nvme/envs/train_env/bin/activate &amp;&amp; conda-unpack
+
+# 2. Keep .git objects on local NVMe while editing on shared FS
+git clone --separate-git-dir=/nvme/git/${USER}/repo.git \
+  &lt;repo-url&gt; /shared/work/repo
+
+# 3. Minimal .vscode/settings.json watcher exclusions
+# {&quot;files.watcherExclude&quot;:{&quot;**/.git/objects/**&quot;:true,
+#   &quot;**/checkpoints/**&quot;:true},&quot;git.autorefresh&quot;:false}</code></pre>
+</div>
+
+<p>Four cluster guardrails turn that principle into permanent hygiene:</p>
+
+<ol>
+  <li><strong>Localize Python environments with containers, <code>SquashFS</code>, or <code>conda-pack</code></strong>: Never boot hundreds of nodes off a shared <code>GPFS</code>/<code>NFS</code> <code>conda</code> tree. Bake dependencies into container images, read-only <code>SquashFS</code> loops, or stream one <code>conda-pack</code> tarball per node into local <code>/nvme</code> at job startup followed by <code>conda-unpack</code> to rewrite hardcoded prefix shebangs.</li>
+  <li><strong>Enforce IDE <code>watcherExclude</code> defaults</strong>: Commit a baseline <code>.vscode/settings.json</code> in shared repositories excluding <code>**/.git/objects/**</code>, <code>**/checkpoints/**</code>, <code>**/logs/**</code>, and dataset symlinks from <code>files.watcherExclude</code> and <code>search.exclude</code>, with <code>git.autorefresh: false</code>.</li>
+  <li><strong>Separate <code>.git</code> metadata and enable <code>untrackedCache</code></strong>: When editing on shared storage is unavoidable, move the object store locally via <code>--separate-git-dir</code>, or enable <code>git config core.untrackedCache true</code> and <code>core.fsmonitor</code>.</li>
+  <li><strong>Consolidate tiny files into <code>WebDataset</code>, <code>Parquet</code>, or <code>SQLite</code></strong>: Never write millions of per-sample JSONs, eval traces, or shard configs as loose POSIX files. Pack streaming samples into <code>tar</code> (<code>WebDataset</code>) or <code>Parquet</code> shards, and consolidate random-access metadata into single <code>.sqlite</code> databases—collapsing $O(N)$ network <code>open()</code>/<code>stat()</code> RPCs into $O(1)$ file opens and sequential page reads.</li>
+</ol>
+
+<hr>
+
+<h2 id="en-s4">4. Microbenchmark &amp; 4 KiB Block Audit: 2,000 Tiny Files vs. <code>SQLite</code> / <code>Tar</code><a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>The self-contained Python microbenchmark below runs inside <code>tempfile.TemporaryDirectory()</code>, writing and reading <code>2,000</code> tiny <code>128 B</code> files across 20 subdirectories versus consolidating the exact same records into one 4 KiB-page <code>SQLite</code> database and one <code>tar</code> archive, then computes 4 KiB block-level storage overhead for <code>1,000,000</code> records:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> io
+<span class="tok-kw">import</span> os
+<span class="tok-kw">import</span> sqlite3
+<span class="tok-kw">import</span> tarfile
+<span class="tok-kw">import</span> tempfile
+<span class="tok-kw">import</span> time
+
+N, PAYLOAD = <span class="tok-num">2000</span>, <span class="tok-num">128</span>
+rec = b<span class="tok-str">&quot;x&quot;</span> * PAYLOAD
+<span class="tok-kw">with</span> tempfile.TemporaryDirectory() <span class="tok-kw">as</span> td:
+    t0 = time.perf_counter()
+    paths = []
+    <span class="tok-kw">for</span> b <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">20</span>):
+        sub = os.path.join(td, f<span class="tok-str">&quot;b{b:02d}&quot;</span>)
+        os.mkdir(sub)
+        <span class="tok-kw">for</span> j <span class="tok-kw">in</span> <span class="tok-bi">range</span>(N // <span class="tok-num">20</span>):
+            p = os.path.join(sub, f<span class="tok-str">&quot;f{j:04d}.bin&quot;</span>)
+            <span class="tok-kw">with</span> open(p, <span class="tok-str">&quot;wb&quot;</span>) <span class="tok-kw">as</span> f:
+                f.write(rec)
+            paths.append(p)
+    pw = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+
+    t0 = time.perf_counter()
+    tot = <span class="tok-num">0</span>
+    <span class="tok-kw">for</span> p <span class="tok-kw">in</span> paths:
+        tot += os.stat(p).st_size
+        <span class="tok-kw">with</span> open(p, <span class="tok-str">&quot;rb&quot;</span>) <span class="tok-kw">as</span> f:
+            tot += <span class="tok-bi">len</span>(f.read())
+    pr = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+
+    db_p = os.path.join(td, <span class="tok-str">&quot;pack.sqlite&quot;</span>)
+    db = sqlite3.connect(db_p)
+    db.execute(<span class="tok-str">&quot;PRAGMA page_size=4096&quot;</span>)
+    db.execute(<span class="tok-str">&quot;CREATE TABLE kv(k INT PRIMARY KEY, v BLOB)&quot;</span>)
+    t0 = time.perf_counter()
+    db.executemany(
+        <span class="tok-str">&quot;INSERT INTO kv VALUES(?,?)&quot;</span>, [(i, rec) <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(N)]
+    )
+    db.commit()
+    sw = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+    t0 = time.perf_counter()
+    _ = <span class="tok-bi">sum</span>(<span class="tok-bi">len</span>(r[<span class="tok-num">0</span>]) <span class="tok-kw">for</span> r <span class="tok-kw">in</span> db.execute(<span class="tok-str">&quot;SELECT v FROM kv&quot;</span>))
+    sr = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+    db.close()
+
+    tar_p = os.path.join(td, <span class="tok-str">&quot;pack.tar&quot;</span>)
+    t0 = time.perf_counter()
+    <span class="tok-kw">with</span> tarfile.open(tar_p, <span class="tok-str">&quot;w&quot;</span>) <span class="tok-kw">as</span> tf:
+        <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(N):
+            ti = tarfile.TarInfo(f<span class="tok-str">&quot;f{i:04d}.bin&quot;</span>)
+            ti.size = PAYLOAD
+            tf.addfile(ti, io.BytesIO(rec))
+    tw = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+
+    t0 = time.perf_counter()
+    <span class="tok-kw">with</span> tarfile.open(tar_p, <span class="tok-str">&quot;r&quot;</span>) <span class="tok-kw">as</span> tf:
+        _ = <span class="tok-bi">sum</span>(<span class="tok-bi">len</span>(tf.extractfile(m).read()) <span class="tok-kw">for</span> m <span class="tok-kw">in</span> tf)
+    tr = (time.perf_counter() - t0) * <span class="tok-num">1000</span>
+
+    blk_mib = (1_000_000 * <span class="tok-num">4096</span>) / (<span class="tok-num">1024</span>**<span class="tok-num">2</span>)
+    tar_mib = (1_000_000 * <span class="tok-num">1024</span>) / (<span class="tok-num">1024</span>**<span class="tok-num">2</span>)
+    raw_mib = (1_000_000 * PAYLOAD) / (<span class="tok-num">1024</span>**<span class="tok-num">2</span>)
+    sql_kib = os.path.getsize(db_p) / <span class="tok-num">1024</span>
+    tar_kib = os.path.getsize(tar_p) / <span class="tok-num">1024</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;POSIX 2k: write={pw:.1f}ms read={pr:.1f}ms&quot;</span>)
+    <span class="tok-bi">print</span>(
+        f<span class="tok-str">&quot;SQLite 2k: w={sw:.1f}ms r={sr:.1f}ms &quot;</span>
+        f<span class="tok-str">&quot;({pr/sr:.1f}x, {sql_kib:.0f}KiB)&quot;</span>
+    )
+    <span class="tok-bi">print</span>(
+        f<span class="tok-str">&quot;TAR 2k: w={tw:.1f}ms r={tr:.1f}ms ({tar_kib:.0f}KiB)&quot;</span>
+    )
+    <span class="tok-bi">print</span>(
+        f<span class="tok-str">&quot;1M MiB: 4K={blk_mib:.1f}, TAR={tar_mib:.1f}, &quot;</span>
+        f<span class="tok-str">&quot;raw={raw_mib:.1f}&quot;</span>
+    )</code></pre>
+</div>
+
+<p>Even on local NVMe <strong>without any network <code>MDS</code> latency</strong>, creating <code>2,000</code> loose POSIX files takes <code>131.3 ms</code> and <code>os.stat()</code> + reading them takes <code>32.0 ms</code> (<code>&gt;= 4,000</code> syscalls). Packing those records into one 4 KiB-page <code>SQLite</code> file (<code>312 KiB</code>) cuts writing to <code>1.8 ms</code> and reading to <code>0.3 ms</code>—<strong><code>106.0×</code> faster on reads</strong>. Writing and sequentially reading a single uncompressed <code>tar</code> archive takes <code>40.4 ms</code> and <code>34.1 ms</code> (Python's <code>tarfile</code> still parses 2,000 headers in user space locally, yet eliminates million-scale cross-network <code>MDS</code> <code>open()</code> round-trips on <code>GPFS</code> or <code>NFS</code>).</p>
+
+<p>Storage footprint math must separate <strong>uncompressed <code>tar</code></strong> from <strong><code>SQLite</code> / compressed <code>.tar.zst</code> / <code>Parquet</code></strong>:</p>
+
+<ul>
+  <li><strong>Loose POSIX (<code>4 KiB</code> blocks)</strong>: <code>1,000,000</code> tiny <code>128 B</code> files consume <strong><code>3,906.2 MiB</code> (<code>3.81 GiB</code>)—a <code>96.88%</code> internal block slack waste</strong>—plus one million inodes.</li>
+  <li><strong>Uncompressed <code>tar</code></strong>: Each record incurs a <code>512 B</code> POSIX header plus a <code>512 B</code>-aligned payload sector (<code>1,024 B/record</code>), consuming <strong><code>976.6 MiB</code></strong> for <code>1M</code> records (<code>4.0×</code> vs. <code>4 KiB</code> blocks, matching our <code>2,010 KiB</code> 2K-record measurement) while eliminating metadata RPCs.</li>
+  <li><strong><code>SQLite</code> / <code>.tar.zst</code> / <code>Parquet</code></strong>: Packing the <code>122.1 MiB</code> raw payload into <code>SQLite</code> (<code>312 KiB</code> for <code>2,000</code> rows), <code>.tar.zst</code>, or <code>Parquet</code> shrinks footprint to <strong><code>~122–155 MiB</code></strong> (<strong><code>~25–27×</code> space reduction</strong> alongside $O(1)$ metadata opens).</li>
+</ul>
+
+<hr>
+
+<h2 id="en-s5">Engineering Verdict<a class="heading-anchor" href="#en-s5" aria-label="Copy section link">#</a></h2>
+
+<ol>
+  <li><strong>Benchmark metadata separately from bandwidth</strong>: Never sign off on cluster storage using sequential <code>fio</code> alone; run concurrent small-file <code>mdtest</code> sweeps to establish <code>MDS</code> IOPS limits on <code>GPFS</code>, <code>NFS</code>, and <code>3FS</code>.</li>
+  <li><strong>Treat node-local NVMe as your metadata firewall</strong>: Keep Python environments (<code>conda-pack</code> / <code>SquashFS</code>), <code>.git/objects</code>, and <code>VSCode</code>/<code>Cursor</code> watchers off shared mounts before one workspace freezes every login shell.</li>
+  <li><strong>Eliminate loose tiny files from data and eval pipelines</strong>: Stream training shards through <code>WebDataset</code> or <code>Parquet</code>, store random-access metadata inside <code>SQLite</code>, and let distributed storage do what it excels at—large sequential I/O.</li>
+</ol>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>DeepSeek-AI, <em>Fire-Flyer File System (<code>3FS</code>): High-Performance Distributed File System for AI Workloads</em>, <a href="https://github.com/deepseek-ai/3FS" target="_blank" rel="noopener">GitHub</a> (2025).</li>
+  <li>SQLite Consortium, <em>35% Faster Than the Filesystem: Binary Blob I/O vs. POSIX Small Files</em>, <a href="https://www.sqlite.org/fasterthanfs.html" target="_blank" rel="noopener">sqlite.org/fasterthanfs.html</a> (2024).</li>
+  <li>WebDataset Contributors, <em>WebDataset: High-Performance Sequential I/O for Large-Scale Deep Learning Datasets</em>, <a href="https://github.com/webdataset/webdataset" target="_blank" rel="noopener">GitHub</a> (2025).</li>
+  <li>Conda-Pack Maintainers, <em>conda-pack: Package Existing Conda Environments for Relocation to Local Node Storage</em>, <a href="https://conda.github.io/conda-pack/" target="_blank" rel="noopener">conda.github.io/conda-pack</a> (2024).</li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="Kernels, Distributed Systems &amp; Numerical Hygiene" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a>
+    <a class="doc-pager-card is-next" href="../../#archive"><span class="doc-pager-dir">Full Archive →</span><span class="doc-pager-title">All Paper Notes</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="分布式系统、Kernel 与数值卫生" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a>
+    <a class="doc-pager-card is-next" href="../../?lang=zh#archive"><span class="doc-pager-dir">全部归档 →</span><span class="doc-pager-title">论文速览与随笔</span></a>
+  </nav>
+
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '分布式文件系统元数据风暴：为什么 GPFS、NFS 与 3FS 带宽充足却卡死 conda 和 IDE', en: 'Distributed Filesystem Metadata Storms: Why GPFS, NFS, and 3FS Stall on conda and IDE Watchers' };
+    var pills = { zh: '分布式训练', en: 'Distributed Training' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Distributed%20Training&lang=zh', en: '../../?cat=handbook&topic=Distributed%20Training' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

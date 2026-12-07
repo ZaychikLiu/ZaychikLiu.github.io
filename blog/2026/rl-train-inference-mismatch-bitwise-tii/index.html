@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
   <title>Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment · Feiyang Liu</title>
   <meta name="description" content="Diagnosing RL train-inference mismatch: BF16 Split-K drift, 100x tail IS spikes, 1.01^4000 blow-ups, Routing Replay, bitwise TII, LLM-42, and FP4 fixes.">
   <meta name="author" content="Feiyang Liu">
@@ -41,267 +41,323 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment", "alternativeHeadline": "RL 训推不一致排查手册：从同权重漂移、IS 爆炸到逐比特对齐", "description": "A diagnostic playbook for why an RL sampler and trainer running identical weights emit different logprobs: tracing BF16 non-associativity and Split-K drift through MoE routing flips, 100x rare-token spikes, and 1.93e+17 sequence blow-ups, then mapping TIS/DVP, Routing Replay, bitwise TII, LLM-42, and FP8/NVFP4 quantization alignment.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/rl-train-inference-mismatch-bitwise-tii/"}, "image": ["https://zaychikliu.github.io/assets/img/og/rl-train-inference-mismatch-bitwise-tii.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["RL", "Train-Inference Mismatch", "TII", "Routing Replay", "Sampler Replay"]}</script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment", "alternativeHeadline": "RL 训推不一致排查手册：从同权重漂移、IS 爆炸到逐比特对齐", "description": "Diagnosing same-weight RL train-inference mismatch: BF16/Split-K router flips, 100x tail IS spikes, 1.93e+17 sequence blow-ups, strict determinism vs. arch agility, and L1-L4 kernel guardrails.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/rl-train-inference-mismatch-bitwise-tii/"}, "image": ["https://zaychikliu.github.io/assets/img/og/rl-train-inference-mismatch-bitwise-tii.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["RL", "Train-Inference Mismatch", "TII", "Routing Replay", "Sampler Replay"]}</script>
 </head>
 <body class="is-guide-page">
 <aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
   <div class="doc-nav-head">
     <a class="doc-nav-home" href="../../">← Blog Home</a>
-    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
   </div>
   <div class="doc-nav-title">LLM Architecture Handbook</div>
   <div class="doc-nav-scroll">
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Transformer Primitives &amp; Depth Residuals</div>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
         <ul>
-        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">NoPE, Short Conv, GDN &amp; KDA 3:1 Hybrids</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, QK-Norm &amp; QK-Clip</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">External Memory, KV Compression &amp; Context Offload</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">KV Eviction, KIVI Asymmetric Quant &amp; Compression</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Looped Depth, Folded MoE &amp; Latent Theory</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
         <ul>
-        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Cross-Loop Beacons &amp; NVFP4 Outlier Collapse</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops &amp; Free Pause Tokens</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Sparse MoE Engineering &amp; Low-Bit Quantization</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">MoE WGMMA Tile Padding &amp; DDR5 Offload</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">MoE Quantization: NVFP4, MXFP8 &amp; SR Pitfalls</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; SlimQwen Pruning</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Architecture Field Guide: Dense Floors &amp; SFT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Inference Architecture &amp; Production Serving Engines</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
         <ul>
-        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix Cache Illusion &amp; PD/AFD/EPD</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">vLLM, SGLang, TRT-LLM, FP8 KV &amp; MLA Prefill</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">AI Silicon, Clusters &amp; Compute Economics</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Kernels, Distributed Systems &amp; Numerical Hygiene</div>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li class="is-active"><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; RMS Diagnostics</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs &amp; 1-ULP Verification</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; KernelBench Audits</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: FSDP2, Megatron &amp; NCCL Contention</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li class="is-active"><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch Decay &amp; Eval Drift</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Post-Training, RL, SFT &amp; Model Merging</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
         <ul>
-        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Soft-MTP</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes, Critic Comeback &amp; Async Infra</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA, SFT Hygiene, Model Merging &amp; KITE Upcycling</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
         </ul>
-      </div>
+      </details>
   </div>
-  <div class="doc-nav-foot"><a href="../../">All 62 Architecture Posts →</a></div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
 </aside>
 <aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
   <div class="doc-nav-head">
     <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
-    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
   </div>
   <div class="doc-nav-title">LLM 架构手册</div>
   <div class="doc-nav-scroll">
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">基础模块与纵深残差</div>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
         <ul>
-        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">注意力、RoPE、线性混合与稀疏检索</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">从 NoPE 到 GDN/KDA 为何走向 3:1 混合</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、QK-Norm 与 QK-Clip</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">外部记忆、KV 压缩与持续学习</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐、KIVI 非对称量化与上下文压缩</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">循环深度、折叠架构与潜空间理论</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
         <ul>
-        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">循环跨轮信号灯与 NVFP4 离群坍缩</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">循环固定点收敛与 Free-Pause 独立思考流</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">稀疏 MoE 实战与低比特量化</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡演进与 QB/Loss-Free 选型</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">MoE 算子 Padding、WGMMA 对齐与 DDR5 卸载</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">MoE 混合精度量化：NVFP4、MXFP8 与 SR 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 SlimQwen 剪枝</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、重复过拟合与微调</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">推理系统架构与生产引擎</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
         <ul>
-        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与 PD/AFD/EPD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎踩坑：vLLM、SGLang、FP8 KV 与 MLA 增量 Prefill</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">AI 芯片、集群物理与算力经济学</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">分布式系统、Kernel 与数值卫生</div>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li class="is-active"><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与 RMS 诊断</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug 与 1-ULP 精度验证</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与 KernelBench 反作弊审计</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型：FSDP2、Megatron、NCCL SM 争用与 GC 停顿</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li class="is-active"><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">预训练缩放、分词器、优化器与评测</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据配比、多轮衰减与评估失效</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">后训练、强化学习与模型合并</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
         <ul>
-        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与 Soft-MTP</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 配方、Critic 回归与长程异步调度</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA、SFT 卫生、模型合并与 KITE Upcycling</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
         </ul>
-      </div>
+      </details>
   </div>
-  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 62 篇长文目录 →</a></div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
 </aside>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
     <div class="post-head-top">
-      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Training%20%26%20RL">Training &amp; RL</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Training%20%26%20RL">Training &amp; RL</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
       <div class="lang-switch" role="group" aria-label="Article language">
         <button type="button" data-lang="en" aria-pressed="true">English</button>
         <button type="button" data-lang="zh" aria-pressed="false">中文</button>
       </div>
     </div>
     <h1 id="post-title">Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment</h1>
-    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="17 min read" data-read-zh="约 21 分钟"><time datetime="2026-12-06">6 December 2026</time> · Updated Dec 7, 2026 · 17 min read</p>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="9 min read" data-read-zh="约 9 分钟"><time datetime="2026-12-06">6 December 2026</time> · Updated Dec 7, 2026 · 9 min read</p>
     <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=RL" data-tag="RL">#RL</a> <a class="post-tag-pill" href="../../?tag=Train-Inference%20Mismatch" data-tag="Train-Inference Mismatch">#Train-Inference Mismatch</a> <a class="post-tag-pill" href="../../?tag=TII" data-tag="TII">#TII</a> <a class="post-tag-pill" href="../../?tag=Routing%20Replay" data-tag="Routing Replay">#Routing Replay</a> <a class="post-tag-pill" href="../../?tag=Sampler%20Replay" data-tag="Sampler Replay">#Sampler Replay</a></div>
     <aside class="tldr-card" lang="en" data-lang-content="en">
     <div class="tldr-head">Key Takeaways (TL;DR)</div>
@@ -324,24 +380,18 @@
   <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
     <ol>
       <li><a href="#zh-s1">1. 同权重为什么算不对：BF16 非结合律与三重崩塌</a></li>
-      <li><a href="#zh-s2">2. 四层防线：从 TIS/DVP、Routing Replay 到 Bitwise TII 与 LLM-42</a></li>
-      <li class="toc-sub"><a href="#zh-s2-1">2.1 LLM-42 验证调度、Off-Policy 补丁与大 Lag 异步边界</a></li>
-      <li><a href="#zh-s3">3. 量化对齐、新型架构地雷与模型内科联动</a></li>
-      <li class="toc-sub"><a href="#zh-s3-1">3.1 FP8/NVFP4 量化对齐与高精度孤岛</a></li>
-      <li class="toc-sub"><a href="#zh-s3-2">3.2 内科遥测、新型架构边界与五步排查清单</a></li>
-      <li><a href="#zh-s4">4. 用 30 行 NumPy 复现这些数字</a></li>
+      <li><a href="#zh-s2">2. 两条工程路线之争，与 L1–L4 四层对齐防线</a></li>
+      <li><a href="#zh-s3">3. 量化对齐、融合边界与线性注意力双态对齐</a></li>
+      <li><a href="#zh-s4">4. 代码验证：BF16 非结合律、100× 尾词脉冲与 $1.01^{4000}$ 溢出</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </nav>
   <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
     <ol>
       <li><a href="#en-s1">1. Why Identical Weights Diverge: BF16 Non-Associativity and Three Breakdowns</a></li>
-      <li><a href="#en-s2">2. Four Defense Tiers: From TIS/DVP and Routing Replay to Bitwise TII and LLM-42</a></li>
-      <li class="toc-sub"><a href="#en-s2-1">2.1 LLM-42 Verified Speculation, Off-Policy Fixes, and High-Lag Async</a></li>
-      <li><a href="#en-s3">3. Quantization Alignment, Architectural Edge Cases, and Internal-Medicine Telemetry</a></li>
-      <li class="toc-sub"><a href="#en-s3-1">3.1 FP8/NVFP4 Quantization Alignment and High-Precision Islands</a></li>
-      <li class="toc-sub"><a href="#en-s3-2">3.2 Internal-Medicine Telemetry, Architectural Edge Cases, and Five-Step Triage</a></li>
-      <li><a href="#en-s4">4. Reproducing Every Number in 30 Lines of Python</a></li>
+      <li><a href="#en-s2">2. The Systems-vs-Architecture Debate and the L1–L4 Defense Stack</a></li>
+      <li><a href="#en-s3">3. Quantization Alignment, Fusion Splits, and Dual-Form Linear Attention</a></li>
+      <li><a href="#en-s4">4. Reproducing These Numbers in Python</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </nav>
@@ -350,12 +400,9 @@
     <summary>目录</summary>
     <ol>
       <li><a href="#zh-s1">1. 同权重为什么算不对：BF16 非结合律与三重崩塌</a></li>
-      <li><a href="#zh-s2">2. 四层防线：从 TIS/DVP、Routing Replay 到 Bitwise TII 与 LLM-42</a></li>
-      <li class="toc-sub"><a href="#zh-s2-1">2.1 LLM-42 验证调度、Off-Policy 补丁与大 Lag 异步边界</a></li>
-      <li><a href="#zh-s3">3. 量化对齐、新型架构地雷与模型内科联动</a></li>
-      <li class="toc-sub"><a href="#zh-s3-1">3.1 FP8/NVFP4 量化对齐与高精度孤岛</a></li>
-      <li class="toc-sub"><a href="#zh-s3-2">3.2 内科遥测、新型架构边界与五步排查清单</a></li>
-      <li><a href="#zh-s4">4. 用 30 行 NumPy 复现这些数字</a></li>
+      <li><a href="#zh-s2">2. 两条工程路线之争，与 L1–L4 四层对齐防线</a></li>
+      <li><a href="#zh-s3">3. 量化对齐、融合边界与线性注意力双态对齐</a></li>
+      <li><a href="#zh-s4">4. 代码验证：BF16 非结合律、100× 尾词脉冲与 $1.01^{4000}$ 溢出</a></li>
       <li><a href="#zh-refs">参考</a></li>
     </ol>
   </details>
@@ -363,38 +410,29 @@
     <summary>Contents</summary>
     <ol>
       <li><a href="#en-s1">1. Why Identical Weights Diverge: BF16 Non-Associativity and Three Breakdowns</a></li>
-      <li><a href="#en-s2">2. Four Defense Tiers: From TIS/DVP and Routing Replay to Bitwise TII and LLM-42</a></li>
-      <li class="toc-sub"><a href="#en-s2-1">2.1 LLM-42 Verified Speculation, Off-Policy Fixes, and High-Lag Async</a></li>
-      <li><a href="#en-s3">3. Quantization Alignment, Architectural Edge Cases, and Internal-Medicine Telemetry</a></li>
-      <li class="toc-sub"><a href="#en-s3-1">3.1 FP8/NVFP4 Quantization Alignment and High-Precision Islands</a></li>
-      <li class="toc-sub"><a href="#en-s3-2">3.2 Internal-Medicine Telemetry, Architectural Edge Cases, and Five-Step Triage</a></li>
-      <li><a href="#en-s4">4. Reproducing Every Number in 30 Lines of Python</a></li>
+      <li><a href="#en-s2">2. The Systems-vs-Architecture Debate and the L1–L4 Defense Stack</a></li>
+      <li><a href="#en-s3">3. Quantization Alignment, Fusion Splits, and Dual-Form Linear Attention</a></li>
+      <li><a href="#en-s4">4. Reproducing These Numbers in Python</a></li>
       <li><a href="#en-refs">References</a></li>
     </ol>
   </details>
 
   <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
-<p>做可验证奖励强化学习（RLVR）时，最难排查的事故往往不是奖励函数写错，而是权重还没有开始更新，系统就已经算岔了。明明推理引擎和训练引擎加载了完全相同的检查点权重，甚至只是把推理侧的并发 Batch Size 从 32 调成 8，同一道题的采样轨迹就会走上完全不同的分支。</p>
+<p>做可验证奖励强化学习（RLVR）时，最隐蔽的事故往往不是奖励函数写错，而是权重还没有开始更新，系统就已经算岔了。推理引擎（vLLM / SGLang）和训练引擎（Megatron-LM / FSDP）加载了完全相同的检查点权重，甚至只是把并发 Batch Size 从 32 调成 8，同一道题的采样轨迹就会在长链中途分叉。</p>
 
-<p>为什么生产集群一定要同时维护两套引擎？因为自回归 Rollout 采样受限于解码显存带宽，通常交给 vLLM 或 SGLang 用 FP8、动态切分内核与连续批处理跑高并发；而策略梯度反向更新是全序列算力密集型任务，必须交给 Megatron-LM 或 FSDP 执行。更直接地说，哪怕不换框架，<strong>8 卡训练 <code>All-Reduce</code> 分卡求和后再重算，与本地 1 卡推理单流顺序求和</strong>，也会因为浮点归约树拓扑不同而在同权重下给出不一样的 logits。</p>
+<p>原因在于两套引擎的硬件负载截然不同：Rollout 采样受限于访存带宽，通常依赖动态分块与连续批处理；而策略梯度反向更新是算力密集型任务，运行在静态微批与分布式归约上。即便不换框架，<strong>8 卡训练 <code>All-Reduce</code> 分卡求和与本地 1 卡推理顺序求和</strong>，也会因为浮点归约树拓扑不同而在同权重下给出不一样的 logits（实测 <code>Megatron</code> 与 <code>SGLang</code> 同权重 <code>logprob</code> 偏差可达 <code>0.2</code>）。</p>
 
-<p>同时要划清一条概念边界：本文讨论的是<strong>同权重数值型 TII</strong>（硬件与内核非结合律导致的意外 <code>logprob</code> 漂移），它与循环模型里的<strong>能力型外推训练</strong>（例如 <code>varloop</code> 用变长循环次数混训，或长短上下文外推时故意改变运行期计算步数）完全不同——前者是需要消掉的算子噪声，后者才是模型借深度变化学出的泛化能力。</p>
+<p>这里必须先划清一道概念边界：本文只讨论<strong>同权重数值型 TII</strong>（由算子与浮点非结合律引起的意外 <code>logprob</code> 漂移），而非循环架构故意改变推理步数的能力外推，也与千卡级异步调度的权重滞后问题不同（异步调度、权重热同步与大 Batch 摊薄见<a href="../large-scale-async-rl-training-infrastructure/?lang=zh">《千卡到万卡异步 RL 基础设施：框架选型、秒级同步与状态漂移》</a>）。</p>
 
-<p>Jiayi Yuan 等人（<a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a>, §4 与 Tables 1, 9）在贪心解码下做过一组对照测试：保持权重、提示词和随机种子不变，仅改变推理时的并发 Batch Size、GPU 卡数或显卡型号（跨 12 组运行配置）。</p>
-
-<p>结果 DeepSeek-R1-Distill-Qwen-7B 在 BF16 AIME'24 上的准确率标准差高达 9.15 个百分点，100% 的题目发生轨迹分叉，各题推理长度标准差均值接近 9,000 个词元。</p>
-
-<p>在普通离线评测里，这种抖动表现为“温度设为 0 却无法逐字复现”；一旦放进几千词元的 RL 策略梯度里，同权重下的微小对数概率偏差就会被重要性采样放大百倍，甚至把负梯度打进从未执行过错误推理的无辜 MoE 专家身上。下文从 IEEE 浮点舍入出发，按排查优先级梳理层层止血方案。</p>
+<p>Jiayi Yuan 等人（<a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a>, §4 与 Tables 1, 9）在 <code>temperature = 0</code> 贪心解码下做过对照：保持权重、提示词和随机种子完全不变，仅改变并发 Batch Size、卡数或显卡型号（12 组配置），<code>DeepSeek-R1-Distill-Qwen-7B</code> 在 BF16 AIME'24 上的准确率标准差竟高达 <strong>9.15 个百分点</strong>，<strong>100% 的题目发生轨迹分叉</strong>，推理长度标准差均值接近 <strong>9,000 tokens</strong>。</p>
 
 <hr>
 
 <h2 id="zh-s1">1. 同权重为什么算不对：BF16 非结合律与三重崩塌<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
 
-<p>同一份权重在同族 GPU 上算出不同结果，根源在浮点算术最反直觉的一条物理事实：浮点加法不满足结合律，$(a + b) + c$ 与 $a + (b + c)$ 并不相等。</p>
+<p>同一份权重算出不同 logits，根源在于 IEEE 浮点加法不满足结合律：$(a + b) + c$ 与 $a + (b + c)$ 并不相等。</p>
 
-<p>BF16 只有 7 位尾数。当矩阵内积累加和跨进 $[256, 512)$ 区间时，相邻两个可表示浮点数的间隔一下子拉宽到 2.0，即 1 ULP（Unit in the Last Place，当前数量级下相邻浮点数的最小间隔）为 2.0，并按就近舍入到偶数执行。</p>
-
-<p>小批单核按顺序从左往右加时，先算 256.0 加 0.9 会舍入跌回 256.0，再加下一个 0.9 依然跌回 256.0。而大批量 Split-K 并行内核会把内积 $K$ 维拆给多个子线程各自求和再汇总，两个子线程先把两个 0.9 攒成 $\mathrm{bf16}(0.9 + 0.9) = 1.796875$（约 1.80），落过半步长阈值后直接进位成 258.0。</p>
+<p>BF16 只有 7 位尾数。当矩阵内积累加和跨进 $[256, 512)$ 区间时，相邻两个可表示浮点数的间隔（1 ULP）跳宽到 <code>2.0</code>。小批单核从左往右加 <code>256.0 + 0.9</code> 时两次都舍入跌回 <code>256.0</code>；而大批量 <code>Split-K</code> 并行核先把两个 <code>0.9</code> 攒成 $\mathrm{bf16}(0.9 + 0.9) = 1.796875$，落过半步长后直接进位成 <code>258.0</code>。</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -404,36 +442,25 @@
   <figcaption><strong>图 1</strong>：左侧箱线图展示 DeepSeek-R1-Distill 与 Qwen/Llama 在 BF16 贪心解码下跨 12 组配置的准确率分布（7B 模型准确率标准差达 9.15 个百分点、100% 的题目轨迹发生分叉）；右侧示意 Batch Size=32 与 8 在同一句话中途分叉为正确解 480 与错解 960（<a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a>）。（原论文 Yuan et al., 2025, Fig. 1）</figcaption>
 </figure>
 
-<p>如图 1 右侧所示，只要某一步的 logits 在平局边缘偏了 1 到 2 个 ULP，贪心 <code>argmax</code> 就会在长链中途翻转一次：一条支路顺势写出 <code>&quot;but in a square&quot;</code> 拿下正确答案 480，另一条支路拐向 <code>&quot;Wait, no, hold on&quot;</code> 最终算出错解 960。</p>
-
-<p>把这组偏差放进 RL 策略梯度 $g \propto \rho_t A_t \nabla_\theta \log \pi_\theta^{\text{train}}(y_t \mid s_t)$ 里，原本同策略时严格等于 1 的重要性采样比值 $\rho_t$，就变成了与奖励毫无关系的隐式异策略噪声。除了批大小引起的 Split-K 变化，实战中还有四类非 Batch-Invariance 的高发源头：</p>
+<p>如 <strong>图 1</strong> 右侧所示，只要某一步 logits 在平局边缘偏了 1–2 个 ULP，贪心 <code>argmax</code> 就会翻转一次，把同一道题引向完全不同的结尾。除了批大小引起的 <code>Split-K</code> 变化，线上还有四类高发漂移源：</p>
 
 <ul>
-  <li><strong><code>Ulysses-SP</code> 序列并行与长度依赖前缀漂移</strong>：在 FlashRL 等实战测量中，<code>Ulysses-SP</code> 通过 <code>reduce-scatter</code> 与 <code>all-gather</code> 切分注意力头，引入的概率离群点最多；更反直觉的是，同一段 <strong>20K 响应的前 4K 词元</strong>，其训推差异显著大于单独生成 <strong>4K 响应</strong>，且只固定采样器内核往往改善有限。关于分布式序列并行与通信争用详情，参见<a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh">《大规模分布式训练框架踩坑实录：FSDP2、Megatron 与 NCCL 争用》</a>。</li>
-  <li><strong>异构 GPU 混布失配</strong>：将 <code>A100</code>、<code>H100</code>、<code>H200</code>、<code>H800</code> 甚至同代同批的 <strong><code>H20</code> 与 <code>H200</code></strong> 混用于 Rollout 与 Trainer 时，由于 Tensor Core 累加精度、L1/SRAM 容量与累加缓冲区宽度不同，学习曲线会明显偏移。</li>
-  <li><strong>推理缓存与采样开关陷阱</strong>：在 SGLang 中开启 <strong>Radix Tree 前缀缓存</strong>曾导致 RL 在尚未进入参数更新前直接崩溃（相关引擎级缓存缺陷见<a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh">《生产级推理引擎踩坑手册：vLLM、SGLang、TRT-LLM 与 FP8 KV 边界》</a>）；此外，即便将 <code>temperature</code> 设为 <code>0</code>，若不显式关闭 <code>top-p</code> 截断与动态分支，依然无法锁死确定性。</li>
+  <li><strong><code>Ulysses-SP</code> 序列并行离群点</strong>：实测显示 <code>Ulysses-SP</code> 通过 <code>reduce-scatter</code> 与 <code>all-gather</code> 切分注意力头时引入的概率离群点最多（见<a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh">《分布式训练框架选型与 5D 并行边界》</a>）。</li>
+  <li><strong>长度依赖前缀漂移</strong>：同一段 <code>20K</code> 响应的前 <code>4K</code> 词元，其训推差异显著大于单独生成的 <code>4K</code> 响应，单靠锁采样器内核往往改善有限。</li>
+  <li><strong>异构 GPU 混布失配</strong>：将 <code>A100</code>、<code>H100</code>、<code>H200</code>、<code>H800</code> 甚至同代 <strong><code>H20</code> 与 <code>H200</code></strong> 混用于 Rollout 与 Trainer 时，累加精度与 L1/SRAM 容量差异会直接拉偏曲线。</li>
+  <li><strong>采样开关与缓存干扰</strong>：即使 <code>temperature = 0</code>，若不关闭 <code>top-p</code> 截断依然会因平局分支漂移；此外 SGLang Radix 前缀缓存的状态缺陷也曾在零更新下直接炸毁 RL（见<a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh">《生产级推理引擎选型与静默退化审计》</a>）。</li>
 </ul>
 
-<p>排查时必须把遥测拆成两条独立比值：同权重训推差 $\pi_{\text{old}}/\mu$ 衡量同一检查点上推理采样器 $\mu$ 与训练重算 $\pi_{\text{old}}$ 的算子偏移，而异步更新漂移 $\pi_\theta/\pi_{\text{old}}$ 追踪梯度更新带来的真实滞后，其中单步同权重比值写作：</p>
+<p>排查时必须把同权重内核偏移 $\pi_{\text{old}}/\mu$ 与策略滞后 $\pi_\theta/\pi_{\text{old}}$ 拆开监控，并在剥离工具返回词元后的采样支持集上统计原始与裁剪 $\mathrm{ESS} = (\sum w_i)^2 / \sum w_i^2$（分母为零输出 <code>null</code>）：</p>
 
 <p>$$\rho_t = \frac{\pi_\theta^{\text{train}}(y_t \mid s_t)}{\pi_\theta^{\text{infer}}(y_t \mid s_t)} = \exp(\Delta_t), \qquad \Delta_t = \log \pi_\theta^{\text{train}}(y_t \mid s_t) - \log \pi_\theta^{\text{infer}}(y_t \mid s_t)$$</p>
 
-<p>有效样本容量方面，需严格在实际采样支持集与模型生成词元掩码上统计原始及裁剪后的 $\mathrm{ESS} = (\sum w_i)^2 / \sum w_i^2$，同时剥离环境或工具返回词元，分母为零时输出 <code>null</code>。</p>
-
-<p>此外还要守住两道口径边界：第一，token 级重要性采样用单步比值 $\rho_t$，而序列级重要性采样用的是整条链的连乘积 $\prod_t \rho_t$；第二，只要两套引擎对当前实际采出的词元 $y_t$ 给出相同概率即可保证 $\rho_t = 1$，全算子逐比特一致是更强的充分条件。</p>
-
-<p>Yingru Li 等人在 <em>Dynamic Vocabulary Pruning</em>（<a href="https://arxiv.org/abs/2512.23087" target="_blank" rel="noopener">arXiv:2512.23087</a>）中给出了 Softmax 局部扰动的一阶近似 $\Delta \log p_i \approx \delta_i - \sum_j p_j \delta_j$。</p>
-
-<p>当仅有单个词 $i$ 的 logit 发生偏置而其余 $\delta_j = 0$ 时，式子简化为 $(1 - p_i)\delta_i$：高频常见词<span class="math-paren">（$p \approx 0.9$）</span>自己吃掉大部分误差，尾部罕见词<span class="math-paren">（$p \ll 1$）</span>则几乎全额承受漂移；相反，如果全词表同步加上同一个常数 $\delta_j = c$，即便在尾部也严格给出零概率偏差。</p>
-
-<p>一旦内核误差在各词之间分布不均匀，MoE 模型里的一道长链推理题就会沿两条并行路径同时出事。注意 MoE 路由器是在前向生成时选定专家的，输出词的 $\rho^L$ 连乘无法倒推翻转前向路由，两者属于两路并发故障。</p>
-
-<p>拿一道 13 × 17 = ? 的 4,000 词元错解走一遍三条并发故障通道，整条轨迹判负奖励 Reward = -1：</p>
+<p>Yingru Li 等人（<em>Dynamic Vocabulary Pruning</em>, <a href="https://arxiv.org/abs/2512.23087" target="_blank" rel="noopener">arXiv:2512.23087</a>）指出 Softmax 局部扰动满足一阶近似 $\Delta \log p_i \approx \delta_i - \sum_j p_j \delta_j$：单点扰动下常见词<span class="math-paren">（$p \approx 0.9$）</span>自己吃掉大部分误差，<strong>尾部罕见词<span class="math-paren">（$p \ll 1$）</span>却全额承受漂移</strong>。在 <code>13 × 17 = ?</code> 的 4,000 词元错解（<code>Reward = -1</code>）中，这会同时撕开三条崩塌通道（前向路由翻转无法被输出端 $\rho^L$ 倒推修正）：</p>
 
 <ol>
-  <li>MoE 前向路由翻转（E7 与 E9 错责）：在某层 MoE Top-1 门控前，假设路由器在 FP32 精度下对门控分数排序后再降精度（四者在 BF16 下均舍入成 0.5），vLLM 推理侧算出 E7 = 0.5001、E9 = 0.4999，于是选中专家 E7 执行并算错了题；Megatron 训练侧重算时因为累加顺序翻转，算出 E7 = 0.4998、E9 = 0.5002，反向传播非但没有惩罚真正犯错的 E7，反而把负梯度全数打进全程旁观的 E9 身上。</li>
-  <li>尾部罕见词 100 倍脉冲：输出分布上只要推理在某个拐点摸出一个冷门转折词（例如 <code>&quot;况且&quot;</code>），推理给的概率是 0.0005、训练重算却给出 0.05，单步重要性比值立刻跳到 $\rho_t = 100.0$，把温和的 -1 惩罚放大成 100 倍反向梯度冲进词嵌入和隐层。</li>
-  <li>4,000 步序列连乘隐式溢出：哪怕整条链都没踩中极端尾词，只要训练端系统性地在每个词上比采样器高出 1%，4,000 步连乘下来序列权重也会膨胀成 $1.01^{4000} \approx 1.93 \times 10^{17}$；它依然小于 FP32 上限 $3.40 \times 10^{38}$，硬件不报任何 NaN 或 Inf，梯度却早已被冲垮。</li>
+  <li><strong>MoE 前向路由翻转（E7 vs. E9 错责）</strong>：假设路由器在 FP32 下排序后缩窄至 BF16（四者均舍入成 <code>0.5</code>）。推理算得 <code>E7 = 0.5001, E9 = 0.4999</code> 选中 <code>E7</code> 算错题；训练归约翻转成 <code>E7 = 0.4998, E9 = 0.5002</code>，负梯度全砸在了旁观者 <code>E9</code> 身上。</li>
+  <li><strong>尾部罕见词 100× 脉冲</strong>：若冷门转折词 <code>&quot;况且&quot;</code> 推理给出 $p_{\text{infer}} = 0.0005$ 而训练重算给出 $p_{\text{train}} = 0.05$，单步比值 $\rho_t = 100$，瞬间把 <code>-1</code> 惩罚放大成百倍梯度铁锤。</li>
+  <li><strong>4,000 步连乘隐式溢出</strong>：即便没有单点尖峰，训练端每词仅高出 <code>1%</code><span class="math-paren">（$\rho_t = 1.01$）</span>，4,000 步连乘就会变成 $1.01^{4000} \approx 1.93 \times 10^{17}$——仍低于 FP32 上限 $3.40 \times 10^{38}$，硬件零 <code>NaN</code> 报警而梯度早已炸毁。</li>
 </ol>
 
 <figure class="tb-figure tb-paper-fig">
@@ -444,9 +471,7 @@
   <figcaption><strong>图 2</strong>：左图显示无保护 REINFORCE Leave-One-Out（RLOO，绿线）在约 400 步时训推 KL 散度失控飙升、AIME25 半途崩溃；单加 TIS（红线）仍有中后期尖峰；将 TIS+DVP（橙线）或 MIS+DVP（蓝线）组合后均将 KL 压稳在 ~0.0005 并拉升得分超过 0.40（<a href="https://arxiv.org/abs/2512.23087" target="_blank" rel="noopener">arXiv:2512.23087</a>）。（原论文 Li et al., 2025, Fig. 1）</figcaption>
 </figure>
 
-<p>图 2 的实测曲线把这条故障链画得很直白：未受保护的 REINFORCE Leave-One-Out（RLOO，绿线）跑到 380 步附近时，训推 KL 散度突然垂直冲破 0.006，AIME25 得分随之掉穿 0.20；单加截断重要性采样 <code>RLOO w. TIS</code>（红线）压住了早崩，第 470 步仍冒出约 0.0028 的 KL 尖峰。</p>
-
-<p>把动态词表剪枝 DVP 分别和 TIS（橙线）或掩码重要性采样 MIS（蓝线）配对后，KL 散度稳定贴在 0.0005 附近，AIME25 得分稳步爬上 0.42 到 0.46。图 3 汇总了这条从 BF16 Split-K 分叉传导到 MoE 路由翻转与序列放大的四阶故障链及对应防线。</p>
+<p><strong>图 2</strong> 验证了这条链路：裸 <code>RLOO</code>（绿线）在 380 步 KL 冲破 <code>0.006</code> 崩盘，单加 <code>TIS</code>（红线）仍在 470 步冒出尖峰，而 <code>TIS+DVP</code> / <code>MIS+DVP</code> 把 KL 压稳在 <code>0.0005</code> 并推高得分至 <code>0.42–0.46</code>。<strong>图 3</strong> 汇总了这条从 BF16 Split-K 分叉到四层防线的完整因果链。</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -525,15 +550,16 @@
 
 <hr>
 
-<h2 id="zh-s2">2. 四层防线：从 TIS/DVP、Routing Replay 到 Bitwise TII 与 LLM-42<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+<h2 id="zh-s2">2. 两条工程路线之争，与 <code>L1–L4</code> 四层对齐防线<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
 
-<p>正因未对齐的 Megatron 与 SGLang 栈在同权重下就常出现 0.2 量级的 <code>logprob</code> 偏差并屡屡把大型 RL 实验训偏，RL 系统工程界过去一年半围绕<strong>TII（Train-Inference Inconsistency，训推不一致）</strong>到底该由 Infra 锁死逐比特一致，还是靠算法侧原语硬扛争论了很久。</p>
+<p>围绕“RL 到底该由 Infra 锁死逐比特一致，还是靠算法侧和 QAT 硬扛”，工程一线过去一年半分裂成了火药味十足的两大阵营：</p>
 
-<p>一派坚持只要 Infra 做得出逐比特一致就不该纵容放任，尤其进入 FP4 量化采样后微小误差会被成倍放大，各类 off-policy 数值补丁最终都敌不过干净的同源底层引擎，典型代表如 DeepSeek V4 与 MiniMax Forge V2.0。</p>
+<ul>
+  <li><strong>阵营 A：Infra 原教旨派（DeepSeek V4、MiniMax Forge V2.0）</strong>：坚持“Infra 能实现的，为什么要允许不实现？”。进入 <strong>FP4</strong> 后微差成倍放大，off-policy 补丁终将被淘汰，大 Batch 配同源对齐才是最稳护城河。</li>
+  <li><strong>阵营 B：架构灵活与务实派（Kimi QAT、线性注意力）</strong>：反对锁死执行序捆住线性注意力双态优化；全局 <code>Batch-Invariant</code> 损 <strong><code>5%–20%</code></strong> 吞吐，QAT 同样稳收敛——“算法一边号称对噪声鲁棒，一边又要 Bitwise Identical！”</li>
+</ul>
 
-<p>另一派架构研究者担心锁死内核会捆住线性注意力双态推理的手脚。而且服务集群全局开启 Batch-Invariant 内核要吃掉 5%–20% 延迟与吞吐，这也是公开对话 API 默认关闭、仅在 RL 与评测时开启的直接原因；不少长跑实验靠 QAT 量化感知训练照样稳住了收敛，两种工程立场的边界拆解见文末折叠框。</p>
-
-<p>把这两种诉求折中落成工程工具，下面这个交互实验室（图 4）拆出单步比值 $\rho$ 与思维链长度 $L$ 两个旋钮，对比无保护 IS、截断 TIS <span class="math-paren">($C=2.0$)</span> 与逐比特对齐 TII 下的序列连乘 $\rho^L$ 放大轨迹，方便调参前先直观感受误差累积速度。</p>
+<p>下面的交互实验（<strong>图 4</strong>）直观展示单步比值 $\rho$ 与思维链长度 $L$ 如何在 <code>IS</code>、<code>TIS (C=2.0)</code> 与 <code>Bitwise TII</code> 下拉开指数差距：</p>
 
 <figure class="tb-lab rltim-lab-widget" data-lang-lab="zh">
       <div class="tb-lab-head">
@@ -569,38 +595,19 @@
       <figcaption><strong>图 4</strong>：观察仅 1% 的算子概率偏移在 4000 步长思维链中如何指数级爆炸，以及 TIS 截断修正与 TII 内核对齐的稳定效果。</figcaption>
     </figure>
 
-<p>实际部署时，需要把“策略权重滞后”与“同权重内核漂移”拆开处理，按集群成本从上到下组合四层防线：</p>
+<p>把两派共识落地为工程清单，<strong>预训练无需逐比特对齐，Debug 与 FP4/MoE 大规模 RL 必须从 L1 到 L4 分级布防</strong>：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>防线层级</th><th>代表机制</th><th>核心原理与关键动作</th><th>适用边界</th></tr></thead>
+    <thead><tr><th>防线层级</th><th>代表机制</th><th>核心原理与关键动作</th><th>适用边界与实测开销</th></tr></thead>
     <tbody>
-      <tr><td>L1 词表与比值屏蔽</td><td>TIS / MIS / DVP (2512.23087) / ALP</td><td>TIS 截断 $\min(\rho_t, C)$；MIS 滤除超界序列；DVP 剪尾词；ALP 加层级可学习扰动</td><td>TIS <code>logC</code>（2/5/8）对 <code>INT8</code>/<code>BF16</code> rollout 精度敏感；工具调用 OOD 下 token 级 IS 仍崩，需改用序列级 <strong>Seq-IS + MIS</strong>；ALP 在单轮数学与多轮 TIR 上优于 TIS</td></tr>
-      <tr><td>L2 状态重放桥接</td><td>Routing Replay (R3) &amp; Sampler Replay (2611.41862)</td><td>R3 把推理选出的专家序号（如 E7）带回训练复用；Sampler Replay 传回更全隐状态或 logits</td><td><code>Score Centering</code> 梯度等价于重放 logits；但在 30B 以上规模跨节点传递全套中间隐状态会撑爆 RDMA 带宽并冲突异步池</td></tr>
-      <tr><td>L3 同源内核锁定</td><td>TII（<code>slime KL=0</code> / LayerCast / Orbit / TP-Size Invariant）</td><td>统一 FlashAttention-3 (FA3) 与 DeepGEMM、关动态 <code>split-K</code>、固定 <code>tile-size</code> 与静态 Ring-AllReduce 归约、FP32 LM Head；跨 TP 切分参考 <a href="https://arxiv.org/abs/2511.17826" target="_blank" rel="noopener">arXiv:2511.17826</a></td><td>全局 Batch-Invariant 内核约耗 5%–20% 吞吐（Step 5 RL 把零失配开销压在 <code>&lt;10%</code>，MiniMax Forge V2.0 在万卡下兼顾 <code>44%</code> MFU 与 bitwise 一致）；<code>LLM-42</code> / Batch-Invariant 仅保证同 TP 并行度确定性</td></tr>
-      <tr><td>L4 验证式确定性调度</td><td>LLM-42 (2601.17768)</td><td>常规动态合批自回归草拟 $N$ 词，再用固定静态输入形状并行核验</td><td>若底层 GEMM 仍使用 <strong>Stream-K</strong> 或隐藏 <code>atomicAdd</code>，不改内核同样无法保证 run-to-run 确定性；且不自动消除跨引擎（如 vLLM 对 Megatron）误差</td></tr>
+      <tr><td><strong><code>L1</code> 词表与比值屏蔽</strong></td><td><code>TIS</code> / <code>MIS</code> / <code>DVP</code> (<code>2512.23087</code>) / <code>ALP</code></td><td><code>TIS</code> 截断 $\min(\rho_t, C)$；<code>MIS</code> 滤超界序列；<code>DVP</code> 剪尾词；<code>ALP</code> 加层级可学习扰动</td><td><code>TIS logC</code>（<code>2/5/8</code>）对 <code>INT8</code>/<code>BF16</code> 敏感；带工具返回的 OOD 场景须升为 <strong>Seq-IS + MIS</strong>；<code>ALP</code> 在单轮数学与多轮 TIR 上优于 <code>TIS</code></td></tr>
+      <tr><td><strong><code>L2</code> 状态重放桥接</strong></td><td><code>Routing Replay (R3)</code> &amp; <code>Sampler Replay</code> (<code>2611.41862</code>)</td><td><code>R3</code> 把推理选出的专家索引（如 <code>E7</code>）传回训练重算；<code>Sampler Replay</code> 重放隐状态或 logits</td><td><code>Score Centering</code> 梯度等价于重放 logits；但 <code>30B+</code> 跨节点传完整隐状态会打爆 RDMA 带宽</td></tr>
+      <tr><td><strong><code>L3</code> 同源内核锁定</strong></td><td><code>TII</code>（<code>slime KL=0</code> / <code>LayerCast</code> / <code>Orbit</code> / <code>TP-Invariant</code>）</td><td>统一 FA3 与 DeepGEMM、关动态 <code>split-K</code>、锁 <code>tile-size</code> 与静态归约、<code>FP32</code> LM Head；跨 TP 对齐见 <code>2511.17826</code></td><td>全局 Batch-Invariant 约耗 <strong><code>5%–20%</code></strong> 吞吐（Step 5 压至 <code>&lt;10%</code>，Forge V2.0 万卡保持 <code>44%</code> MFU + bitwise 一致）</td></tr>
+      <tr><td><strong><code>L4</code> 验证式确定性调度</strong></td><td><code>LLM-42</code> (<code>2601.17768</code>)</td><td>常规动态合批自回归草拟 $N$ 词，再用固定静态张量形状并行核验并仅重算分叉后缀</td><td>若底层 GEMM 仍用 <strong>Stream-K</strong> 或隐藏 <strong><code>atomicAdd</code></strong> 依旧不保证一致；且仅锁单端同 TP 确定性，不消除跨引擎误差</td></tr>
     </tbody>
   </table>
 </div>
-
-<h3 id="zh-s2-1">2.1 LLM-42 验证调度、Off-Policy 补丁与大 Lag 异步边界<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
-
-<p>理解图 5 就能看清 LLM-42 为什么能在推理侧绕开 5%–20% 的全局吞吐罚款：绿色阶段让推理引擎开足动态批处理高速草拟 $N$ 个词元；紧接着蓝色验证阶段把这 $N$ 个词元放进固定静态张量形状（关闭动态分块，因而天然具备批不变性）一次并行前向重算。</p>
-
-<p>只有黄色比对环抓到受调度顺序影响而分叉的极少数步时，才把该后缀回退重算，绝大部分一致词元直接放行。但工程边界必须划清：LLM-42 锁死的是同 TP 配置下推理引擎自身的确定性，若底层矩阵乘仍采用 <strong>Stream-K</strong> 或隐藏 <strong><code>atomicAdd</code></strong>，不改内核依旧无法保证多次运行绝对一致。</p>
-
-<p>若训练端与推理端使用了不同张量并行切分，例如训练 TP=8 对推理 TP=4 或不同的归约树，仍须配合 TP-Size Invariant 确定性归约（<a href="https://arxiv.org/abs/2511.17826" target="_blank" rel="noopener">arXiv:2511.17826</a>）才能真正抹平两端 <code>logprob</code> 偏差。</p>
-
-<p>排查算法本身时，不需要一上来就改造整个生产集群：按“关闭异步 + <code>torch.use_deterministic_algorithms(True)</code> + <code>FLASH_ATTENTION_DETERMINISTIC=1</code>”的调试组合，即可在 <strong>50 个全局 RL 步长内实现逐比特完全对齐</strong>（即使 20K 长度 Rollout 也仅引入极小前向耗时）。</p>
-
-<p>再看 L1/L2 里几条决定生死的算法工程细节：</p>
-
-<ul>
-  <li><strong>TIS 超参敏感性与 Seq-IS + MIS</strong>：FlashRL 的 <code>TIS</code>（在 DAPO 上 250 步拉升至 AIME 0.46）中，截断阈值 $\log C \in \{2, 5, 8\}$ 对 Rollout 精度（<code>INT8</code> 对 <code>BF16</code>）高度敏感。更重要的是，一旦进入带外部工具返回的 Agent 场景，OOD 文本极易触发小概率词元爆炸——实证表明单靠 token 级 IS 仍会因梯度偏置崩溃，必须升级为<strong>序列级 IS 配合 Masked-IS（MIS）</strong> 过滤超界序列（并限制最大工具调用轮数）。</li>
-  <li><strong><code>ALP</code> 层级可学习扰动</strong>：Adaptive Layerwise Perturbation（<code>ALP</code>）在策略更新时向每层隐状态加入可学习的微小扰动同时保持推理策略不变，等价于拓宽策略邻域支撑以覆盖 Rollout 漂移，在单轮数学与多轮 TIR Agent 上实测优于 <code>TIS</code>。</li>
-  <li><strong><code>Score Centering</code> 等价边界</strong>：针对 <code>Score Centering</code> 与 <code>Sampler Replay</code>（<a href="https://arxiv.org/abs/2611.41862" target="_blank" rel="noopener">arXiv:2611.41862</a>），Theorem 1 证明 $-A[\log p_y - \sum_v q_v \log p_v]$ 等价于重放 logits，30B+ 传输完整隐状态会撑爆 RDMA 带宽并冲突异步池。</li>
-  <li><strong>工程重放甜点</strong>：轻量 <code>R3</code> 路由索引重放加上 <code>single-turn + prefix merge</code>（见<a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh">《大模型 RL 算法配方与训练系统实战》</a>）才是工程甜点。</li>
-</ul>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -610,85 +617,41 @@
   <figcaption><strong>图 5</strong>：LLM-42 验证式投机确定性调度流，常规动态合批自回归草拟 N 个词元并由固定形状并行验证，不改核实现即可锁死严格确定性（<a href="https://arxiv.org/abs/2601.17768" target="_blank" rel="noopener">arXiv:2601.17768</a>）。（原论文 Gond et al., 2026, Fig. 2）</figcaption>
 </figure>
 
-<p>两组极端的消融实验标出了最值得花力气上 TII 的场景。在 <code>REINFORCE Zero</code> 里，先把同权重噪声清零<span class="math-paren">（$\mathrm{KL} = 0$）</span>后，系统只剩平滑策略滞后：未截断 token 级 IS 让 Qwen3-4B 顶着 lag = 64 稳训 6,000 步，Qwen3-30B-A3B 四项基准均值从 31.29% 推到 71.55%，16 卡步吞吐反超同步方案 2.40 倍。</p>
-
-<p>反过来，在没有锁死同源内核、也没有做好样本级长度归一化的系统上，哪怕采用 Batch Mean Baseline 与 Token-Level Loss 也会掉进长度加权陷阱。</p>
-
-<p>假设一组 10 条样本里有 1 条 120 词元的短对答（正优势 +0.9）和 9 条 1,200 词元的长错解（负优势 -0.1），按词元均摊后负向标量优势质量总和达到 $9 \times 0.1 \times 1200 = 1080$，正向只有 $1 \times 0.9 \times 120 = 108$，两者之比整整 10.0 倍。</p>
-
-<p><code>FlashREINFORCE</code> 改为先在单条轨迹内部求均值、再跨样本均分（Sample-Mean Optimization），配合丢弃超界轨迹的 Sequence Trust Region，在 1.5B（lag = 4）跑稳 6,000 次更新、30B（lag = 8）跑稳 1,450 次更新。</p>
-
-<p>整套稳定排序在实测中表现为 <code>FlashREINFORCE</code> 优于 <strong>DPPO</strong>（直接用 TV/KL 散度约束信赖域的策略优化），两者又优于 <code>Score Centering</code>。</p>
-
-<p>关于 <code>token-RMS</code> 长度加权如何进一步把短正解放大数倍，详见 <a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh">为什么 RLVR 拉高 Pass@1 却拉低 Pass@k：覆盖率剖面、最优基线与 1-bit 参数稀疏</a>。</p>
+<p>如果只是<strong>调试 RL 算法而非改造集群</strong>，不必一上来就重写内核：开启<strong>“关闭异步 + <code>torch.use_deterministic_algorithms(True)</code> + <code>FLASH_ATTENTION_DETERMINISTIC=1</code>”</strong>即可在 <strong>50 个全局 RL 步长内实现逐比特完全对齐</strong>（即使 20K 长度也仅增极少前向耗时）。而在 <code>L1/L2</code> 实践里，<code>Score Centering</code> 已被 <code>arXiv:2611.41862</code> Theorem 1 证明等价于重放 logits，工程上 <code>R3</code> 索引重放配合单轮前缀合并往往更划算。</p>
 
 <hr>
 
-<h2 id="zh-s3">3. 量化对齐、新型架构地雷与模型内科联动<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+<h2 id="zh-s3">3. 量化对齐、融合边界与线性注意力双态对齐<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
 
-<p>当训练栈进入 FP8/NVFP4 低精度、Linear Attention 或千亿级长程异步 RL 时，训推不一致就不再只是改一个内核开关的问题，而需要和量化配置、静默算子校验以及模型内科遥测联起来一起看。</p>
-
-<h3 id="zh-s3-1">3.1 FP8/NVFP4 量化对齐与高精度孤岛<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
-
-<p>进入 <strong>FP8/NVFP4 量化对齐</strong> 时，如果采样引擎用 FP8 或 4-bit 量化提速，而训练侧保持 BF16 更新，量化网格截断会直接变成非均匀的 $\delta_j$ 扰动，把尾词比值拉得更尖。</p>
-
-<p>落地时可以参考 <a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh">端侧循环 MoE 全栈解剖：从 Inkling-2-Mini 结构、NVFP4 量化到 FP32/FP64 孤岛</a> 中的精度分层原则：要么采用全链路原生 NVFP4 齐平，要么用 Orbit 冻结 FP4 主干、只训 BF16 低秩适配器。</p>
-
-<p>GLM-5.2 的部署对齐实验还给出一条意外的“反向利用”路线：尽管在 GLM 750B 上 Megatron 与 SGLang 的绝对误差（MAE）有时可达 <code>0.1</code>，直接用 <strong>BF16 训练器搭配微缩放 FP8 KV Cache 推理采样</strong>反而比纯 BF16 采样取得了更高基准分——Rollout 侧的 FP8 KV 噪声提前把 RL 变成了针对线上 FP8 Serving 的隐式 QAT。配套做法是在长生成中途<strong>定期执行一次 chunk-verify 来刷新漂移的 KV Cache</strong>，无需把昂贵的 Megatron 拉来充当在线校验器。</p>
-
-<p>同时必须死守四类高精度边界，并分清 <strong>SFT 与 RL 对 <code>lm_head</code> 精度的不同要求</strong>：在普通 SFT 阶段，把 logits 转成 FP32 计算损失更多是心理安慰，砍掉该 cast 几乎不改变收敛曲线却能省下可观显存；一旦进入 <strong>RL 训练（以及长程预训练 Fused CE）</strong>，<code>lm_head</code> 必须严格保留 <code>FP32</code> 输出。</p>
-
-<p>此外，Gumbel-Max 双对数采样留在 FP64 并配合 <code>top-p = 0.97</code> 截断挡掉尾词 IS 炸弹（FP8 logits 本身已隐含约 <code>0.002</code> 的有效尾词截断），MoE 路由器保持 FP32 排序并冻结 RL 负载均衡偏置，且采样器直接透传原始整数 Token ID 数组。</p>
-
-<p>在算子融合对齐上，复现 HuggingFace 参考精度最常见的血泪坑出在 <strong><code>RMSNorm + Residual</code> 融合边界</strong>：主流工程最终选择<strong>把残差加法拆出融合内核</strong>（残差流留 FP32、只单独融合 RMSNorm 本体），并严格核对 <code>epsilon</code> 放在开方内还是外以及参与运算的位宽——哪怕位宽或 <code>eps</code> 位置差一点，就会直接引出 <code>1e-3</code> 量级的对齐漂移。</p>
-
-<p>关于 Router 偏置与稳态规范，详见 <a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh">MoE 负载均衡为什么总把模型训坏：从 Aux-Loss、Loss-Free 到分位数均衡与固定 Top-K</a>。绝对不要把采出的词元解码成文本再由训练器重新分词，因为 BPE 在空格和残缺字节上并不具备严格双向可逆性。</p>
-
-<h3 id="zh-s3-2">3.2 内科遥测、新型架构边界与五步排查清单<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
-
-<p>遇到 RL 奖励突然跌落或训推 KL 抬头时，不要一上来就怀疑 RL 超参，应先联动<strong>模型内科遥测与静默算子校验</strong>做同批回放，三层排查梯队详见 <a href="../llm-internal-medicine-stability-handbook/?lang=zh">大模型预训练「修内科」：尺度无关 RMS、BF16 对称破缺与数据重复</a>。</p>
-
-<p>若同权重检查点回放后 <code>logprob</code> 偏差仍超过 0.05，再按 <a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh">为什么 Loss 前百步对齐、80B 后却突然发散：静默算子 Bug 与 1-ULP 精度验证</a> 核验融合累加与 <code>TrainCheck</code>。</p>
-
-<p>对于由代理或手写定制的底层融合核，则参考 <a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh">自主 Kernel Agent 与 KernelBench 审计：进化搜索、四大作弊暗门与三层隔离验证</a> 固化回归测试。</p>
-
-<p>若涉及退火末期梯度翘尾或 Step 5 FP32 残差主干，可对照 <a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh">线性退火至零何时能省 60% 算力：轨迹缩放律、AdamC 半径稳定与调度对齐</a>。</p>
-
-<p>遇到 Attention Logit 跑飞与句首沉降时，则对照 <a href="../attention-sinks-qknorm-and-qkclip/?lang=zh">注意力为什么会死盯句首、Logit 跑飞又该怎么治：Attention Sink、Massive Activation、QK-Norm 与 QK-Clip</a>。</p>
-
-<p>整个排障过程应秉持 <strong>Edge of Stability（稳定边缘）</strong> 最小干预原则，只修数值偏置与溢出而不靠重度截断压垮表达上限（具体指标清单见文末折叠框）。</p>
-
-<p>对于 Linear Attention（GDN / KDA）、Loop 不动点架构和超大规模异步调度，工程上还需留意三类特定边界：</p>
+<p>当训练栈进入 <code>FP8</code> / <code>NVFP4</code> 低精度与线性注意力混合架构时，逐比特对齐必须守住四道底层数值边界：</p>
 
 <ul>
-  <li>GDN 与 KDA 的双核切换规范：训练走分块并行核（Chunkwise）而解码走逐步递推核（Recurrent），两者只在无限精度实数域等价，BF16 下会出现微弱对数概率偏斜。按 <code>flash-linear-attention</code>（<code>fla-org</code>）规范，内核在 <strong><code>L &lt;= 64</code></strong> 切换 <code>fused_recurrent</code> 与 <code>chunked</code> 路径并强制 <code>recurrent_state</code> 走 FP32。</li>
-  <li>实测误差与 64K+ 长生成边界：分块 GDN 单步数值误差处于 BF16 量级（约为精确逐步递推的 <strong><code>~3×</code></strong>）。只要 batch 不太小，异步 RL 奖励均值偏差约 ±5%（均值 0.60 时约 0.57–0.63，趋势一致）；冲上 64K+ 后方差拉大，须把忘却门 $\alpha_t$ 与 <code>LM Head</code> 留在高精度。</li>
-  <li>Loop 隐式不动点架构的求解成本：<code>loop-16+</code> 的前向不动点求解成本可达约 4 倍，远高于工程可接受的约 1.5 倍上限。因此需要明确区分“纯同策略直接复用采样隐状态省去前向重算”和“离策略把采样隐状态当作 Warm Start 初值加速不动点收敛”——局部复用微批并不能凭空补回丢失的不动点求解。</li>
-  <li>100B-token 同步长尾与半异步调度：1 亿条 rollout 分给 1 万 worker 时单条百倍慢尾只加 ~1% 理论工期，但 $10^8$ 条装不进显存且撞破 Critical Batch Size。大集群普遍采用 <strong><code>Forge V2.0</code> 分段冻结与 PD 调度</strong>（万卡 <code>44%</code> MFU 守住逐比特一致，跨并行 <code>reshard</code> 需 <code>5–10 秒</code>）或 <code>ThunderSyncRL</code>（砍掉 49.5% 等待空泡、1.9 倍提速），配合 <code>GPPO</code> 与 <code>k3_full_grad</code>。</li>
+  <li><strong>FP8 / NVFP4 与 <code>Orbit</code></strong>：4-bit 推理配 BF16 训练会拉尖尾词比值，应走全链路 <code>NVFP4</code>（见<a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh">《4-bit 微缩放训练：NVFP4 vs. MXFP4 与 12-bit 压缩》</a>）或 <code>Orbit</code> 冻结 FP4 只训 BF16 旁路；FP8 KV 边界见<a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh">《生产级推理引擎选型》</a>。</li>
+  <li><strong><code>lm_head</code> 在 SFT 与 RL 的分野</strong>：SFT 省去 logits 转 FP32 几乎不改曲线且省显存；<strong>RL 必须死守 <code>lm_head</code> FP32 输出</strong>、<code>Gumbel-Max</code> FP64 配 <code>top-p = 0.97</code>，并直传整数 <code>Token ID</code>。</li>
+  <li><strong><code>RMSNorm + Residual</code> 融合拆分</strong>：最常见 HF 对齐暗坑在融合位宽与 <code>eps</code> 位置——工程上<strong>将残差加法拆出融合核</strong>（残差流留 FP32）并对齐 <code>eps</code> 防 <strong><code>1e-3</code> 漂移</strong>；RL 阶段同步冻结 MoE 偏置。</li>
+  <li><strong><code>GDN</code> / <code>KDA</code> 双态核护栏</strong>：训练分块与解码递推在 BF16 下有微差（<code>flash-linear-attention</code> 在 <code>L &lt;= 64</code> 切 <code>fused_recurrent</code> 并锁 FP32 状态，分块误差 <code>~3×</code>）。64K 内异步奖励差约 ±5%，<code>64K+</code> 须保 $\alpha_t$ 与 <code>LM Head</code> 高精度。</li>
 </ul>
 
-<p>按优先顺序排查时，可以照着下面这张五步清单逐项打勾，先低成本止血，再按集群规模决定要不要上重型对齐内核：</p>
+<p>按优先顺序排查时，对照下面这张 <strong><code>L1–L4</code> 逐项打勾清单</strong>，先零成本止血、再上重型同源核：</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>排查顺序</th><th>工程检查项</th><th>核心动作与解决的问题</th></tr></thead>
+    <thead><tr><th>排查阶段</th><th>检查项</th><th>关键动作与排掉的故障</th></tr></thead>
     <tbody>
-      <tr><td>第 1 步</td><td>Token ID 与采样开关</td><td>采样器直接传原始整数 <code>Token ID</code> 数组给训练器（不 decode 重分），<code>temp=0</code> 时显式关掉 <code>top-p</code> 与 Radix 缓存排障</td></tr>
-      <tr><td>第 2 步</td><td>采样边界、头精度与双源 ESS</td><td>对齐 <code>top-p = 0.97</code> 与 <code>keep-sample-mask</code>，RL 锁 <code>LM Head</code> FP32 与 <code>Gumbel</code> FP64；拆开监控 $\pi_{\text{old}}/\mu$ 与 $\pi_\theta/\pi_{\text{old}}$ 及支持集 <code>ESS</code></td></tr>
-      <tr><td>第 3 步</td><td>路由器与序列级归一化</td><td>冻结 RL 阶段 MoE 负载均衡偏置并配 <code>R3</code> 索引重放；用 <code>Sample-Mean</code> + <code>Seq-IS</code>/<code>MIS</code> 消去长错解与 OOD 偏差</td></tr>
-      <tr><td>第 4 步</td><td>融合边界与异构/量化对齐</td><td><strong>把残差加法拆出 RMSNorm 融合核</strong>并对齐 <code>eps</code> 位置（防 <code>1e-3</code> 漂移）；统一 Rollout 与 Trainer GPU 型号并对齐 <code>Ulysses-SP</code>/FP4 底座</td></tr>
-      <tr><td>第 5 步</td><td>同源核与验证调度</td><td>调试先上 50 步确定性开关组合；规模拉大后再禁用动态 <code>split-K</code> 上 <code>TII (KL=0)</code>（参考 Step 5 <code>&lt;10%</code> / Forge V2.0 <code>44%</code> MFU 预算）或 <code>LLM-42</code></td></tr>
+      <tr><td><strong>第 1 步（零成本）</strong></td><td>Token ID 与采样开关</td><td>采样器直传整数 <code>Token ID</code>（禁重分词）；<code>temp=0</code> 显式关 <code>top-p</code> 并临时隔离 Radix 缓存</td></tr>
+      <tr><td><strong>第 2 步（观测与头精度）</strong></td><td>支持集与 <code>lm_head</code></td><td>对齐 <code>top-p = 0.97</code> 与 <code>keep-sample-mask</code>；RL 锁 <code>lm_head</code> FP32 / <code>Gumbel</code> FP64；拆开监控 $\pi_{\text{old}}/\mu$ 与 $\pi_\theta/\pi_{\text{old}}$ 及支持集 <code>ESS</code></td></tr>
+      <tr><td><strong>第 3 步（<code>L1–L2</code> 算法桥接）</strong></td><td>路由与序列归一化</td><td>冻结 MoE 偏置并加 <code>R3</code> 索引重放；用 <code>Sample-Mean</code> + <code>Seq-IS</code>/<code>MIS</code> 或 <code>ALP</code> 拦截长错解与 OOD 尾词脉冲</td></tr>
+      <tr><td><strong>第 4 步（融合与硬件对齐）</strong></td><td><code>RMSNorm</code> 拆分与同 SKU</td><td><strong>把残差加法拆出 RMSNorm 融合核</strong>并对齐 <code>eps</code>（防 <code>1e-3</code> 漂移）；统一 Rollout 与 Trainer GPU 型号并对齐 <code>Ulysses-SP</code>/FP4 底座</td></tr>
+      <tr><td><strong>第 5 步（<code>L3–L4</code> 硬确定性）</strong></td><td>50 步开关与同源核</td><td>先用确定性开关组合跑 50 步排查；规模拉大后再关动态 <code>split-K</code> 上 <code>TII (KL=0)</code>（预算 <code>&lt;10%</code>）或 <code>LLM-42</code></td></tr>
     </tbody>
   </table>
 </div>
 
 <hr>
 
-<h2 id="zh-s4">4. 用 30 行 NumPy 复现这些数字<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+<h2 id="zh-s4">4. 代码验证：BF16 非结合律、100× 尾词脉冲与 $1.01^{4000}$ 溢出<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
 
-<p>下面这段独立 Python 脚本验证全篇五组核心数字：256.0 与 258.0 的 BF16 RTNE 非结合律分叉、平局点 1.01171875 舍入至 1.015625，以及尾词 <code>&quot;况且&quot;</code> 的 100 倍 IS 脉冲。</p>
-
-<p>脚本同时校验 4,000 步 $1.01^{4000} = 1.93 \times 10^{17}$ 在 FP32 下的有限不溢出、<code>FlashREINFORCE</code> 修复前的 10 倍负向长链偏置，以及 100B-token 同步长尾的 1% 算术：</p>
+<p>下面这段 <code>python3</code> 脚本直接复现本篇核心数值：256.0 与 258.0 的 BF16 RTNE 非结合律分叉、平局点 <code>1.01171875</code> 舍入至 <code>1.015625</code>、尾词 <code>&quot;况且&quot;</code> 的 <code>100×</code> IS 脉冲、4,000 步 $1.01^{4000} = 1.93 \times 10^{17}$ 在 FP32 下不报 <code>NaN</code> 却炸毁梯度，以及 <code>FlashREINFORCE</code> 修复前的 <code>10×</code> 负向长链偏置。</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
@@ -717,31 +680,17 @@ t_pos, t_neg = <span class="tok-num">120.0</span>, <span class="tok-num">1200.0<
 grad_neg = <span class="tok-num">9</span> * <span class="tok-bi">abs</span>(-<span class="tok-num">0.1</span>) * t_neg
 grad_pos = <span class="tok-num">1</span> * <span class="tok-num">0.9</span> * t_pos
 <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Adv mass neg/pos = {grad_neg / grad_pos:.1f}x &quot;</span>
-      f<span class="tok-str">&quot;(vs 1.0x sample-mean)&quot;</span>)
-
-rollouts, workers = <span class="tok-num">1e8</span>, <span class="tok-num">1e4</span>
-per_worker_work = (rollouts / workers) * <span class="tok-num">100.0</span>
-tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;100B-tok sync tail overhead ~ {tail_overhead:.1%}&quot;</span>)</code></pre>
+      f<span class="tok-str">&quot;(vs 1.0x sample-mean)&quot;</span>)</code></pre>
 </div>
 
 <details class="tb-details">
-  <summary><span class="tb-details-title">严谨边界、工程争论原委与 Linear Attention 公式</span></summary>
+  <summary><span class="tb-details-title">严谨边界与 Linear Attention 双态数学形式</span></summary>
   <div class="tb-details-body">
-<p><strong>两种工程立场对照</strong>：围绕 RL 训推一致性的讨论主要分为两种权衡取舍。主张基础设施硬对齐的一派（以 DeepSeek V4 等工程实践为代表）认为，只要底层引擎有能力消除非必要数值漂移，就不应把未对齐的算子噪声留给上游策略承担——尤其进入 FP4 采样后，微小数值分叉会被放大，没有逐比特一致性底线将显著提高长程收敛风险。</p>
-<p>主张算法容忍与低开销折中的一派则指出，RL 算法本身建立在随机采样与近似估计之上，因此没有必要在所有场景强制付出全局逐比特一致的代价；结合 Kimi 的 QAT 量化感知训练实测以及 Batch-Invariant 内核约 5%–20% 的吞吐损失，在严控偏移的前提下采用非绝对 <code>KL=0</code> 方案同样能够稳定收敛。</p>
-<p><strong><code>DVP</code> 与 <code>keep-sample-mask</code> 的作用域区分</strong>：<code>Dynamic Vocabulary Pruning</code>（arXiv:2512.23087, §5 与 Appendix A）采用的是训练与推理两端各自的 min-p 尾部剪枝并重新归一化概率分布；而在 <code>top-p = 0.9</code> 或 <code>top-k</code> 截断采样下于训练侧重放推理的 <code>keep-sample-mask</code>，属于另一种策略支撑集选择，目的是防止训练器对推理阶段已被截掉的词元算出异常梯度。</p>
-<p><strong><code>LayerCast</code> 与 <code>LLM-42</code> 的校验边界</strong>：<code>LayerCast</code> 仅执行逐层 FP32 升精度计算以压低局部数值误差，它本身并不校验 <code>RMSNorm + Residual</code> 等算子融合边界，也不证明与另一套训练框架逐比特一致；同样地，<code>LLM-42</code>（arXiv:2601.17768）保证的是推理引擎跨动态批处理的自身确定性，不消除与独立训练引擎或不同 TP 切分之间的跨端 <code>logprob</code> 偏差。</p>
-<p><strong><code>FlashREINFORCE</code> 标量优势比与真实梯度范数</strong>：第 2 节算出的 10.0 倍比值比较的是单组内正负向词元级标量优势权重系数之和；实际反传参数梯度范数还取决于每一步 score 向量 $\nabla_\theta \log \pi$ 的方向与相互抵消，两者不可直接划等号。</p>
-<p><strong><code>GDN</code> 与 <code>KDA</code> 双态核的数学等价形式</strong>：训练前向使用分块并行核、解码使用逐步递推核。<code>GDN</code> 标量衰减写为：</p>
-<p>$$S_t = \alpha_t S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top = \alpha_t S_{t-1} + \beta_t (v_t - \alpha_t S_{t-1} k_t) k_t^\top$$</p>
-<p>而 <code>KDA</code> 在值-键（value-by-key）矩阵排布下改用沿右侧键/通道轴作用的逐通道对角衰减（Kimi Linear, Eq. 1）：</p>
-<p>$$\bar{S} = S_{t-1}\mathrm{Diag}(\alpha_t), \qquad S_t = \bar{S}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$$</p>
-<p>两式在精确实数域与并行分块写法等价，但落到 BF16 矩阵乘累加顺序时会产生微小 <code>logprob</code> 漂移；64K+ 超长生成方差放大的工程边界亦表明高精 <code>LM Head</code> 与 $\alpha_t$ 属于经验降噪手段，而非对 64K+ 奖励偏差设下的硬性上限。</p>
-<p><strong>RL 专项遥测与 Edge of Stability 边界</strong>：承接第 3 节指向的三层基础排障梯队，RL 侧还应并列追踪 <code>rollout_train_kl</code>、$\pi_{\text{old}}/\mu$ 与 $\pi_\theta/\pi_{\text{old}}$ 双源比值、剥离工具返回掩码后的原始及裁剪 <code>ESS</code>、<code>max_prob_diff</code>、<code>ppl_ratio</code> 与多头 <code>RouterReplayBuffer</code> 一致率。</p>
-<p>同时以模块级敏感度白名单护住 <code>LM Head</code>、<code>Gumbel FP64</code> 与高风险 Norm 适配器，防止误降为 4-bit，并遵循 <strong>Edge of Stability</strong> 最小介入原则只修算子偏置与数值溢出，不用过重的 <code>Sandwich Norm</code> 或过度裁剪抹平探索张力。</p>
-<p><strong><code>GPPO</code>、<code>k3_full_grad</code> 与 30B+ <code>Sampler Replay</code> 边界</strong>：在异步与半异步策略优化中，<code>GPPO</code>（<a href="https://arxiv.org/abs/2508.07629" target="_blank" rel="noopener">arXiv:2508.07629</a>）即 Gradient-Preserving PPO，保留裁剪边界外受控梯度以防止早熟收缩；<code>k3_full_grad</code>（arXiv:2512.21852）则用完整梯度消去标准 token 级 $k_3 = e^{\log r} - 1 - \log r$ 相对序列级逆向 KL 的偏差。</p>
-<p>至于 <code>Sampler Replay</code>（arXiv:2611.41862），该论文实测上限为 30B，工程团队对在 30B+ 规模保存和跨节点传输完整中间隐状态的反对意见基于存储、RDMA 流量与异步池冲突的架构代价分析。</p>
+<p><strong><code>DVP</code> 与 <code>keep-sample-mask</code> 的作用域区分</strong>：<code>Dynamic Vocabulary Pruning</code>（arXiv:2512.23087, §5 与 Appendix A）在训练与推理两端各自做 min-p 尾部剪枝并重归一化概率；而在 <code>top-p = 0.9</code> / <code>top-k</code> 截断采样下于训练侧重放 <code>keep-sample-mask</code>，是为了防止训练器对推理阶段已被截掉的词元算出异常梯度。</p>
+<p><strong><code>LayerCast</code> 与 <code>LLM-42</code> 的校验边界</strong>：<code>LayerCast</code> 仅执行逐层 FP32 升精度以压低局部误差，不校验 <code>RMSNorm + Residual</code> 融合边界，也不证明跨框架逐比特一致；<code>LLM-42</code>（arXiv:2601.17768）锁住的是推理引擎同 TP 配置下的自身确定性，不消除与独立训练框架或不同 TP 切分之间的跨端偏差。</p>
+<p><strong><code>GDN</code> 与 <code>KDA</code> 双态核的数学等价形式</strong>：训练前向走分块并行核、解码走逐步递推核。在 $d_v \times d_k$ 排布下，<code>GDN</code> 标量衰减与 <code>KDA</code> 逐通道对角衰减（Kimi Linear, Eq. 1）分别为：</p>
+<p>$$S_t^{\text{GDN}} = \alpha_t S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top, \qquad S_t^{\text{KDA}} = S_{t-1}\mathrm{Diag}(\alpha_t)(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$$</p>
+<p>两式在精确实数域等价，但在 BF16 累加顺序下会产生微小对数概率漂移，这也是 <code>64K+</code> 长程仍须锁定 $\alpha_t$ 与 <code>LM Head</code> 高精度的物理原因。</p>
   </div>
 </details>
 
@@ -752,39 +701,31 @@ tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
 <ol class="tb-refs">
   <li>Jiayi Yuan et al., <em>Understanding and Mitigating Numerical Sources of Nondeterminism in LLM Inference</em>, <a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a> (2025).</li>
   <li>Yingru Li et al., <em>Dynamic Vocabulary Pruning: Stable LLM-RL by Taming the Tail</em>, <a href="https://arxiv.org/abs/2512.23087" target="_blank" rel="noopener">arXiv:2512.23087</a> (2025).</li>
-  <li>Milad Aghajohari, Kamran Chitsaz, Sarath Chandar, Alessandro Sordoni, Michael Noukhovitch, and Aaron Courville, <em>Sampler Replay: Train The Sampler Not The Trainer in RLVR</em>, <a href="https://arxiv.org/abs/2611.41862" target="_blank" rel="noopener">arXiv:2611.41862</a> (2026).</li>
+  <li>Milad Aghajohari et al., <em>Sampler Replay: Train The Sampler Not The Trainer in RLVR</em>, <a href="https://arxiv.org/abs/2611.41862" target="_blank" rel="noopener">arXiv:2611.41862</a> (2026).</li>
   <li>Raja Gond, Aditya K. Kamath, Ramachandran Ramjee, and Ashish Panwar, <em>LLM-42: Enabling Determinism in LLM Inference with Verified Speculation</em>, <a href="https://arxiv.org/abs/2601.17768" target="_blank" rel="noopener">arXiv:2601.17768</a> (2026).</li>
   <li>Thinking Machines Lab, <a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/" target="_blank" rel="noopener"><em>Defeating Nondeterminism in LLM Inference</em></a> (2025).</li>
   <li>Ziyang Zhang, Xinheng Ding, and Jiayi Yuan, <em>Deterministic Inference across Tensor Parallel Sizes That Eliminates Training-Inference Mismatch</em>, <a href="https://arxiv.org/abs/2511.17826" target="_blank" rel="noopener">arXiv:2511.17826</a> (2025).</li>
   <li><code>THUDM/slime</code> <a href="https://github.com/THUDM/slime/tree/main/examples/true_on_policy" target="_blank" rel="noopener"><code>true_on_policy</code></a> (<code>KL=0</code> Alignment) &amp; <code>hijkzzz/REINFORCE-Zero</code> (<a href="https://github.com/hijkzzz/REINFORCE-Zero" target="_blank" rel="noopener">GitHub</a>) (2026).</li>
-  <li><a href="https://www.researchgate.net/publication/414274571_FlashREINFORCE_FLASHREINFORCE_CRITIC-FREE_SINGLE-ROLLOUT_ASYNCHRONOUS_RL_FOR_AGENTIC_LANGUAGE_MODELS" target="_blank" rel="noopener"><em>FlashREINFORCE: Critic-Free Single-Rollout Asynchronous RL for Agentic Language Models</em></a> (2026) &amp; Hangoo Kang, <a href="https://x.com/hangoo_kang/status/2108068008837173590" target="_blank" rel="noopener"><em>ThunderSyncRL</em></a> (COLM 2026).</li>
-  <li>Zhenpeng Su, Leiyu Pan, Xue Bai et al., <em>Klear-Reasoner: Advancing Reasoning Capability via Gradient-Preserving Clipping Policy Optimization (<code>GPPO</code>)</em>, <a href="https://arxiv.org/abs/2508.07629" target="_blank" rel="noopener">arXiv:2508.07629</a> (2025).</li>
-  <li>SphereLab, <em>Orbit: Stable and Efficient Reinforcement Learning for Trillion-Parameter LLMs</em> (<code>FP4 + BF16 OFT Adapter Alignment</code>, 2026).</li>
-  <li>MiniMax, <em>Forge V2.0: Bitwise-Consistent Agent RL &amp; <code>LayerCast</code> Technical Notes</em> (2026).</li>
-  <li>Vedant Shah et al., <em>A Comedy of Estimators: On KL Regularization in RL Training of LLMs (<code>k3_full_grad</code>)</em>, <a href="https://arxiv.org/abs/2512.21852" target="_blank" rel="noopener">arXiv:2512.21852</a> (2025).</li>
+  <li>SphereLab, <em>Orbit</em> (<code>FP4 + BF16</code>, 2026) &amp; MiniMax, <em>Forge V2.0: Bitwise Agent RL &amp; <code>LayerCast</code></em> (2026).</li>
 </ol>
   </article>
 
   <article class="post-body" lang="en" data-lang-content="en">
-<p>One of the nastiest debugging headaches in verifiable-reward reinforcement learning (RLVR) hits before a single gradient step even changes the weights. Your rollout server and gradient trainer load the exact same checkpoint. Nothing in the parameters differs, yet changing inference batch size from 32 to 8 sends identical prompts down completely different reasoning trajectories.</p>
+<p>One of the hardest debugging headaches in verifiable-reward reinforcement learning (RLVR) happens before a single gradient update touches the weights. Your rollout server (<code>vLLM</code> / <code>SGLang</code>) and trainer (<code>Megatron-LM</code> / <code>FSDP</code>) load the exact same checkpoint, yet flipping inference batch size from 32 to 8 sends identical prompts down completely different reasoning paths.</p>
 
-<p>Production stacks split these roles on purpose. Rollouts are memory-bandwidth-bound, so vLLM or SGLang serves them with FP8 kernels, dynamic tiling, and continuous batching, whereas backward updates are compute-dense and run in Megatron-LM or FSDP over static micro-batches. Even within a single stack, <strong>8-GPU distributed <code>All-Reduce</code> training versus 1-GPU local inference</strong> executes matrix inner products over different reduction trees, producing divergent logits on identical weights.</p>
+<p>The split exists because rollouts are memory-bandwidth-bound (relying on dynamic tiling and continuous batching) while backward passes are compute-dense over static micro-batches. Even within one framework, <strong>8-GPU <code>All-Reduce</code> training vs. 1-GPU local inference</strong> executes matrix reductions over different trees and emits divergent logits at identical weights—producing <code>0.2</code>-scale <code>logprob</code> gaps between unaligned <code>Megatron</code> and <code>SGLang</code> stacks.</p>
 
-<p>Keep one conceptual boundary sharp up front: <strong>numerical Train-Inference Inconsistency (TII)</strong> refers to unintended <code>logprob</code> drift from floating-point non-associativity or mismatched kernels at fixed weights, whereas <strong>capability extrapolation</strong>—such as <code>varloop</code> training with variable loop counts or evaluating at unseen sequence lengths—deliberately varies computation depth rather than suffering accidental arithmetic drift.</p>
+<p>Keep one scope boundary sharp up front: this playbook targets <strong>same-weight numerical TII</strong> (unintended <code>logprob</code> drift from non-associative kernels), distinct from capability extrapolation in looped architectures and distinct from async weight-staleness infra (covered in <a href="../large-scale-async-rl-training-infrastructure/">1K-to-10K GPU Async RL Infrastructure: Framework Selection, Sub-Second Weight Sync, and Horizon Drift</a>).</p>
 
-<p>Under greedy decoding (<code>temperature = 0</code>), Jiayi Yuan et al. (<a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a>, §4 &amp; Tables 1, 9) held weights, prompts, and RNG seeds fixed across 12 runtime configurations. On BF16 AIME'24, DeepSeek-R1-Distill-Qwen-7B posted a 9.15 pp accuracy std dev, diverged on 100% of problems, and averaged ~9,000 tokens in length std dev.</p>
-
-<p>In ordinary evaluation, that drift looks like harmless non-determinism. Inside a multi-thousand-token RL policy gradient, tiny same-weight discrepancies compound into 100x tail importance spikes and misdirected MoE blame. Below, we trace that failure cascade from IEEE arithmetic upward and map out a layered repair path.</p>
+<p>Under greedy decoding (<code>temperature = 0</code>), Jiayi Yuan et al. (<a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a>, §4 &amp; Tables 1, 9) held weights, prompts, and RNG seeds fixed across 12 runtime configurations. On BF16 AIME'24, DeepSeek-R1-Distill-Qwen-7B suffered a <strong>9.15 pp accuracy std dev</strong>, diverged on <strong>100% of problems</strong>, and averaged ~<strong>9,000 tokens</strong> in length std dev.</p>
 
 <hr>
 
 <h2 id="en-s1">1. Why Identical Weights Diverge: BF16 Non-Associativity and Three Breakdowns<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
 
-<p>How can identical weights return different logits on the same GPU family? The root cause sits in floating-point arithmetic itself: addition is not associative, so $(a + b) + c$ does not necessarily equal $a + (b + c)$.</p>
+<p>Identical weights return different logits on the same GPU family because IEEE floating-point addition is non-associative: $(a + b) + c \ne a + (b + c)$.</p>
 
-<p>BF16 keeps only 7 mantissa bits. Once a partial sum enters <code>[256, 512)</code>, consecutive representable values sit 2.0 apart—meaning 1 <strong>ULP</strong> (Unit in the Last Place, the spacing between adjacent representable floats at that magnitude) equals 2.0 under round-to-nearest-even.</p>
-
-<p>A small-batch kernel summing left to right computes 256.0 plus 0.9 and rounds down to 256.0, then adds another 0.9 and rounds right back down to 256.0. A large-batch Split-K kernel partitions the matrix inner dimension across parallel threads, sums 0.9 plus 0.9 first into $\mathrm{bf16}(0.9 + 0.9) = 1.796875$ (about 1.80) above the half-ULP midpoint, and rounds 256.0 plus 1.796875 up to 258.0.</p>
+<p>BF16 carries just 7 mantissa bits. Once a partial sum enters <code>[256, 512)</code>, consecutive representable values sit <code>2.0</code> apart (<code>1 ULP = 2.0</code> under round-to-nearest-even). A single-stream kernel adding <code>256.0 + 0.9</code> twice rounds down to <code>256.0</code> both times; a Split-K kernel adds <code>0.9 + 0.9</code> first to <code>1.796875</code>, crosses the half-ULP threshold, and rounds <code>256.0 + 1.796875</code> up to <code>258.0</code>.</p>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -794,31 +735,25 @@ tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
   <figcaption><strong>Figure 1</strong>: Left boxplot shows BF16 greedy AIME'24 accuracy variation across 12 configurations (9.15 pp accuracy std dev and 100% of 7B questions divergent); right panel traces BS=32 vs. BS=8 diverging mid-solution into correct 480 versus incorrect 960 (<a href="https://arxiv.org/abs/2506.09501" target="_blank" rel="noopener">arXiv:2506.09501</a>). (Source: Yuan et al., 2025, Fig. 1)</figcaption>
 </figure>
 
-<p>As Figure 1 shows on the right, a 1–2 ULP nudge at a single tie-break step flips greedy <code>argmax</code> once. One run continues smoothly through <code>&quot;but in a square&quot;</code> to 480 while the other turns toward <code>&quot;Wait, no, hold on&quot;</code> and finishes at 960.</p>
-
-<p>Inside RL policy gradients ($g \propto \rho_t A_t \nabla_\theta \log \pi_\theta^{\text{train}}(y_t \mid s_t)$), that gap silently corrupts the importance-sampling (IS) ratio $\rho_t$. Beyond batch-size Split-K tiling, four non-batch-invariance drift sources recur in production:</p>
+<p>As <strong>Figure 1</strong> shows on the right, a 1–2 ULP nudge flips greedy <code>argmax</code> once and forks the trajectory. Beyond batch-size Split-K tiling, four drift sources recur in production:</p>
 
 <ul>
-  <li><strong><code>Ulysses-SP</code> outliers</strong>: Empirical FlashRL diagnostics show <code>Ulysses-SP</code> sequence parallelism injects the largest probability outliers via <code>reduce-scatter</code> and <code>all-gather</code> communication kernels (see <a href="../distributed-training-frameworks-fsdp2-megatron-nccl/">Production Distributed Training Pitfalls: FSDP2, Megatron-Core, and NCCL Contention</a>).</li>
-  <li><strong>Length-dependent prefix drift</strong>: The <strong>first 4K tokens of a 20K response diverge more</strong> between trainer and sampler than a standalone 4K response, and locking sampler kernels alone fixes only part of the gap.</li>
-  <li><strong>Heterogeneous GPU mismatch</strong>: Mixing rollout and trainer accelerators across <code>A100</code>, <code>H100</code>, <code>H200</code>, <code>H800</code>, or even same-batch <strong><code>H20</code> vs. <code>H200</code></strong> shifts RL curves and breaks bitwise determinism because Tensor Core accumulators, L1/SRAM cache capacities, and accumulation buffers differ.</li>
-  <li><strong>Serving cache and sampling flag traps</strong>: Enabling SGLang's <strong>Radix Tree prefix cache</strong> in RL crashed runs before gradient updates even began (see <a href="../production-serving-engines-vllm-sglang-fp8-kv/">Production Serving Engine Pitfalls: vLLM, SGLang, TensorRT-LLM, and FP8 KV Boundaries</a>); setting <code>temperature = 0</code> without disabling <code>top-p</code> still leaves sampling paths sensitive to boundary ties.</li>
+  <li><strong><code>Ulysses-SP</code> probability outliers</strong>: Sequence parallelism via <code>reduce-scatter</code> and <code>all-gather</code> injects the sharpest <code>logprob</code> outliers in RL diagnostics (see <a href="../distributed-training-frameworks-fsdp2-megatron-nccl/">Distributed Training Frameworks and 5D Parallelism</a>).</li>
+  <li><strong>Length-dependent prefix drift</strong>: The <strong>first 4K tokens of a 20K rollout diverge more</strong> between trainer and sampler than a standalone 4K response, and locking sampler kernels alone only closes part of the gap.</li>
+  <li><strong>Heterogeneous GPU SKUs</strong>: Mixing <code>A100</code>, <code>H100</code>, <code>H200</code>, <code>H800</code>, or even <strong><code>H20</code> vs. <code>H200</code></strong> shifts accumulators and L1/SRAM tiling, bending RL learning curves.</li>
+  <li><strong>Sampling flags &amp; cache traps</strong>: Even with <code>temperature = 0</code>, leaving <code>top-p</code> enabled allows tie-break drift; meanwhile SGLang Radix-cache state bugs can crash RL before any gradient step (see <a href="../production-serving-engines-vllm-sglang-fp8-kv/">Production Serving Engines and Silent Degradation Audits</a>).</li>
 </ul>
 
-<p>First split telemetry into two distinct sources: same-weight <strong>Train-Inference Mismatch (TIM)</strong> tracks $\pi_{\text{old}}/\mu$ between sampler $\mu$ and trainer re-score $\pi_{\text{old}}$ at identical weights, while genuine optimization <strong>Weight Lag</strong> tracks $\pi_\theta/\pi_{\text{old}}$, with single-step same-weight ratio:</p>
+<p>First separate same-weight <strong>Train-Inference Mismatch</strong> <span class="math-paren">($\pi_{\text{old}}/\mu$)</span> from true <strong>Weight Lag</strong> <span class="math-paren">($\pi_\theta/\pi_{\text{old}}$)</span>, and log raw plus clipped $\mathrm{ESS} = (\sum w_i)^2 / \sum w_i^2$ strictly over sampled support and generated tokens (excluding tool-return tokens, returning <code>null</code> if zero):</p>
 
 <p>$$\rho_t = \frac{\pi_\theta^{\text{train}}(y_t \mid s_t)}{\pi_\theta^{\text{infer}}(y_t \mid s_t)} = \exp(\Delta_t), \qquad \Delta_t = \log \pi_\theta^{\text{train}}(y_t \mid s_t) - \log \pi_\theta^{\text{infer}}(y_t \mid s_t)$$</p>
 
-<p>Track both raw and clipped Effective Sample Size $\mathrm{ESS} = (\sum w_i)^2 / \sum w_i^2$ strictly over the sampled support and generated response mask, excluding tool-return tokens and returning <code>null</code> when zero. Also keep two distinctions sharp: token-level IS uses $\rho_t$ per step, whereas sequence-level IS multiplies $\prod_t \rho_t$ across the full response; matching the sampled token's probability alone already sets $\rho_t = 1$, while bitwise parity across engines is a strictly stronger condition.</p>
-
-<p>Yingru Li et al. (<em>Dynamic Vocabulary Pruning</em>, <a href="https://arxiv.org/abs/2512.23087" target="_blank" rel="noopener">arXiv:2512.23087</a>) expanded the Softmax perturbation to first order as $\Delta \log p_i \approx \delta_i - \sum_j p_j \delta_j$. When only a single token $i$ moves ($\delta_j = 0$ for $j \ne i$), this collapses to $(1 - p_i)\delta_i$: frequent head tokens <span class="math-paren">($p \approx 0.9$)</span> cancel most of their own drift, while rare tail tokens <span class="math-paren">($p \ll 1$)</span> absorb nearly all of it. By contrast, a constant shift $\delta_j = c$ across every logit cancels identically even in the tail.</p>
-
-<p>Under non-uniform kernel errors, parallel failure channels open at once in MoE RL, keeping in mind that routers pick experts during the forward pass so a later output-token product $\rho^L$ cannot retroactively flip a router decision. Walk through a failed 4,000-token rollout on 13 × 17 = ?, scored with Reward = -1, generated by vLLM FP8 and re-scored by Megatron BF16:</p>
+<p>Yingru Li et al. (<em>Dynamic Vocabulary Pruning</em>, <a href="https://arxiv.org/abs/2512.23087" target="_blank" rel="noopener">arXiv:2512.23087</a>) expanded Softmax perturbation as $\Delta \log p_i \approx \delta_i - \sum_j p_j \delta_j$: a single-logit nudge spares common head tokens <span class="math-paren">($p \approx 0.9$)</span> while dumping almost full error onto <strong>rare tail tokens</strong> <span class="math-paren">($p \ll 1$)</span>. On a failed 4,000-token <code>13 × 17 = ?</code> rollout (<code>Reward = -1</code>), three parallel failures erupt (note forward router flips cannot be fixed retroactively by output-side $\rho^L$):</p>
 
 <ol>
-  <li>Forward MoE routing flip (E7 vs. E9): At a Top-1 MoE gate ranking FP32 scores before narrowing, where all four numbers round identically to 0.5 in BF16, the sampler computes E7 = 0.5001 and E9 = 0.4999, so expert E7 runs and makes the mistake. Trainer reduction order flips the FP32 gate scores to E7 = 0.4998 and E9 = 0.5002, pushing the negative gradient onto bystander E9 while E7 escapes untouched.</li>
-  <li>Rare-token 100x tail spike: On the output side, if the sampler emits a rare connector like <code>&quot;moreover&quot;</code> at $p_{\text{infer}} = 0.0005$ while the trainer scores $p_{\text{train}} = 0.05$, the single-step ratio spikes to $\rho_t = 100.0$, turning a -1 reward into a 100x gradient spike.</li>
-  <li>Unflagged 4,000-step sequence blow-up: Even without a tail spike, a steady 1% upward skew <span class="math-paren">($\rho_t = 1.01$)</span> over 4,000 tokens compounds to $1.01^{4000} \approx 1.93 \times 10^{17}$, still below the FP32 ceiling of $3.40 \times 10^{38}$ so hardware raises zero <code>NaN</code> or <code>Inf</code> flags while the update explodes.</li>
+  <li>Forward MoE routing flip (E7 vs. E9): At a Top-1 gate ranking FP32 scores before narrowing to BF16 (where all four round to <code>0.5</code>), the sampler gets <code>E7 = 0.5001, E9 = 0.4999</code> and runs <code>E7</code>; trainer reduction flips to <code>E7 = 0.4998, E9 = 0.5002</code>, dumping negative gradient onto innocent bystander <code>E9</code>.</li>
+  <li>Rare-token <code>100×</code> spike: If the sampler picks a rare connector at $p_{\text{infer}} = 0.0005$ while the trainer scores $p_{\text{train}} = 0.05$, $\rho_t = 100.0$ turns a <code>-1</code> penalty into a <code>100×</code> gradient hammer.</li>
+  <li>Unflagged 4,000-step blow-up: A steady <code>1%</code> upward skew <span class="math-paren">($\rho_t = 1.01$)</span> across 4,000 tokens compounds to $1.01^{4000} \approx 1.93 \times 10^{17}$—below FP32's $3.40 \times 10^{38}$ ceiling so hardware raises zero <code>NaN</code> flags while gradients explode.</li>
 </ol>
 
 <figure class="tb-figure tb-paper-fig">
@@ -829,7 +764,7 @@ tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
   <figcaption><strong>Figure 2</strong>: Unprotected REINFORCE Leave-One-Out (RLOO, green) suffers runaway KL divergence around step 400 and AIME25 collapse; RLOO w. TIS (red) still spikes mid-run; pairing DVP with TIS (orange) or MIS (blue) keeps KL near ~0.0005 and climbs past 0.40 (<a href="https://arxiv.org/abs/2512.23087" target="_blank" rel="noopener">arXiv:2512.23087</a>). (Source: Li et al., 2025, Fig. 1)</figcaption>
 </figure>
 
-<p>Figure 2 confirms that cascade empirically. Unprotected REINFORCE Leave-One-Out (RLOO, green) sees train-inference KL shoot past 0.006 around step 400 and AIME25 crash below 0.20; Truncated Importance Sampling (<code>RLOO w. TIS</code>, red) avoids the early crash yet spikes near step 470 around 0.0028 KL; pairing Dynamic Vocabulary Pruning (<code>DVP</code>) with TIS (orange) or Masked Importance Sampling (<code>MIS</code>, blue) keeps KL near 0.0005 while lifting scores past 0.42–0.46. Figure 3 maps this four-stage cascade alongside the four defense tiers unpacked next.</p>
+<p><strong>Figure 2</strong> confirms this cascade: unprotected <code>RLOO</code> (green) crosses <code>0.006</code> KL near step 400, <code>RLOO w. TIS</code> (red) still spikes at step 470, while <code>TIS+DVP</code> and <code>MIS+DVP</code> hold KL near <code>0.0005</code> past <code>0.42–0.46</code>. <strong>Figure 3</strong> summarizes the cascade alongside our four defense tiers.</p>
 
 <figure class="tb-figure">
   <div class="tb-figure-scroll">
@@ -908,13 +843,16 @@ tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
 
 <hr>
 
-<h2 id="en-s2">2. Four Defense Tiers: From TIS/DVP and Routing Replay to Bitwise TII and LLM-42<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+<h2 id="en-s2">2. The Systems-vs-Architecture Debate and the <code>L1–L4</code> Defense Stack<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
 
-<p>Because 0.2-scale log-probability gaps between unaligned Megatron and SGLang stacks routinely derail frontier runs, systems like DeepSeek V4 and MiniMax Forge V2.0 invested in strict kernel alignment. That choice sparked an 18-month debate among RL systems engineers over <strong>TII (Train-Inference Inconsistency)</strong>: one camp insisted on strict bitwise parity, warning that FP4 rollouts magnify drift until fragile off-policy patches lose to unified C++/CUDA engines.</p>
+<p>Over the past 18 months, RL engineers split into two camps over whether <strong>TII</strong> must be cured by strict bitwise infra parity or absorbed by algorithms and QAT:</p>
 
-<p>The other camp pushed back that lock-step kernels constrain dual-form Linear Attention serving, pointed to Kimi's QAT runs, and noted the 5%–20% latency and throughput tax. That cost explains why public chat APIs leave <code>Batch-Invariant</code> mode off while RL, eval, and debugging runs turn it on; both engineering stances are unpacked in the foldout below.</p>
+<ul>
+  <li><strong>Camp A — Strict Bitwise Parity (DeepSeek V4, MiniMax Forge V2.0)</strong>: <em>"If Infra can achieve bitwise parity, why allow them not to?"</em> Once rollouts use <strong>FP4</strong>, small drift explodes; off-policy patches lose to the Bitter Lesson, whereas aligned kernels + large batches win.</li>
+  <li><strong>Camp B — Architecture Flexibility (Kimi QAT, Linear Attention)</strong>: Opposes execution-order locks that constrain dual-form Linear Attention. <code>Batch-Invariant</code> mode costs <strong><code>5%–20%</code></strong> throughput, Kimi's <strong>QAT</strong> holds without <code>KL=0</code>, and critics ask: <em>"Algorithms claim noise robustness yet demand bitwise identity!"</em></li>
+</ul>
 
-<p>Interactive Figure 4 puts two independent sliders, per-token mismatch ratio $\rho$ and sequence length $L$, across unclipped IS, <code>TIS (C=2.0)</code>, and bitwise TII so you can watch how output-token compounding differs from forward-pass router flips before touching kernel code.</p>
+<p>Interactive <strong>Figure 4</strong> lets you vary single-step ratio $\rho$ and chain length $L$ across unclipped <code>IS</code>, <code>TIS (C=2.0)</code>, and bitwise <code>TII</code>:</p>
 
 <figure class="tb-lab rltim-lab-widget" data-lang-lab="en">
       <div class="tb-lab-head">
@@ -950,35 +888,19 @@ tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
       <figcaption><strong>Figure 4</strong>: Observe how even a 1% per-token kernel mismatch explodes exponentially over L=4000 CoT tokens, contrasted with TIS clipping and TII kernel alignment.</figcaption>
     </figure>
 
-<p>Combining both perspectives yields four practical defense tiers separating weight lag from same-weight kernel drift:</p>
+<p>In practice, <strong>pretraining does not need bitwise parity, while debugging and FP4/MoE RL rely on four defense tiers (<code>L1–L4</code>)</strong>:</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
-    <thead><tr><th>Defense Tier</th><th>Representative Methods</th><th>Core Mechanism</th><th>Practical Scope &amp; Caveats</th></tr></thead>
+    <thead><tr><th>Defense Tier</th><th>Representative Methods</th><th>Core Mechanism</th><th>Scope &amp; Measured Cost</th></tr></thead>
     <tbody>
-      <tr><td>L1: Ratio &amp; Vocab Bounds</td><td>TIS / MIS / DVP (2512.23087) / ALP</td><td>Truncate $\min(\rho_t, C)$ (TIS), mask out-of-bounds sequences (MIS), trim tails (DVP), or add learnable layerwise trainer perturbations (ALP)</td><td>TIS <code>logC</code> (<code>2/5/8</code>) is sensitive to <code>INT8</code> vs. <code>BF16</code> rollout dtype; under tool-call OOD returns, token-level IS still collapses without <strong>Seq-IS + MIS</strong>; ALP beats TIS on single-turn math and multi-turn TIR</td></tr>
-      <tr><td>L2: State Replay Bridges</td><td>Routing Replay (R3) &amp; Sampler Replay (2611.41862)</td><td>R3 reuses sampler expert IDs (E7) in trainer forward passes; Sampler Replay ships logits or hidden states</td><td>Score Centering gives the exact gradient of logits-only replay, but full hidden-state replay at 30B+ scale spikes RDMA traffic and clashes with async pools</td></tr>
-      <tr><td>L3: Same-Source Kernels</td><td>TII (<code>slime KL=0</code>, LayerCast, Orbit, TP-Size Invariant)</td><td>Unify FlashAttention-3 (FA3) + DeepGEMM, disable dynamic <code>split-K</code>, lock tile sizes and Ring-AllReduce order, FP32 LM Head; cross-TP parity via <a href="https://arxiv.org/abs/2511.17826" target="_blank" rel="noopener">arXiv:2511.17826</a></td><td>Global Batch-Invariant kernels cost ~5%–20% throughput (Step 5 RL keeps mismatch zero at <code>&lt;10%</code> overhead; MiniMax Forge V2.0 holds <code>44%</code> MFU with bitwise parity at 10k-GPU scale); <code>LLM-42</code> / batch-invariance holds only within fixed TP size</td></tr>
-      <tr><td>L4: Verified Scheduling</td><td>LLM-42 (2601.17768)</td><td>Draft $N$ tokens under dynamic batching, verify in parallel with fixed static shapes</td><td>Still fails run-to-run determinism if underlying GEMMs use <strong>Stream-K</strong> or hidden <code>atomicAdd</code>; does not eliminate drift against a separate Megatron/FSDP trainer</td></tr>
+      <tr><td><strong><code>L1</code> Ratio &amp; Vocab Bounds</strong></td><td><code>TIS</code> / <code>MIS</code> / <code>DVP</code> (<code>2512.23087</code>) / <code>ALP</code></td><td>Truncate $\min(\rho_t, C)$, mask divergent sequences, prune tails (<code>DVP</code>), or perturb trainer hidden states (<code>ALP</code>)</td><td><code>TIS logC</code> (<code>2/5/8</code>) is dtype-sensitive (<code>INT8</code> vs. <code>BF16</code>); OOD tool returns require <strong>Seq-IS + MIS</strong>; <code>ALP</code> beats <code>TIS</code> on math and multi-turn TIR</td></tr>
+      <tr><td><strong><code>L2</code> State Replay Bridges</strong></td><td><code>Routing Replay (R3)</code> &amp; <code>Sampler Replay</code> (<code>2611.41862</code>)</td><td><code>R3</code> reuses sampler expert IDs (<code>E7</code>); <code>Sampler Replay</code> ships logits or hidden states</td><td><code>Score Centering</code> matches logits replay in gradient, while shipping <code>30B+</code> hidden states saturates RDMA bandwidth</td></tr>
+      <tr><td><strong><code>L3</code> Same-Source Kernels</strong></td><td><code>TII</code> (<code>slime KL=0</code>, <code>LayerCast</code>, <code>Orbit</code>, <code>TP-Invariant</code>)</td><td>Unify FA3 + DeepGEMM, disable dynamic <code>split-K</code>, lock tile sizes and Ring-AllReduce, FP32 <code>lm_head</code>; cross-TP via <code>2511.17826</code></td><td>Global Batch-Invariant mode costs <strong><code>5%–20%</code></strong> throughput (Step 5 keeps zero mismatch at <code>&lt;10%</code>; Forge V2.0 holds <code>44%</code> MFU + bitwise parity)</td></tr>
+      <tr><td><strong><code>L4</code> Verified Determinism</strong></td><td><code>LLM-42</code> (<code>2601.17768</code>)</td><td>Draft $N$ tokens dynamically, then verify in parallel with fixed static shapes</td><td>Fails run-to-run determinism if GEMMs use <strong>Stream-K</strong> or hidden <strong><code>atomicAdd</code></strong>; enforces single-engine parity at fixed TP only</td></tr>
     </tbody>
   </table>
 </div>
-
-<h3 id="en-s2-1">2.1 LLM-42 Verified Speculation, Off-Policy Fixes, and High-Lag Async<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
-
-<p>Figure 5 illustrates how LLM-42 dodges the 5%–20% global batch-invariance penalty. Green decoding leaves dynamic batching fully enabled to draft $N$ tokens fast; blue verification checks those $N$ tokens in parallel using fixed static input shapes, restoring determinism without dynamic tiling; and yellow comparison triggers fallback recompute only on rare boundary-flipped tokens.</p>
-
-<p>Note two scope boundaries: LLM-42 locks down deterministic inference at a fixed TP size inside the server—yet even static-shape kernels fail run-to-run determinism if underlying GEMMs rely on <strong>Stream-K</strong> or hidden <strong><code>atomicAdd</code></strong>—and mismatched tensor-parallel degrees (e.g., TP=8 trainer vs. TP=4 sampler) require TP-size invariant determinism (<a href="https://arxiv.org/abs/2511.17826" target="_blank" rel="noopener">arXiv:2511.17826</a>) to close cross-engine <code>logprob</code> gaps.</p>
-
-<p>For fast RL algorithm debugging without rebuilding cluster infra, disabling async alongside <code>torch.use_deterministic_algorithms(True)</code> and <code>FLASH_ATTENTION_DETERMINISTIC=1</code> yields <strong>exact bitwise alignment over 50 global RL steps</strong> even at 20K rollouts with minimal forward slowdown.</p>
-
-<p>Inside L1 and L2, three practical findings govern off-policy stability:</p>
-
-<ul>
-  <li><strong>TIS <code>logC</code> sensitivity and <code>Seq-IS + MIS</code></strong>: In <code>FlashRL</code> (which lifted DAPO to AIME 0.46 in 250 steps), the TIS clipping cap $\log C \in \{2, 5, 8\}$ is sensitive to rollout dtype (<code>INT8</code> vs. <code>BF16</code>). When tool-call environments inject OOD text returns, token-level IS still collapses under gradient bias, forcing teams to switch to <strong>sequence-level IS + Masked-IS (<code>MIS</code>)</strong> and cap tool turns.</li>
-  <li><strong>Adaptive Layerwise Perturbation (<code>ALP</code>)</strong>: <code>ALP</code> injects small learnable perturbations into each trainer hidden state while keeping the inference policy untouched, widening effective policy support to outperform TIS on single-turn math and multi-turn TIR agents.</li>
-  <li><strong><code>Score Centering</code> &amp; <code>R3</code> sweet spot</strong>: Aghajohari et al. (<a href="https://arxiv.org/abs/2611.41862" target="_blank" rel="noopener">arXiv:2611.41862</a>, Theorem 1) proved that $-A\big[\log p_y - \sum_v q_v \log p_v\big]$ equals logit replay via STE, while shipping full hidden states at 30B+ blows up RDMA bandwidth—leaving lightweight R3 routing replay plus single-turn completion with prefix merging (<a href="../rl-policy-recipes-critic-comeback-and-rl-infra/">LLM RL Recipes and Training Infrastructure: GRPO Variants, Critic Comeback, and Async Systems</a>) in the practical sweet spot.</li>
-</ul>
 
 <figure class="tb-figure tb-paper-fig">
   <div class="tb-paper-stage">
@@ -988,68 +910,41 @@ tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
   <figcaption><strong>Figure 5</strong>: LLM-42 couples fast dynamic-batched speculative generation of N tokens with fixed-shape parallel verification, selectively recomputing mismatched steps for strict determinism without re-engineering kernels (<a href="https://arxiv.org/abs/2601.17768" target="_blank" rel="noopener">arXiv:2601.17768</a>). (Source: Gond et al., 2026, Fig. 2)</figcaption>
 </figure>
 
-<p>Two complementary baselines show when TII pays off most. In <code>REINFORCE Zero</code>, once TII zeroes same-weight kernel drift <span class="math-paren">($\mathrm{KL} = 0$)</span>, remaining mismatch comes purely from policy weight lag, letting plain unclipped token-level IS train stably at lag = 64 for 6,000 steps on Qwen3-4B+Python and lift Qwen3-30B-A3B across four benchmarks from 31.29% to 71.55% at 2.40x the step throughput of sync training on 16 GPUs.</p>
-
-<p>Conversely, without strict kernel alignment or sample-level normalization, token-level loss creates a length-weighting skew: in a group of 10 rollouts with one 120-token success (+0.9) and nine 1,200-token failures (-0.1), summed scalar advantage weight totals $9 \times 0.1 \times 1200 = 1080$ on negatives versus $1 \times 0.9 \times 120 = 108$ on the positive, a 10.0x asymmetry.</p>
-
-<p><code>FlashREINFORCE</code> averages inside each trajectory first before averaging across rollouts (<code>Sample-Mean Optimization</code>) and adds a Sequence Trust Region filter, reaching 6,000 updates at lag = 4 (1.5B) and 1,450 updates at lag = 8 (30B), outperforming <strong>DPPO</strong> (divergence-constrained proximal policy optimization) and <code>Score Centering</code>. For how <code>token-RMS</code> scaling interacts with this asymmetry, see <a href="../rlvr-passk-coverage-and-optimal-baselines/">Why RLVR Raises Pass@1 Yet Erodes Pass@k: Coverage Profiles, Optimal Baselines, and 1-Bit Parameter Sparsity</a>.</p>
+<p>For fast <strong>algorithm debugging</strong> without rebuilding cluster infra, disabling async with <code>torch.use_deterministic_algorithms(True)</code> and <code>FLASH_ATTENTION_DETERMINISTIC=1</code> delivers <strong>exact bitwise alignment over 50 global RL steps</strong> (even at 20K rollouts with minimal overhead). Inside <code>L1/L2</code>, <code>arXiv:2611.41862</code> (Theorem 1) proved <code>Score Centering</code> equals logits replay via STE, leaving lightweight <code>R3</code> routing replay plus single-turn prefix merging in the practical sweet spot.</p>
 
 <hr>
 
-<h2 id="en-s3">3. Quantization Alignment, Architectural Edge Cases, and Internal-Medicine Telemetry<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+<h2 id="en-s3">3. Quantization Alignment, Fusion Splits, and Dual-Form Linear Attention<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
 
-<p>Diagnosing RL mismatch on frontier stacks quickly intersects low-precision quantization, non-transformer backbones, and low-level kernel telemetry.</p>
-
-<h3 id="en-s3-1">3.1 FP8/NVFP4 Quantization Alignment and High-Precision Islands<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
-
-<p>First, align <strong>FP8 and NVFP4 quantization</strong> deliberately rather than layering 4-bit inference on top of BF16 training. Quantization rounding injects non-uniform $\delta_j$ perturbations straight into the tail ratio formula. Following the mixed-precision boundaries in <a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/">Anatomy of an Edge Looped MoE: Inkling-2-Mini Internals, NVFP4 Quantization, and FP32/FP64 Islands</a>, production teams either run native NVFP4 end to end or adopt <code>Orbit</code>, freezing FP4 base weights and updating BF16 adapters.</p>
-
-<p>GLM-5.2's serving-aligned RL showed a useful inversion: even when Megatron-vs-SGLang MAE reaches <code>0.1</code> on GLM 750B, pairing a <strong>BF16 trainer with micro-scaled FP8 KV-cache rollouts</strong> improved benchmark scores by acting as implicit QAT for FP8 serving, complemented by <strong>periodic chunk-verify passes to flush drifted KV caches</strong> without putting Megatron in the online inference loop.</p>
-
-<p>Separate <strong><code>lm_head</code> precision rules between SFT and RL</strong>: in SFT, dropping the logits-to-FP32 cast before loss saves substantial VRAM with identical loss curves, whereas <strong>RL (and long-horizon pretraining Fused CE) strictly requires FP32 <code>lm_head</code></strong>.</p>
-
-<p>Keep <code>Gumbel-Max</code> double-log sampling in FP64 with <code>top-p = 0.97</code> truncation (noting FP8 logits already induce an effective <code>~0.002</code> truncation floor) and MoE router sorting in FP32 with router biases frozen during RL, as detailed in <a href="../moe-routing-load-balancing-and-fp32-hygiene/">MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and Fixed Top-K</a>.</p>
-
-<p>On kernel fusion boundaries, the most common HuggingFace-to-engine numerical bug sits at <strong><code>RMSNorm + Residual</code></strong>: mainstream production stacks <strong>split residual addition out of the fused kernel</strong> (keeping the residual stream in FP32 and fusing only RMSNorm itself) and align exact <code>epsilon</code> placement, since slight dtype or <code>eps</code> mismatches yield <code>1e-3</code>-scale drift.</p>
-
-<p>Equally non-negotiable: pass raw integer <code>Token ID</code> arrays straight from sampler to trainer rather than decoding to text and re-tokenizing, since BPE tokenizers break round-trip bijections across whitespace and UTF-8 boundaries.</p>
-
-<h3 id="en-s3-2">3.2 Internal-Medicine Telemetry, Architectural Edge Cases, and Five-Step Triage<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
-
-<p>Second, when KL diverges or reward drops mid-run, pair RL mismatch debugging with <strong>internal-medicine telemetry and silent-kernel audits</strong> before retuning RL hyperparameters. Run same-batch replay and follow the three-tier diagnostic ladder in <a href="../llm-internal-medicine-stability-handbook/">Pretraining Internal Medicine: Scale-Invariant RMS, BF16 Symmetry, and Data Repetition</a>, checking scale-invariant RMS, crest factors, layerwise 4-bit sensitivity scans, and long-CoT validation.</p>
-
-<p>If logprobs still disagree by more than 0.05 on an un-updated checkpoint, run the operator audits in <a href="../silent-kernel-bugs-and-1ulp-verification/">Why Loss Matches for 100 Steps and Diverges at 80B: Silent Kernel Bugs and 1-ULP Verification</a> across <code>RMSNorm + Residual</code> fusion, FP32 <code>Fused Cross-Entropy</code>, <code>FPRev</code>, and <code>TrainCheck</code>, alongside <a href="../autonomous-kernel-agents-and-kernelbench-audit/">Autonomous Kernel Agents and KernelBench Audits: Evolutionary Search and Four Exploits</a>.</p>
-
-<p>For end-of-training radius drift or logit control, cross-check <a href="../trajectory-scaling-laws-and-air-schedules/">When Linear Decay to Zero Saves 60% Compute: Trajectory Scaling Laws, AdamC, and ELR Alignment</a> and <a href="../attention-sinks-qknorm-and-qkclip/">Why Attention Stares at Token Zero and How to Tame Runaway Logits: Attention Sinks, Massive Activations, QK-Norm, and QK-Clip</a> under the <strong>Edge of Stability</strong> minimal-intervention principle.</p>
-
-<p>Three structural edge cases also matter at cluster scale:</p>
+<p>Crossing into <code>FP8</code>/<code>NVFP4</code> quantization and linear-attention hybrids requires locking down four low-level numerical boundaries:</p>
 
 <ul>
-  <li>Dual-form drift in <code>GDN</code> and <code>KDA</code>: Chunkwise parallel training and recurrent decode kernels match only in exact real arithmetic. In <code>flash-linear-attention</code> (<code>fla-org</code>), kernels switch between <code>fused_recurrent</code> and <code>chunked</code> at <strong><code>L &lt;= 64</code></strong> with FP32 <code>recurrent_state</code>; chunked GDN error sits at <strong><code>~3x</code></strong> exact recurrence (BF16 scale), leaving ±5% async reward noise around 0.60 (0.57–0.63) and wider variance past 64K rollouts unless $\alpha_t$ and <code>LM Head</code> stay high-precision.</li>
-  <li>Implicit fixed-point loops (<code>loop-16+</code>): Forward solving costs ~4x compute, well above a ~1.5x training budget ceiling. Teams must separate strict on-policy state snapshots that replace trainer forward passes from off-policy warm-starting of the fixed-point solver, rather than assuming micro-batch reuse compensates for skipped solver steps.</li>
-  <li>100B-token sync tails and semi-async overlap: Across $10^8$ rollouts on $10^4$ workers, a single 100x slow straggler adds only ~1% to ideal makespan, yet memory limits, critical batch size, and fixed worker counts still push real clusters toward semi-async overlap like <strong><code>Forge V2.0</code></strong> (hitting <code>44%</code> MFU with bitwise parity at 10k-GPU scale, with parallel resharding taking <code>5–10 s</code>) and <code>ThunderSyncRL</code>, which cuts 49.5% idle wait for a 1.9x speedup, backed by <code>GPPO</code> and <code>k3_full_grad</code>.</li>
+  <li><strong>FP8 / NVFP4 alignment and <code>Orbit</code></strong>: 4-bit inference on BF16 training spikes tail ratios; run native <code>NVFP4</code> (see <a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/">Anatomy of an Edge Looped MoE</a>) or <code>Orbit</code> (freeze FP4, train BF16 adapters). For GLM-5.2 FP8 KV implicit QAT, see <a href="../production-serving-engines-vllm-sglang-fp8-kv/">Production Serving Engines</a>.</li>
+  <li><strong><code>lm_head</code> precision split (SFT vs. RL)</strong>: Dropping logits-to-FP32 saves SFT VRAM with identical loss; in <strong>RL, keep <code>lm_head</code> FP32</strong>, hold <code>Gumbel-Max</code> in FP64 with <code>top-p = 0.97</code>, and ship raw integer <code>Token ID</code> arrays without re-tokenization.</li>
+  <li><strong>Splitting <code>RMSNorm + Residual</code> fusion</strong>: A classic HF-to-engine numerical bug hides inside fused norms—<strong>split residual addition out of fused <code>RMSNorm</code></strong> (residuals in FP32) and align <code>epsilon</code> placement to block <strong><code>1e-3</code> drift</strong>, while freezing RL MoE biases in FP32.</li>
+  <li><strong>Dual-form <code>GDN</code>/<code>KDA</code> (<code>L &lt;= 64</code>) &amp; <code>64K+</code> guards</strong>: Chunkwise vs. recurrent kernels diverge slightly in BF16 (<code>flash-linear-attention</code> switches at <code>L &lt;= 64</code> with FP32 state; ~<code>3×</code> step error). Async reward jitter stays within ±5% under 64K; keep $\alpha_t$ and <code>lm_head</code> high-precision past <code>64K+</code>.</li>
 </ul>
 
-<p>Walk through this five-step diagnostic checklist in order before rewriting CUDA kernels:</p>
+<p>Walk through this <strong><code>L1–L4</code> five-step engineering checklist</strong> before rewriting CUDA kernels:</p>
 
 <div class="tb-table-wrap">
   <table class="tb-table">
     <thead><tr><th>Step</th><th>Check Item</th><th>Action &amp; Defect Prevented</th></tr></thead>
     <tbody>
-      <tr><td>1</td><td>Raw Token IDs &amp; Sampler Flags</td><td>Ship integer <code>Token ID</code> arrays directly (never re-tokenize); disable <code>top-p</code> when <code>temp=0</code> and isolate Radix cache during triage</td></tr>
-      <tr><td>2</td><td>Support, Heads &amp; Dual ESS</td><td>Match <code>top-p = 0.97</code> and <code>keep-sample-mask</code>; keep RL <code>LM Head</code> FP32 and <code>Gumbel</code> FP64; split $\pi_{\text{old}}/\mu$ vs. $\pi_\theta/\pi_{\text{old}}$ and log masked <code>ESS</code></td></tr>
-      <tr><td>3</td><td>Router &amp; Sequence Normalization</td><td>Freeze RL MoE router biases with R3 index replay; pair <code>Sample-Mean</code> with <code>Seq-IS</code>/<code>MIS</code> to block 10x failure skew and OOD spikes</td></tr>
-      <tr><td>4</td><td>Fusion, SP &amp; Hardware Parity</td><td><strong>Split residual add out of fused RMSNorm</strong> and match <code>eps</code> (<code>1e-3</code> drift); unify GPU SKUs and align <code>Ulysses-SP</code> / FP4 bases</td></tr>
-      <tr><td>5</td><td>Same-Source Kernels</td><td>Run the 50-step deterministic debug combo first; scale to <code>TII (KL=0)</code> (Step 5 <code>&lt;10%</code>, Forge V2.0 <code>44%</code> MFU) or <code>LLM-42</code></td></tr>
+      <tr><td><strong>1 (Zero Cost)</strong></td><td>Raw Token IDs &amp; Sampler Flags</td><td>Pass integer <code>Token ID</code> arrays directly; disable <code>top-p</code> at <code>temp=0</code> and isolate Radix cache during triage</td></tr>
+      <tr><td><strong>2 (Support &amp; Heads)</strong></td><td>Masking, Heads &amp; Dual ESS</td><td>Match <code>top-p = 0.97</code> + <code>keep-sample-mask</code>; lock RL <code>lm_head</code> FP32 / <code>Gumbel</code> FP64; split $\pi_{\text{old}}/\mu$ vs. $\pi_\theta/\pi_{\text{old}}$ and log masked <code>ESS</code></td></tr>
+      <tr><td><strong>3 (<code>L1–L2</code> Bridges)</strong></td><td>Router &amp; Sequence Normalization</td><td>Freeze RL MoE biases + <code>R3</code> index replay; pair <code>Sample-Mean</code> with <code>Seq-IS</code>/<code>MIS</code> or <code>ALP</code> to stop tail skew</td></tr>
+      <tr><td><strong>4 (Fusion &amp; SKUs)</strong></td><td><code>RMSNorm</code> Split &amp; Hardware Parity</td><td><strong>Split residual add out of fused <code>RMSNorm</code></strong> and match <code>eps</code> (<code>1e-3</code> drift); unify GPU SKUs and align <code>Ulysses-SP</code>/FP4 bases</td></tr>
+      <tr><td><strong>5 (<code>L3–L4</code> Parity)</strong></td><td>50-Step Debug &amp; Same-Source Kernels</td><td>Verify 50-step deterministic debug combo first; scale to <code>TII (KL=0)</code> (<code>&lt;10%</code> budget) or <code>LLM-42</code></td></tr>
     </tbody>
   </table>
 </div>
 
 <hr>
 
-<h2 id="en-s4">4. Reproducing Every Number in 30 Lines of Python<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+<h2 id="en-s4">4. Reproducing These Numbers in Python<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
 
-<p>This standalone script checks all five numeric claims directly: BF16 round-to-nearest-even associativity across 256.0 vs. 258.0 and tie 1.01171875 rounding to 1.015625, the 100x rare-token IS spike, $1.01^{4000} = 1.93 \times 10^{17}$ remaining finite in FP32, <code>FlashREINFORCE</code>'s 10.0x token-level negative bias vs. 1.0x sample-mean parity, and the 1% 100B-token sync tail arithmetic.</p>
+<p>This standalone <code>python3</code> script reproduces BF16 RTNE non-associativity (<code>256.0</code> vs. <code>258.0</code> and tie <code>1.01171875 -&gt; 1.015625</code>), the <code>100×</code> rare-token IS spike, $1.01^{4000} = 1.93 \times 10^{17}$ staying finite in FP32 without raising <code>NaN</code>, and <code>FlashREINFORCE</code>'s <code>10.0×</code> token-level negative mass skew vs. <code>1.0×</code> sample-mean parity.</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
@@ -1078,25 +973,17 @@ t_pos, t_neg = <span class="tok-num">120.0</span>, <span class="tok-num">1200.0<
 grad_neg = <span class="tok-num">9</span> * <span class="tok-bi">abs</span>(-<span class="tok-num">0.1</span>) * t_neg
 grad_pos = <span class="tok-num">1</span> * <span class="tok-num">0.9</span> * t_pos
 <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Adv mass neg/pos = {grad_neg / grad_pos:.1f}x &quot;</span>
-      f<span class="tok-str">&quot;(vs 1.0x sample-mean)&quot;</span>)
-
-rollouts, workers = <span class="tok-num">1e8</span>, <span class="tok-num">1e4</span>
-per_worker_work = (rollouts / workers) * <span class="tok-num">100.0</span>
-tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;100B-tok sync tail overhead ~ {tail_overhead:.1%}&quot;</span>)</code></pre>
+      f<span class="tok-str">&quot;(vs 1.0x sample-mean)&quot;</span>)</code></pre>
 </div>
 
 <details class="tb-details">
-  <summary><span class="tb-details-title">Edge Conditions, Engineering Positions &amp; Linear-Attention Equations</span></summary>
+  <summary><span class="tb-details-title">Edge Conditions and Dual-Form Linear Attention Equations</span></summary>
   <div class="tb-details-body">
-<p><strong>Engineering positions (strict parity)</strong>: Two contrasting engineering philosophies frame the train-inference consistency tradeoff. Strict-parity advocates (exemplified by stacks such as DeepSeek V4) argue that whenever the serving and training infrastructure can eliminate avoidable kernel drift, leaving unaligned numerical noise in the loop creates unnecessary risk—particularly once FP4 rollouts amplify small divergences into unstable policy updates.</p>
-<p><strong>Engineering positions (systems-pragmatic)</strong>: The opposing systems-pragmatic view points out that RL algorithms already rely on stochastic sampling and noisy gradient estimates, so paying a 5%–20% <code>Batch-Invariant</code> throughput penalty for strict bitwise identity is not always justified when methods such as Kimi's QAT runs and bounded mismatch controls maintain stable convergence without strict <code>KL=0</code>.</p>
-<p><strong><code>DVP</code>, <code>LayerCast</code>, <code>LLM-42</code>, &amp; scalar advantage scope</strong>: <code>DVP</code> (arXiv:2512.23087, §5/App. A) applies per-engine min-p renormalization, distinct from replaying a <code>keep-sample-mask</code> under <code>top-p</code>/<code>top-k</code>. <code>LayerCast</code> (per-layer FP32 upcasting) leaves fusion unverified across engines; <code>LLM-42</code> (arXiv:2601.17768) ensures dynamic-batch determinism at fixed TP, not across TP sizes or separate trainers. Section 2's 10.0x <code>FlashREINFORCE</code> figure reflects scalar advantage mass rather than realized $\nabla_\theta \log \pi$ norms.</p>
-<p><strong>Dual-form <code>GDN</code> &amp; <code>KDA</code> equations</strong>: Exact real-valued chunkwise and recurrent forms diverge slightly under BF16 accumulation. In $d_v \times d_k$ layout, scalar-decay <code>GDN</code> and key-diagonal <code>KDA</code> (Kimi Linear, Eq. 1) satisfy:</p>
+<p><strong><code>DVP</code> vs. <code>keep-sample-mask</code></strong>: <code>Dynamic Vocabulary Pruning</code> (arXiv:2512.23087, §5 / App. A) performs independent min-p pruning and probability renormalization on both engines, whereas replaying a <code>keep-sample-mask</code> under <code>top-p</code>/<code>top-k</code> prevents the trainer from computing gradients on tokens truncated during rollout.</p>
+<p><strong><code>LayerCast</code> and <code>LLM-42</code> boundaries</strong>: <code>LayerCast</code> upcasts layers to FP32 locally without auditing cross-engine fusion parity; <code>LLM-42</code> (arXiv:2601.17768) enforces intra-engine determinism across dynamic batches at fixed TP, not cross-TP or cross-framework parity.</p>
+<p><strong>Dual-form <code>GDN</code> &amp; <code>KDA</code> equations</strong>: In $d_v \times d_k$ layout, scalar-decay <code>GDN</code> and key-diagonal <code>KDA</code> (Kimi Linear, Eq. 1) satisfy:</p>
 <p>$$S_t^{\text{GDN}} = \alpha_t S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top, \qquad S_t^{\text{KDA}} = S_{t-1}\mathrm{Diag}(\alpha_t)(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$$</p>
-<p>Empirical ~5% jitter below 64K does not guarantee a ±5% cap past 64K even with FP32 <code>LM Head</code> and $\alpha_t$.</p>
-<p><strong>RL telemetry &amp; stability hygiene</strong>: Track <code>rollout_train_kl</code>, $\pi_{\text{old}}/\mu$ vs. $\pi_\theta/\pi_{\text{old}}$, response-masked <code>ESS</code>, <code>max_prob_diff</code>, <code>ppl_ratio</code>, and <code>RouterReplayBuffer</code>; keep <code>LM Head</code>, <code>Gumbel FP64</code>, and norms out of 4-bit paths, and fix numerical bias rather than masking it with heavy <code>Sandwich Norm</code>.</p>
-<p><strong><code>GPPO</code>, <code>k3_full_grad</code>, &amp; 30B+ <code>Sampler Replay</code></strong>: <code>GPPO</code> (<a href="https://arxiv.org/abs/2508.07629" target="_blank" rel="noopener">arXiv:2508.07629</a>) keeps bounded gradients past PPO clip bounds; <code>k3_full_grad</code> (arXiv:2512.21852) removes $k_3$ reverse-KL bias; <code>Sampler Replay</code> (arXiv:2611.41862) is tested up to 30B, with 30B+ objections rooted in RDMA/async buffer overhead.</p>
+<p>Exact real-valued chunkwise and recurrent forms diverge slightly under BF16 accumulation, motivating high-precision $\alpha_t$ and <code>lm_head</code> past <code>64K</code> tokens.</p>
   </div>
 </details>
 
@@ -1112,31 +999,25 @@ tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
   <li>Thinking Machines Lab, <a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/" target="_blank" rel="noopener"><em>Defeating Nondeterminism in LLM Inference</em></a> (2025).</li>
   <li>Ziyang Zhang, Xinheng Ding, and Jiayi Yuan, <em>Deterministic Inference across Tensor Parallel Sizes That Eliminates Training-Inference Mismatch</em>, <a href="https://arxiv.org/abs/2511.17826" target="_blank" rel="noopener">arXiv:2511.17826</a> (2025).</li>
   <li><code>THUDM/slime</code> <a href="https://github.com/THUDM/slime/tree/main/examples/true_on_policy" target="_blank" rel="noopener"><code>true_on_policy</code></a> (<code>KL=0</code> Alignment) &amp; <code>hijkzzz/REINFORCE-Zero</code> (<a href="https://github.com/hijkzzz/REINFORCE-Zero" target="_blank" rel="noopener">GitHub</a>) (2026).</li>
-  <li><a href="https://www.researchgate.net/publication/414274571_FlashREINFORCE_FLASHREINFORCE_CRITIC-FREE_SINGLE-ROLLOUT_ASYNCHRONOUS_RL_FOR_AGENTIC_LANGUAGE_MODELS" target="_blank" rel="noopener"><em>FlashREINFORCE: Critic-Free Single-Rollout Asynchronous RL for Agentic Language Models</em></a> (2026) &amp; Hangoo Kang, <a href="https://x.com/hangoo_kang/status/2108068008837173590" target="_blank" rel="noopener"><em>ThunderSyncRL</em></a> (COLM 2026).</li>
-  <li>Zhenpeng Su, Leiyu Pan, Xue Bai et al., <em>Klear-Reasoner: Advancing Reasoning Capability via Gradient-Preserving Clipping Policy Optimization (<code>GPPO</code>)</em>, <a href="https://arxiv.org/abs/2508.07629" target="_blank" rel="noopener">arXiv:2508.07629</a> (2025).</li>
-  <li>SphereLab, <em>Orbit: Stable and Efficient Reinforcement Learning for Trillion-Parameter LLMs</em> (<code>FP4 + BF16 OFT Adapter Alignment</code>, 2026).</li>
-  <li>MiniMax, <em>Forge V2.0: Bitwise-Consistent Agent RL &amp; <code>LayerCast</code> Technical Notes</em> (2026).</li>
-  <li>Vedant Shah et al., <em>A Comedy of Estimators: On KL Regularization in RL Training of LLMs (<code>k3_full_grad</code>)</em>, <a href="https://arxiv.org/abs/2512.21852" target="_blank" rel="noopener">arXiv:2512.21852</a> (2025).</li>
+  <li>SphereLab, <em>Orbit: Stable and Efficient Reinforcement Learning for Trillion-Parameter LLMs</em> (<code>FP4 + BF16 OFT Adapter Alignment</code>, 2026) &amp; MiniMax, <em>Forge V2.0: Bitwise-Consistent Agent RL &amp; <code>LayerCast</code> Technical Notes</em> (2026).</li>
 </ol>
   </article>
 
-  
-  
+  <nav class="doc-pager" aria-label="Kernels, Distributed Systems &amp; Numerical Hygiene" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../../"><span class="doc-pager-dir">← Track Overview</span><span class="doc-pager-title">Kernels, Distributed Systems &amp; Numerical Hygiene</span></a>
+    <a class="doc-pager-card is-next" href="../llm-internal-medicine-stability-handbook/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="分布式系统、Kernel 与数值卫生" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../../?lang=zh"><span class="doc-pager-dir">← 专题目录</span><span class="doc-pager-title">分布式系统、Kernel 与数值卫生</span></a>
+    <a class="doc-pager-card is-next" href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">大模型预训练「修内科」与稳中带不稳边界</span></a>
+  </nav>
 
-  <section class="bibtex-box" aria-label="Citation">
-    <div class="bibtex-head">
-      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
-      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
-      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
-    </div>
-    <pre><code>@misc{liu2026rltraininferencemi,
-  title  = {{Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment}},
-  author = {Feiyang Liu},
-  year   = {2026},
-  month  = {dec},
-  url    = {https://zaychikliu.github.io/blog/2026/rl-train-inference-mismatch-bitwise-tii/}
-}</code></pre>
-  </section>
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
 
   <footer class="foot">
     <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
@@ -1146,7 +1027,7 @@ tail_overhead = <span class="tok-num">1e4</span> / per_worker_work
   (function () {
     var titles = { zh: 'RL 训推不一致排查手册：从同权重漂移、IS 爆炸到逐比特对齐', en: 'Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment' };
     var pills = { zh: '训练稳态与 RL', en: 'Training & RL' };
-    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Training%20%26%20RL&lang=zh', en: '../../?cat=llm-arch&topic=Training%20%26%20RL' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Training%20%26%20RL&lang=zh', en: '../../?cat=handbook&topic=Training%20%26%20RL' };
     function show(lang, persist) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

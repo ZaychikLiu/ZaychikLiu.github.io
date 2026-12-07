@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
   <title>Why Google TPUs Excel at Linear Attention Yet Wrestle with Dynamic MoE and RL: 128 MiB VMEM, Ragged Paged Attention, and XLA · Feiyang Liu</title>
   <meta name="description" content="Google TPU v5e/v5p/v6e and TPU7x Ironwood 128 MiB VMEM workshop vs. GPU SMs, Gemini ICI serving economics, Ragged Paged Attention, XLA MoE/RL limits, and JAXBench.">
   <meta name="author" content="Feiyang Liu">
@@ -41,274 +41,330 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Google TPUs Excel at Linear Attention Yet Wrestle with Dynamic MoE and RL: 128 MiB VMEM, Ragged Paged Attention, and XLA", "alternativeHeadline": "Google TPU 为什么适合线性注意力、却屡屡卡在动态 MoE 与 RL：128 MiB 片上空间、Ragged Paged Attention 与 XLA", "description": "Contrasting Google TPU's 128 MiB on-chip VMEM workshop against 132 tiny GPU SMs to explain why Pallas FLAT outperforms H100 by ~3x on GLA fwd+bwd, distinguishing Ragged Paged Attention occupied token slots (41.4% to 82.8%) from measured 86% decode bandwidth and ~73% non-causal / ~63% causal prefill MFU on the half-chip effective peak at d_k=128 (~36.5% of full-chip peak), unpacking XLA's static-graph friction on fine-grained MoE and RL, and examining JAXBench's 50-task kernel loop.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/google-tpu-vmem-pallas-rpa-and-xla/"}, "image": ["https://zaychikliu.github.io/assets/img/og/google-tpu-vmem-pallas-rpa-and-xla.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Google TPU", "Pallas", "XLA", "Ragged Paged Attention", "JAXBench"]}</script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Google TPUs Excel at Linear Attention Yet Wrestle with Dynamic MoE and RL: 128 MiB VMEM, Ragged Paged Attention, and XLA", "alternativeHeadline": "Google TPU 为什么适合线性注意力、却屡屡卡在动态 MoE 与 RL：128 MiB 片上空间、Ragged Paged Attention 与 XLA", "description": "Contrasting TPU's 128 MiB VMEM workshop against 132 GPU SMs to explain Pallas FLAT's ~3x GLA speedup, Ragged Paged Attention on 128x128 MXU tiles, XLA friction on dynamic MoE/RL, and JAXBench's 50-task loop.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/google-tpu-vmem-pallas-rpa-and-xla/"}, "image": ["https://zaychikliu.github.io/assets/img/og/google-tpu-vmem-pallas-rpa-and-xla.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Google TPU", "Pallas", "XLA", "Ragged Paged Attention", "JAXBench"]}</script>
 </head>
 <body class="is-guide-page">
 <aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
   <div class="doc-nav-head">
     <a class="doc-nav-home" href="../../">← Blog Home</a>
-    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
   </div>
   <div class="doc-nav-title">LLM Architecture Handbook</div>
   <div class="doc-nav-scroll">
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Transformer Primitives &amp; Depth Residuals</div>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
         <ul>
-        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">NoPE, Short Conv, GDN &amp; KDA 3:1 Hybrids</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, QK-Norm &amp; QK-Clip</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">External Memory, KV Compression &amp; Context Offload</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">KV Eviction, KIVI Asymmetric Quant &amp; Compression</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Looped Depth, Folded MoE &amp; Latent Theory</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
         <ul>
-        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Cross-Loop Beacons &amp; NVFP4 Outlier Collapse</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops &amp; Free Pause Tokens</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Sparse MoE Engineering &amp; Low-Bit Quantization</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">MoE WGMMA Tile Padding &amp; DDR5 Offload</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">MoE Quantization: NVFP4, MXFP8 &amp; SR Pitfalls</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; SlimQwen Pruning</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Architecture Field Guide: Dense Floors &amp; SFT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Inference Architecture &amp; Production Serving Engines</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
         <ul>
-        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix Cache Illusion &amp; PD/AFD/EPD</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">vLLM, SGLang, TRT-LLM, FP8 KV &amp; MLA Prefill</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">AI Silicon, Clusters &amp; Compute Economics</div>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li class="is-active"><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li class="is-active"><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Kernels, Distributed Systems &amp; Numerical Hygiene</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; RMS Diagnostics</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs &amp; 1-ULP Verification</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; KernelBench Audits</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: FSDP2, Megatron &amp; NCCL Contention</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch Decay &amp; Eval Drift</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">Post-Training, RL, SFT &amp; Model Merging</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
         <ul>
-        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Soft-MTP</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes, Critic Comeback &amp; Async Infra</span><span class="hb-badge is-live">Guide</span></a></li>
-        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA, SFT Hygiene, Model Merging &amp; KITE Upcycling</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
         </ul>
-      </div>
+      </details>
   </div>
-  <div class="doc-nav-foot"><a href="../../">All 62 Architecture Posts →</a></div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
 </aside>
 <aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
   <div class="doc-nav-head">
     <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
-    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
   </div>
   <div class="doc-nav-title">LLM 架构手册</div>
   <div class="doc-nav-scroll">
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">基础模块与纵深残差</div>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
         <ul>
-        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">注意力、RoPE、线性混合与稀疏检索</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">从 NoPE 到 GDN/KDA 为何走向 3:1 混合</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、QK-Norm 与 QK-Clip</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">外部记忆、KV 压缩与持续学习</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐、KIVI 非对称量化与上下文压缩</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">循环深度、折叠架构与潜空间理论</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
         <ul>
-        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">循环跨轮信号灯与 NVFP4 离群坍缩</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">循环固定点收敛与 Free-Pause 独立思考流</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">稀疏 MoE 实战与低比特量化</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡演进与 QB/Loss-Free 选型</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">MoE 算子 Padding、WGMMA 对齐与 DDR5 卸载</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">MoE 混合精度量化：NVFP4、MXFP8 与 SR 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 SlimQwen 剪枝</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、重复过拟合与微调</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">推理系统架构与生产引擎</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
         <ul>
-        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与 PD/AFD/EPD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎踩坑：vLLM、SGLang、FP8 KV 与 MLA 增量 Prefill</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">AI 芯片、集群物理与算力经济学</div>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
         <ul>
-        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li class="is-active"><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li class="is-active"><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">分布式系统、Kernel 与数值卫生</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与 RMS 诊断</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug 与 1-ULP 精度验证</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与 KernelBench 反作弊审计</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型：FSDP2、Megatron、NCCL SM 争用与 GC 停顿</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">预训练缩放、分词器、优化器与评测</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
         <ul>
-        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据配比、多轮衰减与评估失效</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
         </ul>
-      </div>
-      <div class="doc-nav-group">
-        <div class="doc-nav-group-title">后训练、强化学习与模型合并</div>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
         <ul>
-        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与 Soft-MTP</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 配方、Critic 回归与长程异步调度</span><span class="hb-badge is-live">精讲</span></a></li>
-        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA、SFT 卫生、模型合并与 KITE Upcycling</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
         </ul>
-      </div>
+      </details>
   </div>
-  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 62 篇长文目录 →</a></div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
 </aside>
 <main class="page">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
 
   <header class="post-head">
     <div class="post-head-top">
-      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Hardware%20%26%20Compute">Hardware &amp; Compute</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Hardware%20%26%20Compute">Hardware &amp; Compute</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
       <div class="lang-switch" role="group" aria-label="Article language">
         <button type="button" data-lang="en" aria-pressed="true">English</button>
         <button type="button" data-lang="zh" aria-pressed="false">中文</button>
       </div>
     </div>
     <h1 id="post-title">Why Google TPUs Excel at Linear Attention Yet Wrestle with Dynamic MoE and RL: 128 MiB VMEM, Ragged Paged Attention, and XLA</h1>
-    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="15 min read" data-read-zh="约 17 分钟"><time datetime="2026-12-06">6 December 2026</time> · Updated Dec 7, 2026 · 15 min read</p>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="16 min read" data-read-zh="约 17 分钟"><time datetime="2026-12-06">6 December 2026</time> · Updated Dec 7, 2026 · 16 min read</p>
     <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Google%20TPU" data-tag="Google TPU">#Google TPU</a> <a class="post-tag-pill" href="../../?tag=Pallas" data-tag="Pallas">#Pallas</a> <a class="post-tag-pill" href="../../?tag=XLA" data-tag="XLA">#XLA</a> <a class="post-tag-pill" href="../../?tag=Ragged%20Paged%20Attention" data-tag="Ragged Paged Attention">#Ragged Paged Attention</a> <a class="post-tag-pill" href="../../?tag=JAXBench" data-tag="JAXBench">#JAXBench</a></div>
     <aside class="tldr-card" lang="en" data-lang-content="en">
     <div class="tldr-head">Key Takeaways (TL;DR)</div>
     <ul>
       <li>TPU v5e/v6e expose 128 MiB VMEM/core (v5p/7x give 64 MiB/core, 128 MiB/chip)—287-575x H100 SMEM—letting Pallas FLAT outrun H100 ~3x on GLA and backing Gemini's high-active-param ICI serving economics.</li>
       <li>Ragged Paged Attention fuses scatter/gather into packed MXU tiles (82.8% vs 41.4% occupied slots, 86% decode BW; ~73% non-causal / ~63% causal half-chip MFU) across 6,144/8,960/18,432-chip ICI topologies.</li>
-      <li>Static XLA compilation penalizes dynamic fine-grained MoEs and async variable-length RL, while scarce public JAX/Pallas code degrades coding agents vs. CUDA/Triton and motivates JAXBench's 50-task suite.</li>
+      <li>Static shapes and slow XLA compiles fight dynamic MoEs, async RL, and ad-hoc coding-agent workarounds (contrasting the stabilized GSPMD porting report), motivating JAXBench's 50-task suite.</li>
     </ul>
   </aside>
     <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
@@ -316,7 +372,7 @@
     <ul>
       <li>TPU v5e/v6e 每核独占 128 MiB VMEM（v5p/7x 每核 64 MiB、全芯 128 MiB），相对 H100 228 KiB SMEM 高出 ~287–575x，叠加 3D Torus ICI 支撑 Pallas FLAT 跑 GLA 反超 H100 约 3x 与 Gemini 大激活参数定价。</li>
       <li>Ragged Paged Attention 通过 Pallas 融合规整 128x128 / 256x256 MXU 瓦片与 VMEM swizzle（词元槽位占用率 82.8% 对 41.4%，86% 解码带宽），并拆解 6,144/8,960/18,432 芯片 ICI 互联边界。</li>
-      <li>XLA 静态形状编译在 1024-choose-16 动态 MoE 与变长异步 RL 上惩罚显著，且公开 JAX/Pallas 语料稀疏让编码代理成功率低于 CUDA/Triton，直接催生 JAXBench 50 项评测集。</li>
+      <li>XLA 静态编译在动态 MoE 与变长 RL 上摩擦显著，且静态形状限制叠加分钟级编译拖慢编码代理试错（对比 PyTorch/XLA 2.9 GSPMD 零修改移植实践），直接催生 JAXBench 50 项评测集。</li>
     </ul>
   </aside>
   </header>
@@ -577,6 +633,8 @@
 
 <p>更棘手的是隐蔽的失效时机：像 Cambrian 这类训练有时能完整跑完一轮训练循环，团队事后查验才发现底层指标早已静默塌缩。雪上加霜的是 <code>torch-xla</code> 桥接生态曾长期缺失原生 SDPA（标准缩放点积注意力）、容易遭遇难排查的静默精度错误，以及由动态分支触发的图撕裂（哪怕写出一句 <code>if route_count &gt; cap:</code> 都会劈碎计算图）。</p>
 
+<p>工程体感上还有一层很现实的开发者摩擦：虽然一旦把静态 <code>GSPMD</code> 分片、纯 MXU 矩阵算子与 Pallas Splash Attention 彻底调顺，TPU 的单位成本与吞吐极强——例如单进程 <code>PyTorch/XLA 2.9 GSPMD</code> 配合纯 MXU 算子在 <code>tpu-v6e-64</code> 上曾将 <code>NanoChat 1.4B</code> 跑至 <strong><code>200.25 ms/step</code> / <code>1.31M tok/s</code></strong>——但在日常内核开发里，TPU 生态用户基数小、隐性坑多，静态形状限制叠加动辄分钟级的 XLA 编译周期，让 Coding Agent 很难像在 CUDA 上那样随手改写 kernel 绕过问题、快速试错。</p>
+
 <div class="tb-callout is-warn">
   <span class="tb-callout-label">边界注意</span>
   <p><strong>多平台路由现实 vs 外部未证实观测边界</strong></p>
@@ -616,29 +674,37 @@
 
 <p>当然，人机边界依然清晰：AI Agent 已能在规则稠密算子上大幅迫近专家手写水平，但一旦碰上多芯 ICI 集体通信死锁、VMEM 跨库异步屏障竞争或 1-ULP 舍入隐性偏差，仍需要资深人类系统工程师最后把关。</p>
 
-<p>下面这段独立可运行的 Python 脚本定量核验了三个核心指标：TPU VMEM（v5e/v6e 单核 128 MiB、v5p/7x 单核 64 MiB）相对 H100 228 KiB SMEM 的容量倍差（574.9× 与 287.4×），以及 16 头 FP32 GLA/TTT 总状态 1.00 MiB（16 × 64 KiB）占片上容量的比例。</p>
-
-<p>脚本同时比对 [17, 130, 65] 变长请求逐条补齐（41.4%）与理想拼接打包（82.8%）的词元槽位占用率——该算术仅核对槽位占用，不含注意力计算与 MXU 实测：</p>
+<p>下面这段独立可运行的 Python 脚本不再只算静态倍数，而是直接模拟 <code>d_k = 128, B_kv = 512</code> 下 VMEM 双缓冲注意力分块（BF16 双缓冲 K/V + Q 与 FP32 分数/输出累加器）随 <code>B_q = 32..512</code> 扩张的片上容量占比与算术强度跃升，并核对 16 头 FP32 GLA/TTT 状态（<code>1.00 MiB</code>）与 <code>[17, 130, 65]</code> 词元槽位占用率（该算术仅核对分块容量与槽位，不含真实硬件实测）：</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
   <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
 
-smem_mib = <span class="tok-num">228.0</span> / <span class="tok-num">1024.0</span>
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;v5e/v6e 128MiB={128/smem_mib:.1f}x, &quot;</span>
-      f<span class="tok-str">&quot;v5p/7x 64MiB={64/smem_mib:.1f}x H100 SMEM&quot;</span>)
+d_k, b_kv = <span class="tok-num">128</span>, <span class="tok-num">512</span>
+smem_kib, vmem_mib = <span class="tok-num">228.0</span>, <span class="tok-num">64.0</span>
+<span class="tok-kw">for</span> b_q <span class="tok-kw">in</span> (<span class="tok-num">32</span>, <span class="tok-num">64</span>, <span class="tok-num">128</span>, <span class="tok-num">256</span>, <span class="tok-num">512</span>):
+    <span class="tok-com"># Double-buffered BF16 K/V + BF16 Q + FP32 (scores + O)</span>
+    kv_buf = <span class="tok-num">2</span> * <span class="tok-num">2</span> * b_kv * d_k * <span class="tok-num">2</span>
+    qo_buf = b_q * d_k * (<span class="tok-num">2</span> + <span class="tok-num">4</span>) + b_q * b_kv * <span class="tok-num">4</span>
+    tot_kib = (kv_buf + qo_buf) / <span class="tok-num">1024.0</span>
+    flops = <span class="tok-num">4</span> * b_q * b_kv * d_k
+    hbm_b = <span class="tok-num">4</span> * (b_kv + b_q) * d_k
+    ai = flops / hbm_b
+    fits_smem = <span class="tok-str">&quot;OK&quot;</span> <span class="tok-kw">if</span> tot_kib &lt;= smem_kib <span class="tok-kw">else</span> <span class="tok-str">&quot;SPILL&quot;</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;bq={b_q:3d}: tile={tot_kib:6.1f}KiB ({fits_smem:5s}, &quot;</span>
+          f<span class="tok-str">&quot;{tot_kib/1024/vmem_mib:4.1%} VMEM) | AI={ai:5.1f} F/B&quot;</span>)
 
 head_kb = (<span class="tok-num">128</span> * <span class="tok-num">128</span> * <span class="tok-num">4</span>) / <span class="tok-num">1024.0</span>
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;1 head={head_kb:.0f}KiB (&lt;228), &quot;</span>
-      f<span class="tok-str">&quot;16-head sum={16*head_kb/1024:.2f}MiB (&lt;2% VMEM)&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;GLA 16-head FP32 = {16*head_kb/1024:.2f}MiB vs 228KiB SMEM&quot;</span>)
 
 kv_lens = [<span class="tok-num">17</span>, <span class="tok-num">130</span>, <span class="tok-num">65</span>]
 tiles = [<span class="tok-bi">math</span>.ceil(x / <span class="tok-num">128</span>) * <span class="tok-num">128</span> <span class="tok-kw">for</span> x <span class="tok-kw">in</span> kv_lens]
-pad_occ = <span class="tok-bi">sum</span>(kv_lens) / <span class="tok-bi">sum</span>(tiles)
 cat_tiles = <span class="tok-bi">math</span>.ceil(<span class="tok-bi">sum</span>(kv_lens) / <span class="tok-num">128</span>) * <span class="tok-num">128</span>
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Naive slot occupancy = {pad_occ:.1%} vs &quot;</span>
-      f<span class="tok-str">&quot;Packed slots = {sum(kv_lens) / cat_tiles:.1%}&quot;</span>)</code></pre>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Slot occ: pad={sum(kv_lens)/sum(tiles):.1%} vs &quot;</span>
+      f<span class="tok-str">&quot;pack={sum(kv_lens)/cat_tiles:.1%}&quot;</span>)</code></pre>
 </div>
+
+<p>实测输出可见：即便 <code>B_kv = 512</code> 的双缓冲分块在 <code>B_q = 32..512</code> 全区间都会溢出 GPU <code>228 KiB</code> SMEM（<code>600 KiB</code>–<code>1,920 KiB</code>），在 TPU <code>64 MiB</code> VMEM 上却仅占 <code>0.9%–2.9%</code>，同时把单块算术强度从 <code>30.1</code> 一路推高到 <code>256.0 FLOP/B</code>。</p>
 
 <p>Google TPU 从不试图复刻 GPU 的通用微架构，而是把全部筹码压在 128 MiB 巨型 VMEM、3D Torus ICI（Cube 内铜缆直连配 Cube 间 OCS 光路交换）以及全局静态图融合之上。只要模型与推理负载遵循规整砖块和长驻状态更新，TPU 就是单位能效突出的主力底座；而一旦切入动态细粒度 MoE 与频繁重塑张量的异步 RL 生态，GPU 与 CUDA 的敏捷自由度依然难以取代。</p>
 
@@ -656,12 +722,14 @@ cat_tiles = <span class="tok-bi">math</span>.ceil(<span class="tok-bi">sum</span
       <tr><td><strong>云端推理 ASIC</strong></td><td><a href="../cloud-inference-asics-nre-breakeven/?lang=zh">云端推理 ASIC 的盈亏线：NRE 门槛、Maia 200 片上 SRAM 与延迟约束</a></td><td>对照 <span class="no-katex">&#36;</span>250M vs <span class="no-katex">&#36;</span>80M NRE 盈亏门槛、Maia 200 260 MB 片上 SRAM、Jalapeño Codex 与 Groq/Taalas</td></tr>
       <tr><td><strong>国产万卡昇腾集群</strong></td><td><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh">国产万卡昇腾集群实战：异构 PD 分离、逻辑 Die 切分与 UB 溢写边界</a></td><td>拆解 LongCat-2.0、Xing4.1、昇腾 950PR/950DT 与 <code>solve_tril</code> UB 溢写及 Cube/Vector 同步墙</td></tr>
       <tr><td><strong>芯片经济学与 TCO</strong></td><td><a href="../compute-economics-depreciation-and-chip-market/?lang=zh">算力经济学：GPU 折旧周期、租卡卖卡与推理 TCO 算账</a></td><td>拆解 TPU 自研成本优势之外，GPU 二级残值、NVL72 回本周期与真实推理 TCO 测算边界</td></tr>
-      <tr><td><strong>线性注意力算法侧</strong></td><td><a href="../beyond-rope-nope-conv-kda/?lang=zh">拿掉 RoPE 之后：NoPE、短卷积、KDA 与 3:1 混合注意力的推导</a></td><td>从算法与混合排布侧理解 GLA、GDN 与 KDA 为什么依赖长驻矩阵状态更新</td></tr>
+      <tr><td><strong>线性注意力算法侧</strong></td><td><a href="../beyond-rope-nope-conv-kda/?lang=zh">拿掉 RoPE 之后：NoPE、因果短卷积与 3:1 混合注意力收敛</a></td><td>从算法与混合排布侧理解 GLA、GDN 与 KDA 为什么依赖长驻矩阵状态更新</td></tr>
       <tr><td><strong>TTT 与 SRAM 墙</strong></td><td><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh">TTT 为什么有时梯度上升反而更好：损失几何、CG 数值崩溃与 SRAM 硬件墙</a></td><td>进一步展开内循环 Test-Time Training 状态矩阵为何撞穿 GPU 228 KiB SMEM 硬件墙</td></tr>
       <tr><td><strong>GPU 自动写核防线</strong></td><td><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh">走出 Triton 之后：CuTe 与 Tile DSL、FlashAttention-4 流水线与 Megakernel 硬壁</a></td><td>与 JAXBench 闭环互为镜像，对比 CUDA 侧 CuTe / Tile DSL 与 FlashAttention-4 流水线边界</td></tr>
     </tbody>
   </table>
 </div>
+
+<p>另见：<a href="../nexttransformer-cloud-tpu-gspmd-porting/?lang=zh">零修改上游把 7 大 LLM 架构搬上 Cloud TPU：PyTorch/XLA GSPMD、纯 MXU 算子与无同步训练</a>（7 大架构族的单进程 GSPMD 与纯 MXU 工程移植笔记）。</p>
 
 <hr>
 
@@ -670,8 +738,12 @@ cat_tiles = <span class="tok-bi">math</span>.ceil(<span class="tok-bi">sum</span
 <ol class="tb-refs">
   <li>Jevin Jiang, Ying Chen, Blake A. Hechtman, Fenghui Zhang, and Yarong Mu, <em>Ragged Paged Attention: A High-Performance and Flexible LLM Inference Kernel for TPU</em>, <a href="https://arxiv.org/abs/2604.15464" target="_blank" rel="noopener">arXiv:2604.15464</a> (2026).</li>
   <li>Arya Tschand, Charles Hong, Julian Walker, Nina Cai, Shangkun Wang et al., <em>JAXBench: Benchmarking Autonomous TPU Kernel Optimization</em>, <a href="https://arxiv.org/abs/2607.20466" target="_blank" rel="noopener">arXiv:2607.20466</a> (2026).</li>
-  <li>Yu Sun et al., <em>Learning to (Learn at Test Time): RNNs with Expressive Hidden States (TTT)</em>, <a href="https://arxiv.org/abs/2407.04620" target="_blank" rel="noopener">arXiv:2407.04620</a> (2024); Ali Behrouz, Peilin Zhong, and Vahab Mirrokni, <em>Titans: Learning to Memorize at Test Time</em>, <a href="https://arxiv.org/abs/2501.00663" target="_blank" rel="noopener">arXiv:2501.00663</a> (2025); TrainStation Project, <em>FLAT (Pallas GLA vs. H100 BF16 Fwd+Bwd Benchmark)</em> (2025–2026).</li>
-  <li>Google Cloud, <em>TPU v5p &amp; TPU7x Ironwood Architecture Specifications</em> (6,144-chip single slice / 8,960-chip Pod / 18,432-chip Multislice, 192 GiB HBM @ 7,380 GB/s), OpenXLA Architecture Docs, and Anthropic Compute Partnership &amp; AWS Trainium Disclosures (2025–2026).</li>
+  <li>Yu Sun et al., <em>Learning to (Learn at Test Time): RNNs with Expressive Hidden States (TTT)</em>, <a href="https://arxiv.org/abs/2407.04620" target="_blank" rel="noopener">arXiv:2407.04620</a> (2024).</li>
+  <li>Ali Behrouz, Peilin Zhong, and Vahab Mirrokni, <em>Titans: Learning to Memorize at Test Time</em>, <a href="https://arxiv.org/abs/2501.00663" target="_blank" rel="noopener">arXiv:2501.00663</a> (2025).</li>
+  <li>TrainStation Project, <em>FLAT: Pallas GLA vs. H100 BF16 Forward+Backward Benchmark</em>（公开基准披露：TPU v6e <code>1,982 µs</code> vs. H100 <code>6,106 µs</code>，2025–2026）.</li>
+  <li>Google Cloud, <em>TPU v5p &amp; TPU7x Ironwood Architecture Specifications</em>（6,144-chip slice / 8,960-chip Pod / 18,432-chip Multislice，192 GiB HBM @ 7,380 GB/s，2025–2026）.</li>
+  <li>OpenXLA Project, <em>OpenXLA / XLA Compiler Architecture Documentation</em> (<a href="https://openxla.org" target="_blank" rel="noopener">openxla.org</a>).</li>
+  <li>Anthropic, <em>Multi-Platform Compute Disclosures</em>（关于按负载混合部署 Google TPU、AWS Trainium 与 NVIDIA GPU 的公开披露，2025–2026）.</li>
 </ol>
   </article>
 
@@ -853,6 +925,8 @@ cat_tiles = <span class="tok-bi">math</span>.ceil(<span class="tok-bi">sum</span
 
 <p>Worse still are silent failure modes: as Cambrian's post-mortem noted, runs could complete end-to-end before teams discovered their underlying metrics had silently collapsed. Teams bridging from PyTorch via <code>torch-xla</code> also encountered historically missing native SDPA (Scaled Dot-Product Attention), silent precision bugs, and graph splits triggered by dynamic control flow such as <code>if route_count &gt; cap:</code>.</p>
 
+<p>That rigidity creates a very practical developer bottleneck too. Once stabilized, clean GSPMD sharding paired with pure-MXU operators and Pallas Splash Attention delivers formidable throughput—in prior <code>tpu-v6e-64</code> runs, single-process <code>PyTorch/XLA 2.9 GSPMD</code> with pure-MXU kernels pushed <code>NanoChat 1.4B</code> to <strong><code>200.25 ms/step</code> (<code>1.31M tok/s</code>)</strong>. In day-to-day debugging, however, TPU's smaller public ecosystem, sharper edge cases, strict static shapes, and slow XLA compiles make it far harder for Coding Agents to iterate with quick ad-hoc kernel workarounds than on CUDA.</p>
+
 <div class="tb-callout is-note">
   <span class="tb-callout-label">Note</span>
   <p><strong>Multi-Silicon Routing Reality vs. Unverified External Serving Reports</strong></p>
@@ -884,27 +958,37 @@ cat_tiles = <span class="tok-bi">math</span>.ceil(<span class="tok-bi">sum</span
 
 <p>On the right runs the closed-loop agent evaluation pipeline: Gemini-driven agents (<code>One-shot</code>, <code>Best@N</code>, <code>Iterative Refinement</code>, and <code>AutoComp</code>) emit <code>optimized.py</code> and iterate through Mosaic compilation, BF16 numeric validation, and 50-step <code>jax.profiler.trace</code> timing (excluding host dispatch overhead). Even so, the human-agent boundary remains clear: agents close much of the gap on regular dense GEMMs and bounded Attention kernels, yet human systems engineers remain indispensable for multi-chip ICI collectives, VMEM bank-conflict swizzles, and silent sub-ULP rounding bugs.</p>
 
-<p>The standalone Python check below verifies the exact TPU VMEM / H100 SMEM capacity ratios (574.9x on v5e/v6e, 287.4x per core on v5p/7x), 16-head FP32 GLA / TTT residency (64 KiB per head, 1.00 MiB total versus 64–128 MiB VMEM), and occupied token-slot fractions under per-sequence padding (41.4%) versus ideal concatenated packing (82.8%, measuring slot occupancy only without running attention or timing an MXU):</p>
+<p>The standalone Python check below models a VMEM double-buffered attention tile (<code>d_k = 128</code>, <code>B_kv = 512</code>, BF16 double-buffered K/V + Q plus FP32 scores and output accumulators) across <code>B_q = 32..512</code> to compare on-chip tile capacity against arithmetic intensity, alongside 16-head FP32 GLA/TTT residency (<code>1.00 MiB</code>) and <code>[17, 130, 65]</code> slot occupancy (tile capacity and slot arithmetic only, without running attention on hardware):</p>
 
 <div class="code-wrap">
   <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
   <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
 
-smem_mib = <span class="tok-num">228.0</span> / <span class="tok-num">1024.0</span>
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;v5e/v6e 128MiB={128/smem_mib:.1f}x, &quot;</span>
-      f<span class="tok-str">&quot;v5p/7x 64MiB={64/smem_mib:.1f}x H100 SMEM&quot;</span>)
+d_k, b_kv = <span class="tok-num">128</span>, <span class="tok-num">512</span>
+smem_kib, vmem_mib = <span class="tok-num">228.0</span>, <span class="tok-num">64.0</span>
+<span class="tok-kw">for</span> b_q <span class="tok-kw">in</span> (<span class="tok-num">32</span>, <span class="tok-num">64</span>, <span class="tok-num">128</span>, <span class="tok-num">256</span>, <span class="tok-num">512</span>):
+    <span class="tok-com"># Double-buffered BF16 K/V + BF16 Q + FP32 (scores + O)</span>
+    kv_buf = <span class="tok-num">2</span> * <span class="tok-num">2</span> * b_kv * d_k * <span class="tok-num">2</span>
+    qo_buf = b_q * d_k * (<span class="tok-num">2</span> + <span class="tok-num">4</span>) + b_q * b_kv * <span class="tok-num">4</span>
+    tot_kib = (kv_buf + qo_buf) / <span class="tok-num">1024.0</span>
+    flops = <span class="tok-num">4</span> * b_q * b_kv * d_k
+    hbm_b = <span class="tok-num">4</span> * (b_kv + b_q) * d_k
+    ai = flops / hbm_b
+    fits_smem = <span class="tok-str">&quot;OK&quot;</span> <span class="tok-kw">if</span> tot_kib &lt;= smem_kib <span class="tok-kw">else</span> <span class="tok-str">&quot;SPILL&quot;</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;bq={b_q:3d}: tile={tot_kib:6.1f}KiB ({fits_smem:5s}, &quot;</span>
+          f<span class="tok-str">&quot;{tot_kib/1024/vmem_mib:4.1%} VMEM) | AI={ai:5.1f} F/B&quot;</span>)
 
 head_kb = (<span class="tok-num">128</span> * <span class="tok-num">128</span> * <span class="tok-num">4</span>) / <span class="tok-num">1024.0</span>
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;1 head={head_kb:.0f}KiB (&lt;228), &quot;</span>
-      f<span class="tok-str">&quot;16-head sum={16*head_kb/1024:.2f}MiB (&lt;2% VMEM)&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;GLA 16-head FP32 = {16*head_kb/1024:.2f}MiB vs 228KiB SMEM&quot;</span>)
 
 kv_lens = [<span class="tok-num">17</span>, <span class="tok-num">130</span>, <span class="tok-num">65</span>]
 tiles = [<span class="tok-bi">math</span>.ceil(x / <span class="tok-num">128</span>) * <span class="tok-num">128</span> <span class="tok-kw">for</span> x <span class="tok-kw">in</span> kv_lens]
-pad_occ = <span class="tok-bi">sum</span>(kv_lens) / <span class="tok-bi">sum</span>(tiles)
 cat_tiles = <span class="tok-bi">math</span>.ceil(<span class="tok-bi">sum</span>(kv_lens) / <span class="tok-num">128</span>) * <span class="tok-num">128</span>
-<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Naive slot occupancy = {pad_occ:.1%} vs &quot;</span>
-      f<span class="tok-str">&quot;Packed slots = {sum(kv_lens) / cat_tiles:.1%}&quot;</span>)</code></pre>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Slot occ: pad={sum(kv_lens)/sum(tiles):.1%} vs &quot;</span>
+      f<span class="tok-str">&quot;pack={sum(kv_lens)/cat_tiles:.1%}&quot;</span>)</code></pre>
 </div>
+
+<p>Running this confirms that every <code>B_kv = 512</code> double-buffered tile from <code>B_q = 32</code> to <code>512</code> spills GPU <code>228 KiB</code> SMEM (<code>600 KiB</code>–<code>1,920 KiB</code>) yet uses just <code>0.9%–2.9%</code> of a <code>64 MiB</code> TPU VMEM core, while scaling tile arithmetic intensity from <code>30.1</code> to <code>256.0 FLOP/B</code>.</p>
 
 <p>Fusion avoids intermediate HBM trips, and double-buffered DMA stages tiles inside VMEM. Rather than chasing CUDA's dynamic flexibility, Google TPU bets everything on 128 MiB unified VMEM, global static graph fusion, and 3D Torus ICI—direct copper inside cubes, optical circuit switches across cubes, and host-mediated DCN across Multislice pods. When workloads honor packed tiles and persistent on-chip states, TPU efficiency is formidable; step outside into fine dynamic routing or async RL, and GPU's flexible SM/CUDA runtime still holds the agility edge.</p>
 
@@ -922,12 +1006,14 @@ cat_tiles = <span class="tok-bi">math</span>.ceil(<span class="tok-bi">sum</span
       <tr><td><strong>Cloud Inference ASICs</strong></td><td><a href="../cloud-inference-asics-nre-breakeven/">Cloud Inference ASICs: NRE Breakeven, Maia 200 On-Chip SRAM, and Latency Bounds</a></td><td>Pairs USD 250M vs. USD 80M NRE breakeven, Maia 200 260 MB SRAM, Jalapeño Codex, and Groq/Taalas</td></tr>
       <tr><td><strong>Domestic 10K-Card Ascend</strong></td><td><a href="../ascend-10k-clusters-and-hybrid-npu-serving/">Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits</a></td><td>Covers LongCat-2.0, Xing4.1, Ascend 950PR/950DT, and fixed-width SIMD <code>solve_tril</code> UB spills</td></tr>
       <tr><td><strong>Compute Economics &amp; TCO</strong></td><td><a href="../compute-economics-depreciation-and-chip-market/">Compute Economics: Chip Depreciation, GPU Rental vs. Resale, and Inference TCO</a></td><td>Pairs TPU's first-party serving economics with GPU spot rates, NVL72 payback horizons, and inference TCO math</td></tr>
-      <tr><td><strong>Linear Attention Algorithms</strong></td><td><a href="../beyond-rope-nope-conv-kda/">Beyond RoPE: NoPE, Short Conv, KDA, and Why 3:1 Hybrid Attention Won</a></td><td>Explains on the algorithmic side why GLA, GDN, and KDA rely on persistent matrix-state updates</td></tr>
+      <tr><td><strong>Linear Attention Algorithms</strong></td><td><a href="../beyond-rope-nope-conv-kda/">Beyond RoPE: NoPE, Causal Short Convolutions, and Why 3:1 Hybrid Attention Converged</a></td><td>Explains on the algorithmic side why GLA, GDN, and KDA rely on persistent matrix-state updates</td></tr>
       <tr><td><strong>TTT &amp; the SRAM Wall</strong></td><td><a href="../ttt-loss-geometry-cg-and-sram-wall/">Why Test-Time Training Can Improve Under Gradient Ascent: Loss Geometry, CG Breakdown, and the SRAM Wall</a></td><td>Unpacks why Test-Time Training inner-loop states breach GPU 228 KiB SMEM walls</td></tr>
       <tr><td><strong>GPU Kernel Pipelines</strong></td><td><a href="../beyond-triton-fa4-and-persistent-megakernels/">Beyond Triton: CuTe, Tile DSLs, FlashAttention-4 Pipelining, and Persistent Megakernel Walls</a></td><td>Mirrors JAXBench on the CUDA side, covering CuTe / Tile DSLs and FlashAttention-4 pipelining</td></tr>
     </tbody>
   </table>
 </div>
+
+<p>See also: <a href="../nexttransformer-cloud-tpu-gspmd-porting/">Porting 7 LLM Architectures to Cloud TPU with Zero Upstream Edits: PyTorch/XLA GSPMD, Pure-MXU Kernels, and Sync-Free Training</a> for a zero-edit single-process GSPMD and pure-MXU porting engineering note.</p>
 
 <hr>
 
@@ -942,37 +1028,45 @@ cat_tiles = <span class="tok-bi">math</span>.ceil(<span class="tok-bi">sum</span
 </ol>
 
 <ol class="tb-refs" start="3">
-  <li>Yu Sun et al., <em>Learning to (Learn at Test Time): RNNs with Expressive Hidden States (TTT)</em>, <a href="https://arxiv.org/abs/2407.04620" target="_blank" rel="noopener">arXiv:2407.04620</a> (2024); Ali Behrouz, Peilin Zhong, and Vahab Mirrokni, <em>Titans: Learning to Memorize at Test Time</em>, <a href="https://arxiv.org/abs/2501.00663" target="_blank" rel="noopener">arXiv:2501.00663</a> (2025); TrainStation Project, <em>FLAT (Pallas GLA vs. H100 BF16 Fwd+Bwd Benchmark)</em> (2025–2026).</li>
+  <li>Yu Sun et al., <em>Learning to (Learn at Test Time): RNNs with Expressive Hidden States (TTT)</em>, <a href="https://arxiv.org/abs/2407.04620" target="_blank" rel="noopener">arXiv:2407.04620</a> (2024).</li>
 </ol>
 
 <ol class="tb-refs" start="4">
-  <li>Google Cloud, <em>TPU v5p &amp; TPU7x Ironwood Specifications</em> (6,144-chip single slice / 8,960-chip Pod / 18,432-chip Multislice, 192 GiB HBM @ 7,380 GB/s), OpenXLA Architecture Docs, and Anthropic Compute Partnership &amp; AWS Trainium Disclosures (2025–2026).</li>
+  <li>Ali Behrouz, Peilin Zhong, and Vahab Mirrokni, <em>Titans: Learning to Memorize at Test Time</em>, <a href="https://arxiv.org/abs/2501.00663" target="_blank" rel="noopener">arXiv:2501.00663</a> (2025).</li>
+</ol>
+
+<ol class="tb-refs" start="5">
+  <li>TrainStation Project, <em>FLAT: Pallas GLA vs. H100 BF16 Forward+Backward Benchmark</em> (public benchmark report: <code>1,982 µs</code> on TPU v6e vs. <code>6,106 µs</code> on H100, 2025–2026).</li>
+</ol>
+
+<ol class="tb-refs" start="6">
+  <li>Google Cloud, <em>TPU v5p &amp; TPU7x Ironwood Specifications</em> (6,144-chip single slice / 8,960-chip Pod / 18,432-chip Multislice, 192 GiB HBM @ 7,380 GB/s, 2025–2026).</li>
+</ol>
+
+<ol class="tb-refs" start="7">
+  <li>OpenXLA Project, <em>OpenXLA / XLA Compiler Architecture Documentation</em> (<a href="https://openxla.org" target="_blank" rel="noopener">openxla.org</a>).</li>
+</ol>
+
+<ol class="tb-refs" start="8">
+  <li>Anthropic, <em>Multi-Platform Compute Disclosures</em> (public disclosures covering Google TPU, AWS Trainium, and NVIDIA GPU deployment, 2025–2026).</li>
 </ol>
   </article>
 
   <nav class="doc-pager" aria-label="AI Silicon, Clusters &amp; Compute Economics" lang="en" data-lang-content="en">
     <a class="doc-pager-card is-prev" href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a>
-    <a class="doc-pager-card is-next" href="../compute-economics-depreciation-and-chip-market/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">Compute Economics: Depreciation &amp; Inference TCO</span></a>
+    <a class="doc-pager-card is-next" href="../nexttransformer-cloud-tpu-gspmd-porting/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">Porting 7 LLM Families to Cloud TPU with Zero Edits</span></a>
   </nav>
   <nav class="doc-pager" aria-label="AI 芯片、集群物理与算力经济学" lang="zh-CN" data-lang-content="zh" hidden>
     <a class="doc-pager-card is-prev" href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a>
-    <a class="doc-pager-card is-next" href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a>
+    <a class="doc-pager-card is-next" href="../nexttransformer-cloud-tpu-gspmd-porting/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">零修改上游把 7 大 LLM 架构搬上 Cloud TPU</span></a>
   </nav>
 
-  <section class="bibtex-box" aria-label="Citation">
-    <div class="bibtex-head">
-      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
-      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
-      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
-    </div>
-    <pre><code>@misc{liu2026googletpuvmempalla,
-  title  = {{Why Google TPUs Excel at Linear Attention Yet Wrestle with Dynamic MoE and RL: 128 MiB VMEM, Ragged Paged Attention, and XLA}},
-  author = {Feiyang Liu},
-  year   = {2026},
-  month  = {dec},
-  url    = {https://zaychikliu.github.io/blog/2026/google-tpu-vmem-pallas-rpa-and-xla/}
-}</code></pre>
-  </section>
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
 
   <footer class="foot">
     <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
@@ -982,7 +1076,7 @@ cat_tiles = <span class="tok-bi">math</span>.ceil(<span class="tok-bi">sum</span
   (function () {
     var titles = { zh: 'Google TPU 为什么适合线性注意力、却屡屡卡在动态 MoE 与 RL：128 MiB 片上空间、Ragged Paged Attention 与 XLA', en: 'Why Google TPUs Excel at Linear Attention Yet Wrestle with Dynamic MoE and RL: 128 MiB VMEM, Ragged Paged Attention, and XLA' };
     var pills = { zh: '硬件与算力经济', en: 'Hardware & Compute' };
-    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Hardware%20%26%20Compute&lang=zh', en: '../../?cat=llm-arch&topic=Hardware%20%26%20Compute' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Hardware%20%26%20Compute&lang=zh', en: '../../?cat=handbook&topic=Hardware%20%26%20Compute' };
     function show(lang, persist) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

@@ -28,8 +28,8 @@
     '<path d="M8 12.5V3.5M4.5 7L8 3.5 11.5 7"/></svg>';
 
   var LABELS = {
-    zh: { title: '目录', collapse: '收起侧边目录', expand: '展开侧边目录', open: '打开侧边目录', top: '回到顶部', doc: '手册目录' },
-    en: { title: 'Contents', collapse: 'Collapse sidebar', expand: 'Show sidebar', open: 'Open contents', top: 'Back to top', doc: 'Handbook' }
+    zh: { title: '目录', collapse: '收起侧边目录', expand: '展开侧边目录', open: '打开侧边目录', top: '回到顶部', doc: '手册目录', docCollapse: '收起手册目录', docExpand: '展开手册目录' },
+    en: { title: 'Contents', collapse: 'Collapse sidebar', expand: 'Show sidebar', open: 'Open contents', top: 'Back to top', doc: 'Handbook', docCollapse: 'Collapse handbook', docExpand: 'Show handbook' }
   };
 
   function isDesktop() {
@@ -246,8 +246,19 @@
   document.body.appendChild(mobileFab);
 
   var docRails = Array.prototype.slice.call(document.querySelectorAll('.doc-nav-side'));
+  var DOC_STORAGE_KEY = 'blog-doc-nav-collapsed';
+  function readDocCollapsed() {
+    try { return localStorage.getItem(DOC_STORAGE_KEY) === '1'; } catch (e) { return false; }
+  }
+  function writeDocCollapsed(collapsed) {
+    try { localStorage.setItem(DOC_STORAGE_KEY, collapsed ? '1' : '0'); } catch (e) {}
+  }
+  var isDocCollapsed = docRails.length ? readDocCollapsed() : false;
+  if (isDocCollapsed && docRails.length) rootEl.classList.add('doc-nav-collapsed');
   var isDocDrawerOpen = false;
   var docCrumbBtn = null;
+  var docDesktopFab = null;
+  var docSideButtons = [];
   if (docRails.length && crumbs) {
     docCrumbBtn = document.createElement('button');
     docCrumbBtn.type = 'button';
@@ -259,7 +270,27 @@
     });
     crumbs.insertBefore(docCrumbBtn, crumbBtn);
   }
+  if (docRails.length) {
+    docDesktopFab = document.createElement('button');
+    docDesktopFab.type = 'button';
+    docDesktopFab.className = 'toc-fab doc-nav-fab-desktop';
+    docDesktopFab.setAttribute('aria-expanded', String(!isDocCollapsed));
+    docDesktopFab.innerHTML = LIST_ICON + '<span class="doc-nav-fab-label"></span>';
+    docDesktopFab.addEventListener('click', function () {
+      setDocDesktopCollapsed(false);
+    });
+    document.body.appendChild(docDesktopFab);
+  }
   docRails.forEach(function (dr) {
+    var toggleBtn = dr.querySelector('.doc-nav-toggle');
+    if (toggleBtn) {
+      docSideButtons.push(toggleBtn);
+      toggleBtn.setAttribute('aria-expanded', String(!isDocCollapsed));
+      toggleBtn.addEventListener('click', function () {
+        if (isDocDocked()) setDocDesktopCollapsed(true);
+        else setDocDrawerOpen(false);
+      });
+    }
     var clsBtn = dr.querySelector('.doc-nav-close');
     if (clsBtn) {
       clsBtn.addEventListener('click', function () {
@@ -293,6 +324,17 @@
     desktopFab.setAttribute('aria-expanded', String(!isCollapsed));
     crumbBtn.setAttribute('aria-expanded', String(isDrawerOpen));
     mobileFab.setAttribute('aria-expanded', String(isDrawerOpen));
+    if (docDesktopFab) docDesktopFab.setAttribute('aria-expanded', String(!isDocCollapsed));
+    docSideButtons.forEach(function (btn) {
+      btn.setAttribute('aria-expanded', String(isDocDocked() ? !isDocCollapsed : isDocDrawerOpen));
+    });
+  }
+
+  function setDocDesktopCollapsed(collapsed) {
+    isDocCollapsed = !!collapsed;
+    rootEl.classList.toggle('doc-nav-collapsed', isDocCollapsed);
+    writeDocCollapsed(isDocCollapsed);
+    syncExpandedAttrs();
   }
 
   function setDesktopCollapsed(collapsed) {
@@ -378,6 +420,20 @@
       docCrumbBtn.querySelector('.doc-nav-crumb-label').textContent = l.doc;
       docCrumbBtn.setAttribute('aria-label', l.doc);
     }
+    if (docDesktopFab) {
+      docDesktopFab.querySelector('.doc-nav-fab-label').textContent = l.doc;
+      docDesktopFab.setAttribute('aria-label', l.docExpand);
+      docDesktopFab.setAttribute('title', l.docExpand);
+    }
+    docRails.forEach(function (dr) {
+      var drLang = dr.getAttribute('data-lang-content') === 'zh' ? 'zh' : 'en';
+      var dl = LABELS[drLang];
+      var tb = dr.querySelector('.doc-nav-toggle');
+      if (tb) {
+        tb.setAttribute('aria-label', dl.docCollapse);
+        tb.setAttribute('title', dl.docCollapse);
+      }
+    });
   }
 
   function collect() {

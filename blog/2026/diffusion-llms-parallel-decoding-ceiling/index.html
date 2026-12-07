@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
   <title>Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion · Feiyang Liu</title>
   <meta name="description" content="Why bidirectional text diffusion breaks exact KV reuse, Block Diffusion &amp; LM1B B=1 variance controls, parallel collapse, SpecDec vs ORL, and 96-epoch scaling.">
   <meta name="author" content="Feiyang Liu">
@@ -41,8 +41,8 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion", "alternativeHeadline": "扩散语言模型为什么难跨出高吞吐：KV 失效、平行谬误与 Block Diffusion", "description": "Tracing why global bidirectional attention invalidates exact KV reuse in text diffusion, unpacking the Law of Total Covariance behind gradient-noise claims (with LM1B B=1 controls), why independent parallel decoding fails joint constraints, where Speculative Decoding vs. ORL own the speed-quality frontier, and how non-causal Expert Choice diverges from 96–400 epoch data scaling where portable random masking transfers directly to AR.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/diffusion-llms-parallel-decoding-ceiling/"}, "image": ["https://zaychikliu.github.io/assets/img/og/diffusion-llms-parallel-decoding-ceiling.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Diffusion LM", "Block Diffusion", "KV Cache", "Speculative Decoding", "MoE"]}</script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion", "alternativeHeadline": "扩散语言模型为什么难跨出高吞吐：KV 失效、平行谬误与 Block Diffusion", "description": "Why bidirectional attention breaks KV reuse in text diffusion, how Block Diffusion and insertion policies address masking and padding limits, why parallel decoding collapses vs. SpecDec/ORL, and EMA/96-epoch ablations.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/diffusion-llms-parallel-decoding-ceiling/"}, "image": ["https://zaychikliu.github.io/assets/img/og/diffusion-llms-parallel-decoding-ceiling.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Diffusion LM", "Block Diffusion", "KV Cache", "Speculative Decoding", "MoE"]}</script>
 </head>
 <body>
 <main class="page">
@@ -50,14 +50,14 @@
 
   <header class="post-head">
     <div class="post-head-top">
-      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Attention%20%26%20RoPE">Attention &amp; RoPE</a></div>
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Attention%20%26%20RoPE">Attention &amp; RoPE</a></div>
       <div class="lang-switch" role="group" aria-label="Article language">
         <button type="button" data-lang="en" aria-pressed="true">English</button>
         <button type="button" data-lang="zh" aria-pressed="false">中文</button>
       </div>
     </div>
     <h1 id="post-title">Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion</h1>
-    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="16 min read" data-read-zh="约 17 分钟"><time datetime="2026-12-06">6 December 2026</time> · Updated Dec 7, 2026 · 16 min read</p>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="16 min read" data-read-zh="约 18 分钟"><time datetime="2026-12-06">6 December 2026</time> · Updated Dec 7, 2026 · 16 min read</p>
     <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Diffusion%20LM" data-tag="Diffusion LM">#Diffusion LM</a> <a class="post-tag-pill" href="../../?tag=Block%20Diffusion" data-tag="Block Diffusion">#Block Diffusion</a> <a class="post-tag-pill" href="../../?tag=KV%20Cache" data-tag="KV Cache">#KV Cache</a> <a class="post-tag-pill" href="../../?tag=Speculative%20Decoding" data-tag="Speculative Decoding">#Speculative Decoding</a> <a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a></div>
     <aside class="tldr-card" lang="en" data-lang-content="en">
     <div class="tldr-head">Key Takeaways (TL;DR)</div>
@@ -186,7 +186,7 @@
 
 <p>$$K_i^\ell = W_K^\ell h_i^{\ell-1}, \qquad V_i^\ell = W_V^\ell h_i^{\ell-1}$$</p>
 
-<p>在因果 AR 注意力中，位置 $i$ 只看见 $\le i$ 的前缀，追加新词元绝不会改动前面位置的隐状态 $h_i^{\ell-1}$，于是 $K_i^\ell, V_i^\ell$ 只算一次、终身有效（前缀缓存与 PD 分离皆建基于此，见 <a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh">99% 前缀缓存命中率为什么账单还是爆了：Agent 缓存幻觉与 PD/AFD/EPD 分离边界</a>）。</p>
+<p>在因果 AR 注意力中，位置 $i$ 只看见 $\le i$ 的前缀，追加新词元绝不会改动前面位置的隐状态 $h_i^{\ell-1}$，于是 $K_i^\ell, V_i^\ell$ 只算一次、终身有效（前缀缓存与 PD 分离皆建基于此，见 <a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh">99% 前缀缓存命中率为什么账单还是爆了：Agent 缓存幻觉与上下文压实</a>）。</p>
 
 <p>但在<strong>全局双向注意力</strong>里，每个词元互看整张画布：哪怕当前步只揭开一个 <code>[MASK]</code>，或把先前已揭开的位置重掩回 <code>[MASK]</code>（图 1c），全序列隐状态 $h_i^{\ell-1}$ 都可能随之改变，导致连 Prompt 和已定稿词元在第 $\ell &gt; 1$ 层的 $K_i^\ell, V_i^\ell$ 也同时过期。</p>
 
@@ -249,9 +249,10 @@
 <p>即便在 $B=1$ 上对齐了梯度方差，把任意顺序或块扩散从头预训练拉到大模型预算，依然面对四道硬瓶颈：</p>
 
 <ol>
-  <li><strong>从头预训练的 3×–16× 算力税与 AR 热启刚需</strong>：专题算力重估表明，传统掩码扩散 ELBO 相对自回归（ARM）的 <strong>16× 预训练算力差距</strong>即便在精确似然下也仅缩到 <strong>12.8×</strong>；换成 Block Diffusion 配 Encoder-Decoder 架构，在块宽 $B=32$ 时仍需 <strong>7.8×</strong>，缩到 $B=4$ 仍留有 <strong>3.0×</strong> 算力税。一线预训练复现中常见从头训 DLM 花掉 <strong>5× 训练时间却在基准上掉约 10 分</strong>，迫使工程团队普遍改从成熟 AR 检查点热启（如 Dream 系列），而非从零开炉。</li>
-  <li><strong>~100B 扩展上限与非左到右语料失效</strong>：纯全局离散 DLM 在冲击 ~100B 参数量时扩展吃力；Sea AI Lab（Cunxiao Du &amp; Chao Du 等，<em>Understanding the Limitations of Diffusion LLMs through a Probabilistic Perspective</em>）指出根因：仅 L2R 与 R2L 满足一维序列<strong>平移不变性</strong>（保留 trigram 相对位置唯一性），随机顺序破坏局部依赖，即便在韩语、日语或 <code>5&#x27;→3&#x27;</code> RNA 序列上也稳步输给 L2R/R2L。</li>
-  <li><strong><code>MDM-Prime2</code> 的子词元 ELBO 总相关性漏洞</strong>：部分研究尝试把词元拆成多个子词元（例如 5 个二值位）并在子词元上掩码扩散来宣称追平 AR。但若积分掩蔽的是子词元、ELBO 却仍按词元级 KL 聚合而非对子词元逐位求和，公式就会把多出的 <strong>总相关性（Total Correlation）</strong> 漏掉：假设 5 个掩蔽位只有 <code>00000</code> 和 <code>11111</code> 各半概率，逐位独立预测的真实对数困惑度应为 $5 h(1/2)$（联合熵为 $h(1/2)$），混用词元与子词元口径却会算成 $h(1/2)/5$，导致其报告的损失值与 AR 及标准 MDM 完全不可比。</li>
+  <li><strong>从头预训练的 3×–16× 算力税与 AR 热启</strong>：精确似然可将 16× 算力差压到 <strong>12.8×</strong>，Encoder-Decoder Block Diffusion 在 $B=32/4$ 下仍耗 <strong>7.8×/3.0×</strong>。实测从零训 DLM 常耗 <strong>5× 时间却掉约 10 分</strong>，多改用 AR 热启。</li>
+  <li><strong>~100B 上限与随机序失真</strong>：纯全局离散 DLM 在 ~100B 扩展吃力；Sea AI Lab 指出仅 L2R/R2L 保持一维<strong>平移不变性</strong>，随机序破坏局部 trigram 依赖，在韩语、日语与 <code>5&#x27;→3&#x27;</code> RNA 上仍输给 L2R/R2L。</li>
+  <li><strong><code>MDM-Prime2</code> 子词元 ELBO 漏洞</strong>：掩蔽 5 位二进制子词元却按词元级 KL 求和会漏掉 <strong>总相关性</strong>：若仅 <code>00000</code>/<code>11111</code> 各半，逐位真实对数困惑度为 $5h(1/2)$，混用口径却算出 $h(1/2)/5$，与 AR/MDM 不可比。</li>
+  <li><strong>随机掩码的强制填充困境</strong>：全局随机掩码允许先填第 1 个和第 10 个词，迫使模型把中间 9 个位置硬凑填满，拉大训推鸿沟；必须学<strong>插入/删除策略</strong>（配因果掩码或 <code>RLOO</code> 变分估计）才能免于暴力全序列重算。</li>
 </ol>
 
 <hr>
@@ -319,8 +320,10 @@
   </table>
 </div>
 
+<details class="tb-details">
+  <summary><span class="tb-details-title">评测对齐变量控制清单</span></summary>
+  <div class="tb-details-body">
 <p>任何速度-质量前沿对照都应按下面清单控制变量：</p>
-
 <div class="tb-table-wrap">
   <table class="tb-table">
     <thead><tr><th>实验必须锁死的变量（Hold Fixed）</th><th>每个配置必须公开的字段（Publish Per Configuration）</th></tr></thead>
@@ -329,6 +332,8 @@
     </tbody>
   </table>
 </div>
+  </div>
+</details>
 
 <p><strong>图 3</strong> 在同一张 $P=8, G=8$ 网格上直接并置了两类吞吐天花板：左侧全局双向 DLM 因掩码变动废掉前序高层 KV，被迫重算 4 轮共 64 个网格位；右侧 Block Diffusion 因果锁存前缀块、仅在 $B=4$ 活跃块内双向精修 16 个网格位，并与边缘坍缩及 DFlash / ORL 服务前沿共同划出 2026 年工程坐标。</p>
 
@@ -388,7 +393,7 @@
 
 <h3 id="zh-s4-1">4.1 非因果 Expert Choice 路由与 OpenMoE2 实测口径<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
 
-<p>常规 Token Choice MoE 让词元挑 Top-K 专家，易引发负载倾斜（见 <a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh">MoE 负载均衡为什么总把模型训坏：从 Aux-Loss、Loss-Free 到分位数均衡与固定 Top-K</a>）；<strong>Expert Choice（EC）</strong>反过来让每个专家 $e$ 在全部候选词元里按打分挑出容量上限 $C$ 的子集：</p>
+<p>常规 Token Choice MoE 让词元挑 Top-K 专家，易引发负载倾斜（见 <a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh">MoE 负载均衡为什么总把模型训坏：Aux-Loss、Loss-Free、分位数均衡与 FP32 路由</a>）；<strong>Expert Choice（EC）</strong>反过来让每个专家 $e$ 在全部候选词元里按打分挑出容量上限 $C$ 的子集：</p>
 
 <p>$$I_e = \operatorname{TopC}_i\, s_{ie}$$</p>
 
@@ -418,9 +423,11 @@
 
 <p>但同一研究脉络随后发表的系统反向消融（Gao et al., <a href="https://arxiv.org/abs/2510.04071" target="_blank" rel="noopener">arXiv:2510.04071</a>, <em>What Makes Diffusion Language Models Super Data Learners?</em>）把这一机制彻底拆穿：<strong>DLM 在极高重复轮次下抗过拟合的能力几乎完全来源于“对输入 token 的随机掩码（random input masking）”本身，而不是双向注意力或扩散 ELBO 目标。</strong></p>
 
-<p>只要把同样的随机输入掩码、MLP <code>dropout = 0.1</code> 或强权重衰减直接移植到标准 AR 训练里（与 <a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh">预训练数据撞墙后如何混配与止损：有效词元衰减、多 Epoch 正则与评测背离</a> 一致），AR 模型同样能耐受极高轮次重复，不再出现大容量模型率先记忆过拟合的反转——甚至在 <strong>400 epoch、1.2T 训练词元</strong>的受控对比里，普通 DLM 的全线评测仍低于 <code>AR + MLP dropout 0.1</code>。</p>
+<p>只要把同样的随机输入掩码、MLP <code>dropout = 0.1</code> 或强权重衰减直接移植到标准 AR 训练里（与 <a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh">预训练数据混配、多 Epoch 泛化与内部重复算力税</a> 一致），AR 模型同样能耐受极高轮次重复，不再出现大容量模型率先记忆过拟合的反转——甚至在 <strong>400 epoch、1.2T 训练词元</strong>的受控对比里，普通 DLM 的全线评测仍低于 <code>AR + MLP dropout 0.1</code>。</p>
 
 <p>换言之，96 轮实验真正证明的是“无正则的标准 AR 在重度重复数据上会迅速背死表面模式”，而非“只有扩散模型才能榨干小数据集”。</p>
+
+<p>在训练配方评估上，扩散模型还有一处常被 LLM 习惯误判的指标盲区：<strong>指数滑动平均（<code>EMA</code>）</strong>。一线的扩散训练对比显示，保留权重 <code>EMA</code> 往往能显著改善下游生成质量指标（如 FID / FD），但这一收益<strong>几乎不会直接体现在训练 Loss 曲线上</strong>；如果照搬现代 LLM“用 LR Decay 替代 EMA 以节省显存”的惯例，仅凭平滑 Loss 就砍掉 EMA，很容易在不知不觉中丢掉生成品质。</p>
 
 <hr>
 
@@ -510,6 +517,8 @@ h_mismatched = log(<span class="tok-num">2.0</span>) / <span class="tok-num">5.0
 
 <p>回到工程选型本身，文本扩散在 2026 年的位置其实很清晰：<strong>如果必须从头预训练通用推理底座并严守精确 AR 目标分布，带 <code>dropout</code> / 输入掩码正则的自回归架构配合精确校验的 Speculative Decoding（甚至借 <code>dFlash</code>/<code>dSpark</code> 当草稿器）依然在算力税和 RL 上占尽先手；而原生扩散语言模型的独立商业位置，在于放开精确分布保真、靠块因果或专用引擎追求极致单并发吞吐（<code>Mercury 3</code>、<code>W2-31B</code>、<code>ORL</code>），以及非因果 Expert Choice 路由的持续探索。</strong></p>
 
+<p>最后留清一条边界：本文只剖析离散掩码与 Block Diffusion 路线；至于跳过离散硬掩码、转而在连续潜空间或嵌入空间执行 Flow Matching 与变长生成的新分支（<code>ELF</code>、<code>RePlaid</code>、<code>Cola2</code>）及 <code>Quokka</code> 11B/260B DLM 缩放律，请见<a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh">《连续嵌入扩散语言模型与缩放律：ELF、RePlaid、Cola2 与 Quokka》</a>；至于双向扩散为何能直接落在机器人动作块（<code>Dream-VLX</code>、<code>TiDAR</code>）以及 MuJoCo / Isaac Lab / DreamZero 仿真边界，请见<a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh">《扩散动作块与具身仿真验证边界：Dream-VLX、TiDAR 与 MuJoCo/Isaac》</a>。</p>
+
 <hr>
 
 <h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
@@ -562,7 +571,7 @@ h_mismatched = log(<span class="tok-num">2.0</span>) / <span class="tok-num">5.0
 
 <p>$$K_i^\ell = W_K^\ell h_i^{\ell-1}, \qquad V_i^\ell = W_V^\ell h_i^{\ell-1}$$</p>
 
-<p>Under causal attention, appending tokens at the end never touches earlier hidden states $h_i^{\ell-1}$, leaving every prior $K_i^\ell, V_i^\ell$ invariant so each position is computed once and reused permanently (<a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/">Agent Caching Illusions and Disaggregation Rooflines</a>).</p>
+<p>Under causal attention, appending tokens at the end never touches earlier hidden states $h_i^{\ell-1}$, leaving every prior $K_i^\ell, V_i^\ell$ invariant so each position is computed once and reused permanently (<a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/">Agent Prefix-Cache Illusion & Multi-Turn Context Compaction Billing</a>).</p>
 
 <p>Under <strong>bidirectional attention</strong>, however, every token attends to the full canvas across all layers. Unmasking a single position, or returning a low-confidence token to <code>[MASK]</code> via <strong>remasking</strong> (Figure 1c), shifts $h_i^{\ell-1}$ across earlier positions and invalidates higher-layer KVs <strong>even for prompt and finalized tokens whose IDs never changed</strong>.</p>
 
@@ -620,9 +629,10 @@ h_mismatched = log(<span class="tok-num">2.0</span>) / <span class="tok-num">5.0
 <p>Even after matching estimator variance at $B=1$, scaling from-scratch diffusion pretraining runs into three steep walls:</p>
 
 <ol>
-  <li><strong>The 3×–16× pretraining compute tax &amp; AR warm-start</strong>: Standard masked diffusion's <strong>16× pretraining compute gap</strong> over AR narrows only to <strong>12.8×</strong> with exact likelihood, and to <strong>7.8×</strong> <span class="math-paren">($B=32$)</span> or <strong>3.0×</strong> <span class="math-paren">($B=4$)</span> under encoder-decoder Block Diffusion. Teams routinely saw from-scratch DLMs burn <strong>5× wall-clock while dropping ~10 benchmark points</strong>, pushing most stacks (like Dream) to warm-start from AR checkpoints.</li>
-  <li><strong>~100B scaling ceiling &amp; non-L2R failures</strong>: Pure global discrete DLMs stall past ~100B parameters. Sea AI Lab (Cunxiao Du &amp; Chao Du et al., <em>Understanding the Limitations of Diffusion LLMs through a Probabilistic Perspective</em>) proved <strong>only L2R and R2L orders preserve 1D translation equivariance</strong> (unique trigram offsets); even on Korean, Japanese, or <code>5&#x27;→3&#x27;</code> RNA sequences, random-order DLMs trail L2R/R2L.</li>
-  <li><strong><code>MDM-Prime2</code> subtoken ELBO Total Correlation bug</strong>: Splitting tokens into $k$ binary subtokens and masking subtokens while summing ELBO at the token level omits the <strong>Total Correlation</strong> gap: on 5 masked bits split 50/50 between <code>00000</code> and <code>11111</code>, true factorized log-PPL is $5 h(1/2)$ (joint entropy $h(1/2)$), whereas mixed scaling reports $h(1/2)/5$—incomparable to AR and standard MDM NLL.</li>
+  <li><strong>3×–16× pretraining tax &amp; AR warm-start</strong>: Exact likelihood only cuts the <strong>16×</strong> masked-diffusion tax to <strong>12.8×</strong>, and encoder-decoder Block Diffusion still needs <strong>7.8×</strong> <span class="math-paren">($B=32$)</span> or <strong>3.0×</strong> <span class="math-paren">($B=4$)</span>. From-scratch runs often burn <strong>5× wall-clock and drop ~10 points</strong>, driving AR warm-starts.</li>
+  <li><strong>~100B ceiling &amp; non-L2R failures</strong>: Pure global DLMs stall past ~100B. Sea AI Lab proved <strong>only L2R/R2L preserve 1D translation equivariance</strong> (unique trigram offsets), beating random-order DLMs even on Korean, Japanese, and <code>5&#x27;→3&#x27;</code> RNA.</li>
+  <li><strong><code>MDM-Prime2</code> subtoken Total Correlation bug</strong>: Masking $k$ binary subtokens while summing ELBO per token omits <strong>Total Correlation</strong>: on 50/50 <code>00000</code>/<code>11111</code>, true factorized log-PPL is $5 h(1/2)$ vs. mis-scaled $h(1/2)/5$—incomparable to AR and MDM NLL.</li>
+  <li><strong>Random-mask forced-padding dilemma</strong>: Random masking lets a model generate tokens 1 and 10 first, forcing it to populate all 9 intermediate slots on a fixed canvas. Closing this train-inference gap requires learned <strong>insertion/deletion policies</strong> (causal masks or <code>RLOO</code> variational inference).</li>
 </ol>
 
 <hr>
@@ -679,8 +689,10 @@ h_mismatched = log(<span class="tok-num">2.0</span>) / <span class="tok-num">5.0
   </table>
 </div>
 
+<details class="tb-details">
+  <summary><span class="tb-details-title">Benchmark Variable-Control Checklist</span></summary>
+  <div class="tb-details-body">
 <p>Any credible frontier chart should follow this checklist:</p>
-
 <div class="tb-table-wrap">
   <table class="tb-table">
     <thead><tr><th>Hold Fixed Across All Runs</th><th>Publish Per Configuration</th></tr></thead>
@@ -689,6 +701,8 @@ h_mismatched = log(<span class="tok-num">2.0</span>) / <span class="tok-num">5.0
     </tbody>
   </table>
 </div>
+  </div>
+</details>
 
 <p><strong>Figure 3</strong> below maps this KV-reuse contrast onto the same $P=8, G=8$ evaluation grid: the <strong>Global Bidirectional DLM</strong> grid (64 recomputed positions across 4 passes) invalidates prefix KVs whenever any mask changes, whereas the <strong>Block Diffusion</strong> grid (16 active-block positions across $B=4$) locks prefix blocks causally, pairing with the parallel-collapse and DFlash/ORL serving split.</p>
 
@@ -772,13 +786,15 @@ h_mismatched = log(<span class="tok-num">2.0</span>) / <span class="tok-num">5.0
   <figcaption><strong>Figure 4</strong>: training on 1B unique tokens for 96 epochs shows AR models inverting to 1B dense &gt; 8B dense &gt; 8B-A1B MoE on HellaSwag, MMLU Val, and Validation Loss, whereas Diffusion models retain 8B dense &gt; 8B-A1B MoE &gt; 1B dense scaling (<a href="https://arxiv.org/abs/2511.03276" target="_blank" rel="noopener">arXiv:2511.03276</a>). (Source: Ni et al., 2025, Fig. 4)</figcaption>
 </figure>
 
-<p>As shown in <strong>Figure 4</strong>, using <code>&gt;</code> for better evaluation performance, <strong>AR</strong> inverts to 1B dense &gt; 8B dense &gt; 8B-A1B MoE across HellaSwag, MMLU Val, and Validation Loss, whereas <strong>Diffusion</strong> broadly retains 8B dense &gt; 8B-A1B MoE &gt; 1B dense. At first glance, sampling fresh $t \sim U(0,1)$ masks each epoch appeared to give diffusion a unique advantage over AR (<a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/">Pretraining Past the Data Wall: Effective Token Decay, Multi-Epoch Collapse, and Eval Drift</a>).</p>
+<p>As shown in <strong>Figure 4</strong>, using <code>&gt;</code> for better evaluation performance, <strong>AR</strong> inverts to 1B dense &gt; 8B dense &gt; 8B-A1B MoE across HellaSwag, MMLU Val, and Validation Loss, whereas <strong>Diffusion</strong> broadly retains 8B dense &gt; 8B-A1B MoE &gt; 1B dense. At first glance, sampling fresh $t \sim U(0,1)$ masks each epoch appeared to give diffusion a unique advantage over AR (<a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/">Pretraining Data Mixing, Multi-Epoch Generalization & Repetition Compute Tax</a>).</p>
 
 <p>Controlled follow-up ablations in <em>What Makes Diffusion Language Models Super Data Learners?</em> (Gao et al., <a href="https://arxiv.org/abs/2510.04071" target="_blank" rel="noopener">arXiv:2510.04071</a>) overturned that interpretation: <strong>diffusion's multi-epoch resilience comes solely from random input token masking, not from bidirectional denoising or the diffusion ELBO objective.</strong></p>
 
 <p>Porting random input masking, MLP dropout (<code>0.1</code>), or weight decay directly into AR pretraining reproduces the multi-epoch efficiency—and across controlled <strong>400-epoch, 1.2T-token</strong> comparisons, standard DLMs still trailed <code>AR + MLP dropout 0.1</code> across evaluations.</p>
 
 <p>The 96-epoch curve therefore proves that <strong>unregularized</strong> AR memorizes repeated tokens faster at higher capacity, not that diffusion uniquely solves data scarcity.</p>
+
+<p>A parallel evaluation blind spot appears in diffusion optimization schedules around <strong>Exponential Moving Averages (<code>EMA</code>)</strong>. Practitioner runs show that keeping weight <code>EMA</code> can substantially improve generation quality metrics (such as FID/FD) <strong>without showing up on the training loss curve</strong>—so adopting LLM conventions (<code>LR decay</code> without <code>EMA</code> to save checkpoint memory) strictly on training loss risks silently degrading generation quality unless <code>EMA</code> and <code>LR decay</code> combinations are measured directly on generation benchmarks.</p>
 
 <hr>
 
@@ -866,6 +882,8 @@ h_mismatched = log(<span class="tok-num">2.0</span>) / <span class="tok-num">5.0
 
 <p>Taken together, the practical verdict for late 2026 is clear: <strong>for general-purpose pretraining and RL where you must preserve a flagship AR target distribution, regularized AR (with input masking or dropout) paired with exact Speculative Decoding (potentially drafted by <code>dFlash</code> or <code>dSpark</code>) holds the compute-tax and logprob advantage; standalone text diffusion earns its niche when you trade strict AR fidelity for ultra-low single-stream serving latency (<code>Mercury 3</code>, <code>W2-31B</code>, <code>ORL</code>) or exploit bidirectional non-causal routing (<code>OpenMoE2</code>).</strong></p>
 
+<p>Note the boundary of this analysis: we focused here on discrete masked and Block Diffusion models; continuous-space and latent-embedding Flow Matching alternatives (<code>ELF</code>, <code>RePlaid</code>, <code>Cola2</code>) and the open 11B/260B-token DLM scaling suite (<code>Quokka</code>) are covered in <a href="../continuous-diffusion-llms-elf-replaid-and-quokka/">Continuous-Space Diffusion LLMs and Scaling Laws: ELF, RePlaid, Cola2, and Quokka</a>, while bidirectional action-chunk deployment (<code>Dream-VLX</code>, <code>TiDAR</code>) and MuJoCo / Isaac Lab / DreamZero simulation limits are covered in <a href="../diffusion-action-chunks-and-sim-to-real-boundaries/">Diffusion Action Chunks and Sim-to-Real Boundaries: Dream-VLX, TiDAR, and MuJoCo/Isaac</a>.</p>
+
 <hr>
 
 <h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
@@ -883,20 +901,12 @@ h_mismatched = log(<span class="tok-num">2.0</span>) / <span class="tok-num">5.0
 </ol>
   </article>
 
-  <section class="bibtex-box" aria-label="Citation">
-    <div class="bibtex-head">
-      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
-      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
-      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
-    </div>
-    <pre><code>@misc{liu2026diffusionllmsparal,
-  title  = {{Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion}},
-  author = {Feiyang Liu},
-  year   = {2026},
-  month  = {dec},
-  url    = {https://zaychikliu.github.io/blog/2026/diffusion-llms-parallel-decoding-ceiling/}
-}</code></pre>
-  </section>
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
 
   <footer class="foot">
     <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
@@ -906,7 +916,7 @@ h_mismatched = log(<span class="tok-num">2.0</span>) / <span class="tok-num">5.0
   (function () {
     var titles = { zh: '扩散语言模型为什么难跨出高吞吐：KV 失效、平行谬误与 Block Diffusion', en: 'Why Diffusion Language Models Hit a Throughput Ceiling: Broken KV Reuse, Parallel Collapse, and Block Diffusion' };
     var pills = { zh: '注意力与 RoPE', en: 'Attention & RoPE' };
-    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Attention%20%26%20RoPE&lang=zh', en: '../../?cat=llm-arch&topic=Attention%20%26%20RoPE' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Attention%20%26%20RoPE&lang=zh', en: '../../?cat=handbook&topic=Attention%20%26%20RoPE' };
     function show(lang, persist) {
       document.querySelectorAll('[data-lang-content]').forEach(function (el) {
         el.hidden = el.getAttribute('data-lang-content') !== lang;

@@ -1,0 +1,988 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207f" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207f" defer></script>
+  <title>Three Ways to Tame Runaway Logits: QK-Norm, QK-Clip, and Attention Output Gating · Feiyang Liu</title>
+  <meta name="description" content="Three defenses for runaway logits: zero-centered 1+w QK-Norm (reconciled with Pre-Norm gamma-&gt;0), 7.5% 1M NIAH ceiling, Moonshot QK-Clip vs. bug masking, and Output Gate.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Three Ways to Tame Runaway Logits: QK-Norm, QK-Clip, and Attention Output Gating">
+  <meta property="og:description" content="Three defenses for runaway logits: zero-centered 1+w QK-Norm (reconciled with Pre-Norm gamma-&gt;0), 7.5% 1M NIAH ceiling, Moonshot QK-Clip vs. bug masking, and Output Gate.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/qknorm-qkclip-and-attention-output-gating/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/qknorm-qkclip-and-attention-output-gating.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="QK-Norm">
+  <meta property="article:tag" content="QK-Clip">
+  <meta property="article:tag" content="Output Gate">
+  <meta property="article:tag" content="RMSNorm">
+  <meta property="article:tag" content="Logit Stability">
+  <meta property="article:tag" content="Attention &amp; RoPE">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Three Ways to Tame Runaway Logits: QK-Norm, QK-Clip, and Attention Output Gating">
+  <meta name="twitter:description" content="Three defenses for runaway logits: zero-centered 1+w QK-Norm (reconciled with Pre-Norm gamma-&gt;0), 7.5% 1M NIAH ceiling, Moonshot QK-Clip vs. bug masking, and Output Gate.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/qknorm-qkclip-and-attention-output-gating.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/qknorm-qkclip-and-attention-output-gating/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207f">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Three Ways to Tame Runaway Logits: QK-Norm, QK-Clip, and Attention Output Gating", "alternativeHeadline": "治 Logit 跑飞的三条路：QK-Norm、QK-Clip 与注意力输出门控", "description": "Comparing three ways to curb runaway attention logits: zero-centered 1 + w QK-Norm (reconciled with Pre-Norm gamma -> 0) and its 7.5% 1M NIAH ceiling, Moonshot QK-Clip vs. bug masking, and Output Gate beating DiffAttn V2.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/qknorm-qkclip-and-attention-output-gating/"}, "image": ["https://zaychikliu.github.io/assets/img/og/qknorm-qkclip-and-attention-output-gating.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["QK-Norm", "QK-Clip", "Output Gate", "RMSNorm", "Logit Stability"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse handbook" title="Collapse handbook" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li class="is-active"><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Field Guide: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 87 Handbook Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起手册目录" title="收起手册目录" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li class="is-active"><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">13</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 实战与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">5</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 87 篇手册目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=handbook&amp;topic=Attention%20%26%20RoPE">Attention &amp; RoPE</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Three Ways to Tame Runaway Logits: QK-Norm, QK-Clip, and Attention Output Gating</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="6 min read" data-read-zh="约 7 分钟"><time datetime="2026-12-07">7 December 2026</time> · 6 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=QK-Norm" data-tag="QK-Norm">#QK-Norm</a> <a class="post-tag-pill" href="../../?tag=QK-Clip" data-tag="QK-Clip">#QK-Clip</a> <a class="post-tag-pill" href="../../?tag=Output%20Gate" data-tag="Output Gate">#Output Gate</a> <a class="post-tag-pill" href="../../?tag=RMSNorm" data-tag="RMSNorm">#RMSNorm</a> <a class="post-tag-pill" href="../../?tag=Logit%20Stability" data-tag="Logit Stability">#Logit Stability</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Zero-centered 1+w QK-Norm pulls toward 1 rather than 0 (reconciled with 1B Pre-Norm gamma-&gt;0); no-gamma commutes with 2D RoPE yet faces a 7.5% (1.1% noisy) 1M NIAH ceiling at d=128.</li>
+      <li>Moonshot QK-Clip stays dormant below tau=100 before rescaling MLA branches cleanly, framing a 2x3 diagnostic on hiding vs. exposing scale bugs.</li>
+      <li>Pretraining ablations show Attention Output Gating (e.g., FoX reaching ~1.5x RoPE gain and subsuming explicit sinks) outpaces DiffAttn V2.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>QK-Norm 必须用零中心 1+w（WD 拉向 1 而非 0，明确区分 1B Pre-Norm γ→0 规律）；No-γ 可与 2D RoPE 无损交换并靠单头归一避开 TP All-Gather，但在 d=128 百万上下文有 ~7.5%（加噪 1.1%）锐度天花板。</li>
+      <li>Moonshot QK-Clip 平时零扰动、仅越过 tau=100 才按分支重缩放权重（保住 MLA 吸收路径）；通过 2×3 矩阵区分“掩盖 Bug”与“暴露 Bug”。</li>
+      <li>预训练四方消融对比表明注意力输出门控（Output Gate，如 FoX 达 ~1.5× RoPE 收益并天然覆盖显式 Sink）胜过 DiffAttn V2 等结构变体。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. QK-Norm 家族：原始 $\ell_2$ 上界、零中心 1+w 与百万上下文锐度天花板</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 标量 $\ell_2$ 封顶 vs. 现代 RMSNorm 变体</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 零中心 1 + w 参数化（并厘清与 Pre-Norm $\gamma \to 0$ 的边界）</a></li>
+      <li class="toc-sub"><a href="#zh-s1-3">1.3 QK-Norm 的百万上下文 NIAH $\ell_\infty$ 锐度天花板</a></li>
+      <li><a href="#zh-s2">2. Moonshot QK-Clip 与“掩盖 vs. 暴露 Bug”的工程分歧</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 为什么 MLA 用不了逐键 QK-Norm？（MuonClip 分路裁剪）</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 “掩盖 Bug 还是暴露 Bug”：用 2×3 矩阵把争议落到数据</a></li>
+      <li><a href="#zh-s3">3. 预训练四方对决与 Output Gate vs. DiffAttn V2</a></li>
+      <li><a href="#zh-s4">4. Python 定量核对与选型图谱</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. The QK-Norm Family: $\ell_2$ Bounds, Zero-Centered 1 + w, and the 1M Sharpness Ceiling</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Original Scalar-Gain $\ell_2$ vs. Modern RMSNorm</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Zero-Centered 1 + w (and Reconciling With Pre-Norm γ → 0)</a></li>
+      <li class="toc-sub"><a href="#en-s1-3">1.3 The 1M NIAH $\ell_\infty$ Sharpness Ceiling</a></li>
+      <li><a href="#en-s2">2. Moonshot QK-Clip and the &quot;Masking vs. Exposing Bugs&quot; Debate</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Why MLA Blocks Per-Key QK-Norm (MuonClip Split Scaling)</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 &quot;Masking vs. Exposing Bugs&quot;: A 2×3 Diagnostic Protocol</a></li>
+      <li><a href="#en-s3">3. Four-Way Pretraining Showdown and Output Gate vs. DiffAttn V2</a></li>
+      <li><a href="#en-s4">4. Executable Check and Stability Map</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. QK-Norm 家族：原始 $\ell_2$ 上界、零中心 1+w 与百万上下文锐度天花板</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 标量 $\ell_2$ 封顶 vs. 现代 RMSNorm 变体</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 零中心 1 + w 参数化（并厘清与 Pre-Norm $\gamma \to 0$ 的边界）</a></li>
+      <li class="toc-sub"><a href="#zh-s1-3">1.3 QK-Norm 的百万上下文 NIAH $\ell_\infty$ 锐度天花板</a></li>
+      <li><a href="#zh-s2">2. Moonshot QK-Clip 与“掩盖 vs. 暴露 Bug”的工程分歧</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 为什么 MLA 用不了逐键 QK-Norm？（MuonClip 分路裁剪）</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 “掩盖 Bug 还是暴露 Bug”：用 2×3 矩阵把争议落到数据</a></li>
+      <li><a href="#zh-s3">3. 预训练四方对决与 Output Gate vs. DiffAttn V2</a></li>
+      <li><a href="#zh-s4">4. Python 定量核对与选型图谱</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. The QK-Norm Family: $\ell_2$ Bounds, Zero-Centered 1 + w, and the 1M Sharpness Ceiling</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Original Scalar-Gain $\ell_2$ vs. Modern RMSNorm</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Zero-Centered 1 + w (and Reconciling With Pre-Norm γ → 0)</a></li>
+      <li class="toc-sub"><a href="#en-s1-3">1.3 The 1M NIAH $\ell_\infty$ Sharpness Ceiling</a></li>
+      <li><a href="#en-s2">2. Moonshot QK-Clip and the &quot;Masking vs. Exposing Bugs&quot; Debate</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Why MLA Blocks Per-Key QK-Norm (MuonClip Split Scaling)</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 &quot;Masking vs. Exposing Bugs&quot;: A 2×3 Diagnostic Protocol</a></li>
+      <li><a href="#en-s3">3. Four-Way Pretraining Showdown and Output Gate vs. DiffAttn V2</a></li>
+      <li><a href="#en-s4">4. Executable Check and Stability Map</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>大模型训到中后期，注意力点积 $s_{ij}$ 很容易一路冲破数百甚至数千。先厘清一条基本事实：softmax 是否饱和成硬 one-hot 并引发梯度消失，取决于<strong>同一行内最大打分与其余打分的相对差值 $\Delta s_{ij}$</strong>，而非绝对数值本身（例如 $\operatorname{softmax}([1000, 1000]) = [0.5, 0.5]$）。</p>
+
+<p>只要减去行最大值 $\max_k s_{ik}$，有限范围就不会让 <code>exp()</code> 溢出；真正拖垮预训练的，是差值拉大导致的梯度停滞，或半精度 $QK^\top$ 计算本身直接溢出（句首 <code>&lt;BOS&gt;</code> 沉降与软虚拟槽机制见独立姊妹篇《<a href="../attention-sinks-qknorm-and-qkclip/?lang=zh">Attention Sink、Massive Activation 与 Softmax1 虚拟沉降</a>》）。围绕如何遏制失控 logit 而不误伤长程检索锐度，工程界分化出 <strong>前向归一化（QK-Norm）</strong>、<strong>步后权重裁剪（QK-Clip）</strong> 与 <strong>注意力输出门控（Output Gate）</strong> 三条截然不同的路线。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. QK-Norm 家族：原始 $\ell_2$ 上界、零中心 1+w 与百万上下文锐度天花板<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s1-1">1.1 标量 $\ell_2$ 封顶 vs. 现代 RMSNorm 变体<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p>Henry 等人（2020，<a href="https://arxiv.org/abs/2010.04245" target="_blank" rel="noopener">arXiv:2010.04245</a>）提出的<strong>原始标量增益 $\ell_2$ QKNorm</strong> 先把 $q_i, k_j$ 各自归一化为单位 $\ell_2$ 向量 $\hat q_i, \hat k_j$，再乘以可学习标量增益 $g$：</p>
+
+<p>$$s_{ij} = g \, \hat q_i^\top \hat k_j, \qquad \lvert s_{ij} \rvert \le \lvert g \rvert$$</p>
+
+<p><strong>$\lvert s_{ij} \rvert \le \lvert g \rvert$ 这条硬上界只对“单位 $\ell_2$ 向量 + 标量增益 $g$”成立</strong>（原论文在 5 组低资源翻译上取得 +0.928 BLEU）。一旦换成现代常见的 <strong>per-head RMSNorm + $1/\sqrt{d}$</strong>（见《<a href="../modern-decoder-block/?lang=zh">现代解码块演进</a>》），无增益且 $\epsilon=0$ 时 $\|q\|_2 = \|k\|_2 = \sqrt{d}$，同向对齐即达 <strong>$q^\top k / \sqrt{d} = \sqrt{d}$</strong>（$d=128$ 时约为 $11.31$）。</p>
+
+<h3 id="zh-s1-2">1.2 零中心 <code>1 + w</code> 参数化（并厘清与 Pre-Norm $\gamma \to 0$ 的边界）<a class="heading-anchor" href="#zh-s1-2" aria-label="复制小节链接">#</a></h3>
+
+<p>在保留逐通道增益 $\gamma \in \mathbb{R}^d$ 的架构里，直接对 $\gamma$ 施加权重衰减会在长训中把缩放向量持续拉向 0；若不衰减，个别通道又会漂移至数十倍。<strong>Qwen3-Next</strong>（<code>Qwen3NextRMSNorm</code>）改用<strong>零中心化 $1 + w$ 参数化</strong>：</p>
+
+<p>$$\mathrm{RMSNorm}_{\text{zero}}(x) = \frac{x}{\sqrt{\frac{1}{d}\sum_{m=1}^{d} x_m^2 + \epsilon}} \odot (\mathbf{1} + w), \qquad w^{(0)} = \mathbf{0}$$</p>
+
+<p>常规权重衰减作用在 $w$ 上时，会把有效增益 $(\mathbf{1} + w)$ 拉回恒等尺度 $\mathbf{1}$ 而非 0。这条规则和 Pre-Norm 的用法刚好相反，切忌跨模块套用：</p>
+
+<ul>
+  <li><strong>注意力 <code>QK-Norm</code> 与高学习率场景须用 <code>1 + w</code>（以 $\mathbf{1}$ 为目标）</strong>：若在 <code>QK-Norm</code> 上沿用常规 $\gamma \to 0$ 衰减，长步数下会比不用 QK-Norm 更剧烈地压扁注意力 logit，直接损伤远距检索锐度；只有 <code>1 + w</code> 既能防漂移又保住注意力放大倍率。</li>
+  <li><strong><code>1B</code> <code>Pre-Norm / FFN</code> 下 $\gamma \to 0$ 可成立</strong>：《<a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh">坐标 2027 信号灯</a>》的 1B <code>Pre-Norm</code> 块可用 $\gamma \to 0$ 稳住残差方差，但切勿混用到 <code>QK-Norm</code>。</li>
+</ul>
+
+<p>工程部署朴素 QK-Norm 还须避开两道坑：一是 <strong>MiniMax M2 教训</strong>——跨全部头做全局 QK-Norm 会在张量并行（TP）下每层多出一次 <code>all-gather</code> 同步，务必<strong>严格在单头 <code>head_dim</code> 内归一化</strong>；二是配合 Value RMSNorm（<strong><code>vnorm</code></strong>，<em>Stem</em>，<a href="https://arxiv.org/abs/2603.06274" target="_blank" rel="noopener">arXiv:2603.06274</a>）让权重忠实反映输出贡献，且无 $\gamma$ 的 <strong><code>No-γ</code> RMSNorm</strong> 因属各向同性缩放，与正交旋转 <strong>RoPE 在代数上严格可交换</strong>（<code>pre-RoPE</code> 与 <code>post-RoPE</code> 等价）。</p>
+
+<h3 id="zh-s1-3">1.3 QK-Norm 的百万上下文 NIAH $\ell_\infty$ 锐度天花板<a class="heading-anchor" href="#zh-s1-3" aria-label="复制小节链接">#</a></h3>
+
+<p>即使守住了 $1 + w$，无额外温度系数的 <code>QK-Norm</code> 在百万上下文检索上仍有一道硬数学天花板。以 $d_k = 128$<span class="math-paren">（$\sqrt{d_k} \approx 11.31$）</span>算 <strong>1M 大海捞针（NIAH）</strong> 概率质量：哪怕目标针尖拿到上限分 $11.31$、而 $N = 10^6$ 个背景词元全为 $s_{\text{bg}} = 0$，针尖分到的 Softmax 权重上限也只有：</p>
+
+<p>$$\frac{e^{11.31}}{e^{11.31} + 10^6} \approx \mathbf{7.5\%}$$</p>
+
+<p>若背景平均噪声升至 $s_{\text{bg}} = 2$，这一上限会直接跌至约 <strong>1.1%</strong>！常规 $c \tanh(s/c)$ <code>softcap</code> 只压缩差值而不拉高锐度，想要突破 1M 稀释墙，必须额外配可学习温度缩放或与混合全注意力层协同（混合线性层状态秩视角见《<a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh">线性注意力为什么会产生状态秩分层</a>》）。</p>
+
+<hr>
+
+<h2 id="zh-s2">2. Moonshot QK-Clip 与“掩盖 vs. 暴露 Bug”的工程分歧<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s2-1">2.1 为什么 MLA 用不了逐键 QK-Norm？（<code>MuonClip</code> 分路裁剪）<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>到超大规模 MoE 上，Moonshot 在 <strong>Kimi K2</strong>（<a href="https://arxiv.org/html/2507.20534v1" target="_blank" rel="noopener">arXiv:2507.20534</a>, §2.1 与附录）选择了另一条哲学：基于 <strong>Muon</strong> 优化器引入步后权重裁剪 <strong>QK-Clip</strong>（合称 <code>MuonClip</code>，参见《<a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh">等谱与流形优化器：Muon、Hyperball 与 Pion</a>》）。</p>
+
+<p>核心架构约束来自 <strong>MLA</strong>：推理期低秩潜向量不直接展开成完整逐头键矩阵，无法像标准 MHA/GQA 那样在键侧直接挂逐键 QK-Norm。因此前向保持原始点积，每步只记录各头最大 logit $m_h$；一旦优化器更新后 $m_h &gt; \tau$，按 $\gamma = \tau / m_h$ 缩放投影权重。Kimi K2 将 MLA 打分拆为各头独享内容分支与跨头共享旋转分支：</p>
+
+<p>$$s_{ij} = \frac{(q_i^C)^\top k_j^C + (q_i^R)^\top k_j^R}{\sqrt{d_k}}$$</p>
+
+<p>对应缩放必须按共享范围严格拆开：<strong>各头独享内容投影<span class="math-paren">（$W^{UQ}, W^{UK}$）</span>乘以 $\sqrt{\gamma}$，独享旋转查询<span class="math-paren">（$W^{QR}$）</span>乘以 $\gamma$，而跨头共享旋转键<span class="math-paren">（$W^{KR}$）</span>保持不动</strong>，避免单头越线拖累其余所有头。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/qknorm-qkclip-and-attention-output-gating/kimi2025-qkclip-logits.png" alt="原论文图（Kimi Team, 2025, Fig. 2）：独立的中等规模 Vanilla Muon 运行（左）Max Logits 一路飙升突破 1,200；Kimi K2 开启 MuonClip（右）后，Max Logits 在前 7 万步被稳稳压在阈值 100 以内，随后自然回落到 30–35 区间（arXiv:2507.20534）。" width="1326" height="374" style="aspect-ratio: 1326 / 374;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：独立的中等规模 Vanilla Muon 运行（左）Max Logits 一路飙升突破 1,200；Kimi K2 开启 MuonClip（右）后，Max Logits 在前 7 万步被稳稳压在阈值 100 以内，随后自然回落到 30–35 区间（<a href="https://arxiv.org/abs/2507.20534" target="_blank" rel="noopener">arXiv:2507.20534</a>）。（原论文 Kimi Team, 2025, Fig. 2）</figcaption>
+</figure>
+
+<p>如图 1 所示，普通 Muon 基线冲破 1,200，而开启 <code>MuonClip</code><span class="math-paren">（<strong>$\tau = 100$</strong>）</span>后，前 7 万步有 <strong>12.7%</strong> 的头触发过裁剪，随后最大 logit 自然回落到 30–35 区间。但务必牢记边界：<strong>QK-Clip 属于训练期步后观测修正，不构成对未见过推理输入的硬上限</strong>。</p>
+
+<h3 id="zh-s2-2">2.2 “掩盖 Bug 还是暴露 Bug”：用 2×3 矩阵把争议落到数据<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>预训练一线长期存在一道审美分歧（另见《<a href="../llm-internal-medicine-stability-handbook/?lang=zh">大模型修内科</a>》与《<a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh">静默算子 Bug 验证</a>》）：支持 <code>QK-Clip</code> 的一方认为 <code>QK-Norm</code> 会把初始化或精度缺陷强行压回归一化流形，让 loss 看似平稳实则低效，而 <code>QK-Clip</code> 的 $m_h$ 会立刻拉响警报；支持 <code>QK-Norm</code> 的一方则看重前向绝对有界（配 <code>1 + w</code>），省掉 $\tau$ 调参和 MLA 拆支路负担。</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">展开核对：2×3 Bug 掩盖判别矩阵</span></summary>
+  <div class="tb-details-body">
+<p>把“已知正确基线”与“人为注入 Q/K 尺度或精度缺陷”（2 组）交叉于“标准注意力 / QK-Norm / QK-Clip”（3 组），锁死随机种子、数据顺序、学习率与内核，同时记录<strong>归一化前向量范数、logit 分位数与最大值、注意力熵、裁剪频次及验证集损失</strong>，不要仅凭 loss 未成 <code>NaN</code> 就断定实现无误。</p>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="zh-s3">3. 预训练四方对决与 Output Gate vs. DiffAttn V2<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>放到同算力、同参数量的完整预训练对照里，几组实测结论比单模块推导更直接：</p>
+
+<ol>
+  <li><strong>四方对决（<code>QK-Norm</code> vs. <code>Elementwise Gate</code> vs. <code>Headwise Gate</code> vs. <code>Learnable Sink</code>）</strong>：</li>
+</ol>
+
+<ul>
+  <li><strong><code>QK-Norm</code></strong>：若未用 <code>1 + w</code> 保护缩放，长上下文检索常显著掉点，且在部分设置下与 Muon 存在摩擦；</li>
+  <li><strong><code>Elementwise Gate</code></strong>：逐通道引入过多门控参数，在 1B–14B 严格配平参数后，精度与吞吐<strong>稳输给 <code>Headwise Gate</code></strong>（部分配比下 NIAH 单针也变弱）；</li>
+  <li><strong><code>Headwise Gate</code></strong>：配平参数后吞吐更快，且在 log-sum-exp 平缓变化时经 $\text{gate} = \sigma(\text{LSE} - \text{sink})$ 与可学习沉降数学同构；</li>
+  <li><strong><code>Learnable Sink</code></strong>：<code>gpt-oss</code> 式每头标量 $b_h$ 仅添 <code>num_heads</code> 参数，在长文稳态与成本权衡中屡次胜出。</li>
+</ul>
+
+<ol start="2">
+  <li><strong><code>Output Gate</code> 胜过 <code>DiffAttn V2</code></strong>：DiffAttn V2 查询算力翻倍；配平后 <code>Output Gate</code> 以更低 FLOPs 胜出，并在 <code>FoX</code>（<a href="https://arxiv.org/abs/2503.02130" target="_blank" rel="noopener">arXiv:2503.02130</a>）拿约 <strong>1.5×</strong> RoPE 降损而取代 Sink。</li>
+</ol>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>控制机制</th><th>干预时机与位置</th><th>核心上界 / 稳态机制</th><th>生产代价与主要短板</th></tr></thead>
+    <tbody>
+      <tr><td><strong>原始 $\ell_2$ / <code>No-γ</code> QK-Norm</strong></td><td>每步前向 $Q, K$</td><td>$\lvert s_{ij}\rvert \le \lvert g\rvert$ 或 $\sqrt{d_k}$</td><td><code>head_dim</code> 内算防 TP <code>all-gather</code>；1M NIAH 仅 ~7.5% 上限</td></tr>
+      <tr><td><strong>Qwen3-Next 零中心 <code>1 + w</code></strong></td><td>每步前向 $(\mathbf{1} + w)$</td><td>WD 拉回 $\mathbf{1}$ 防长文压扁</td><td>不可与小模型 Pre-Norm $\gamma \to 0$ 规则混用；仍有前向图开销</td></tr>
+      <tr><td><strong>Moonshot <code>QK-Clip</code></strong></td><td>步后越过 $\tau$ 裁剪</td><td>按头缩放权重（MLA 拆支路）</td><td>属训练期观测修正，非推理期硬封顶；须留心共享 $W^{KR}$</td></tr>
+      <tr><td><strong><code>Headwise / Output Gate</code></strong></td><td>注意力投影出口</td><td><code>context norm + gate</code> 控幅</td><td>配平下胜 Elementwise 与 DiffAttn V2；在 FoX 下覆盖 Sink</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="zh-s4">4. Python 定量核对与选型图谱<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>下面这段自包含脚本一次核对四项定量结论：（1）无增益 <code>QK-Norm</code> 在 $d_k=128$ 下的 1M NIAH 7.5% / 1.1% 锐度天花板；（2）<code>QK-Clip</code> 在 $q=k=20, \tau=100$ 下用 $\sqrt{\gamma}=0.5$ 把点积压回 100；（3）零中心 <code>1 + w</code> 衰减向 1.0 收敛而常规 $\gamma$ 向 0 缩水；（4）无 $\gamma$ RMSNorm 与二维 RoPE 旋转严格可交换：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">from</span> <span class="tok-bi">math</span> <span class="tok-kw">import</span> cos, exp, isclose, sin, sqrt
+
+<span class="tok-com"># 1. Gain-free QK-Norm (d=128) 1M NIAH softmax mass ceiling</span>
+s_max = sqrt(<span class="tok-num">128</span>)
+m_bg0 = exp(s_max) / (exp(s_max) + <span class="tok-num">1e6</span>)
+m_bg2 = exp(s_max) / (exp(s_max) + <span class="tok-num">1e6</span> * exp(<span class="tok-num">2.0</span>))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;1M NIAH: bg0={m_bg0:.1%}, bg2={m_bg2:.1%}&quot;</span>)
+<span class="tok-kw">assert</span> <span class="tok-num">0.07</span> &lt; m_bg0 &lt; <span class="tok-num">0.08</span> <span class="tok-kw">and</span> <span class="tok-num">0.01</span> &lt; m_bg2 &lt; <span class="tok-num">0.012</span>
+
+<span class="tok-com"># 2. QK-Clip MLA content branch sqrt(gamma) rescaling</span>
+scale = sqrt(<span class="tok-num">100.0</span> / <span class="tok-num">400.0</span>)
+<span class="tok-kw">assert</span> isclose((<span class="tok-num">20.0</span> * scale) ** <span class="tok-num">2</span>, <span class="tok-num">100.0</span>)
+
+<span class="tok-com"># 3. Zero-centered (1 + w) decays toward 1.0, not 0.0</span>
+w_zero, wd = <span class="tok-num">0.25</span>, <span class="tok-num">0.1</span>
+g_zero = <span class="tok-num">1.0</span> + w_zero * (<span class="tok-num">1.0</span> - wd)
+g_std = (<span class="tok-num">1.0</span> + w_zero) * (<span class="tok-num">1.0</span> - wd)
+<span class="tok-kw">assert</span> <span class="tok-bi">abs</span>(g_zero - <span class="tok-num">1.0</span>) &lt; <span class="tok-bi">abs</span>(w_zero) <span class="tok-kw">and</span> g_std &lt; <span class="tok-num">1.0</span> + w_zero
+
+<span class="tok-kw">def</span> <span class="tok-fn">rot2d</span>(v, ang):
+    c, s = cos(ang), sin(ang)
+    <span class="tok-kw">return</span> (c * v[<span class="tok-num">0</span>] - s * v[<span class="tok-num">1</span>], s * v[<span class="tok-num">0</span>] + c * v[<span class="tok-num">1</span>])
+
+<span class="tok-kw">def</span> <span class="tok-fn">rms_no_gamma</span>(v):
+    rms = sqrt(<span class="tok-bi">sum</span>(x * x <span class="tok-kw">for</span> x <span class="tok-kw">in</span> v) / <span class="tok-bi">len</span>(v))
+    <span class="tok-kw">return</span> <span class="tok-bi">tuple</span>(x / rms <span class="tok-kw">for</span> x <span class="tok-kw">in</span> v)
+
+<span class="tok-com"># 4. No-gamma RMSNorm commutes identically with 2D RoPE</span>
+v0 = (<span class="tok-num">3.2</span>, -<span class="tok-num">1.7</span>)
+a = rms_no_gamma(rot2d(v0, <span class="tok-num">0.9</span>))
+b = rot2d(rms_no_gamma(v0), <span class="tok-num">0.9</span>)
+<span class="tok-kw">assert</span> <span class="tok-bi">all</span>(isclose(x, y, rel_tol=<span class="tok-num">1e-9</span>) <span class="tok-kw">for</span> x, y <span class="tok-kw">in</span> <span class="tok-bi">zip</span>(a, b))
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;QK-Norm, 1M NIAH, QK-Clip, and RoPE-commute OK.&quot;</span>)</code></pre>
+</div>
+
+<p>图 2 总结了三条治 logit 跑飞路径的作用环节、1M 锐度天花板与 <code>1 + w</code> vs. <code>Pre-Norm γ → 0</code> 适用边界：</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 256" role="img" aria-label="左：QK-Norm 1+w vs. Pre-Norm γ→0 边界与 1M 锐度天花板；右：QK-Clip 与 Output Gate 对决">
+      <defs>
+      <marker id="j18f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j18f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j18f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j18f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j18f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="232" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：QK-Norm 1+w vs. Pre-Norm γ→0 边界与 1M 锐度天花板；右：QK-Clip 与 Output Gate 对决</text>
+      <rect class="tz-inner" x="24" y="48" width="370" height="184" rx="12"/>
+      <text class="tz-label" x="209" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. QK-Norm 衰减边界 &amp; 1M NIAH 锐度上限</text>
+      <rect class="tz-op" x="38" y="80" width="342" height="42" rx="6"/>
+      <text class="tz-op-text" x="209" y="97" text-anchor="middle" font-size="9.8" font-weight="600">注意力 QK-Norm 须用 1+w (γ→1)</text>
+      <text class="tz-sub" x="209" y="113" text-anchor="middle" font-size="9.2">常规 γ→0 压扁 logit · 仅 1B Pre-Norm 用 γ→0</text>
+      <rect class="tz-warn" x="38" y="128" width="342" height="42" rx="6"/>
+      <text class="tz-warn-text" x="209" y="145" text-anchor="middle" font-size="9.8" font-weight="600">d=128 1M NIAH 峰值 ≈7.5% (bg=0)</text>
+      <text class="tz-sub" x="209" y="161" text-anchor="middle" font-size="9.2">背景噪声 s_bg=2 时跌至 ≈1.1% (须温度调锐)</text>
+      <rect class="tz-node" x="38" y="176" width="342" height="42" rx="6"/>
+      <text class="tz-label" x="209" y="193" text-anchor="middle" font-size="9.8" font-weight="600">单头 head_dim 归一 (避 TP all-gather)</text>
+      <text class="tz-sub" x="209" y="209" text-anchor="middle" font-size="9.2">No-γ 可与 RoPE 交换 · 配 vnorm 保输出对齐</text>
+      <rect class="tz-inner" x="406" y="48" width="370" height="184" rx="12"/>
+      <text class="tz-label" x="591" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. QK-Clip 步后裁剪 &amp; Output Gate 胜出</text>
+      <rect class="tz-warn" x="420" y="80" width="342" height="42" rx="6"/>
+      <text class="tz-warn-text" x="591" y="97" text-anchor="middle" font-size="9.8" font-weight="600">Moonshot QK-Clip (τ=100, MuonClip)</text>
+      <text class="tz-sub" x="591" y="113" text-anchor="middle" font-size="9.2">MLA 不物化全 K · √γ UQ/UK, γ QR, W_KR 不动</text>
+      <rect class="tz-node" x="420" y="128" width="342" height="42" rx="6"/>
+      <text class="tz-label" x="591" y="145" text-anchor="middle" font-size="9.8" font-weight="600">2×3 矩阵: 掩盖 Bug vs. 暴露 Bug</text>
+      <text class="tz-sub" x="591" y="161" text-anchor="middle" font-size="9.2">QK-Norm 强行归一易掩错 · QK-Clip m_h 报警</text>
+      <rect class="tz-op" x="420" y="176" width="342" height="42" rx="6"/>
+      <text class="tz-op-text" x="591" y="193" text-anchor="middle" font-size="9.8" font-weight="600">Output Gate 胜 DiffAttn V2 &amp; Elem.</text>
+      <text class="tz-sub" x="591" y="209" text-anchor="middle" font-size="9.2">FoX 门控达 RoPE 1.5× 收益 · 覆盖显式 Sink</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 2</strong>：QK-Norm 零中心 1+w vs. Pre-Norm γ→0 适用边界、d=128 百万上下文 7.5% 锐度天花板，以及 QK-Clip 与 Output Gate 对决。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Alex Henry et al. (2020). <em>Query-Key Normalization for Transformers</em> (<code>QK-Norm</code>). <a href="https://arxiv.org/abs/2010.04245" target="_blank" rel="noopener">arXiv:2010.04245</a></li>
+  <li>Qwen Team (2025). <em>Qwen3-Next: Towards Ultimate Training &amp; Inference Efficiency</em> (Qwen3NextRMSNorm zero-centered $1 + w$). <a href="https://qwen.ai/blog?id=4074cca80393150c248e508aa62983f9cb7d27cd" target="_blank" rel="noopener">Qwen Blog</a></li>
+  <li>Kimi Team (2025). <em>Kimi K2: Open Agentic Intelligence</em> (§2.1 &amp; Appendix, <code>MuonClip</code> / <code>QK-Clip</code>). <a href="https://arxiv.org/html/2507.20534v1" target="_blank" rel="noopener">arXiv:2507.20534</a></li>
+  <li>Stem Authors (2026). <em>Stem: Rethinking Causal Information Flow in Sparse Attention</em> (<code>vnorm</code>). <a href="https://arxiv.org/abs/2603.06274" target="_blank" rel="noopener">arXiv:2603.06274</a></li>
+  <li>Zhixuan Lin et al. (2025). <em>Forgetting Transformer: Softmax Attention with a Forget Gate</em> (<code>FoX</code>). <a href="https://arxiv.org/abs/2503.02130" target="_blank" rel="noopener">arXiv:2503.02130</a> · Differential Transformer V2 Notes (<a href="https://spiky-homegrown-4cb.notion.site/Differential-Transformer-V2-2e7baa052def80ecaa93d4d67d125417" target="_blank" rel="noopener">Notion</a>).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>At frontier parameter counts and token horizons, raw attention dot products $s_{ij}$ can climb into the hundreds or thousands. One precision point comes first: softmax saturation into a hard one-hot depends on <strong>within-row score differences $\Delta s_{ij}$ rather than absolute magnitude alone</strong> (for instance, $\operatorname{softmax}([1000, 1000]) = [0.5, 0.5]$).</p>
+
+<p>Subtracting the row maximum $\max_k s_{ik}$ prevents <code>exp()</code> overflow for finite scores; what breaks training is gradient stagnation from exploding score gaps or half-precision $QK^\top$ overflow (for <code>&lt;BOS&gt;</code> sinks and zero-KV virtual sinks, see <a href="../attention-sinks-qknorm-and-qkclip/">Attention Sinks, Massive Activations, and Softmax1 Virtual Sinks</a>). Three engineering mechanisms tame runaway logits without flattening retrieval: <strong>forward normalization (<code>QK-Norm</code>)</strong>, <strong>post-step weight clipping (<code>QK-Clip</code>)</strong>, and <strong>attention output gating</strong>.</p>
+
+<hr>
+
+<h2 id="en-s1">1. The <code>QK-Norm</code> Family: $\ell_2$ Bounds, Zero-Centered <code>1 + w</code>, and the 1M Sharpness Ceiling<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s1-1">1.1 Original Scalar-Gain $\ell_2$ vs. Modern RMSNorm<a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p><strong>Original scalar-gain $\ell_2$ QKNorm</strong> (Henry et al., 2020, <a href="https://arxiv.org/abs/2010.04245" target="_blank" rel="noopener">arXiv:2010.04245</a>) normalizes queries and keys to unit $\ell_2$ vectors $\hat q_i, \hat k_j$ scaled by learned scalar $g$:</p>
+
+<p>$$s_{ij} = g \, \hat q_i^\top \hat k_j, \qquad \lvert s_{ij} \rvert \le \lvert g \rvert$$</p>
+
+<p>That hard bound $\lvert s_{ij} \rvert \le \lvert g \rvert$ holds strictly under unit-$\ell_2$ vectors with scalar gain (+0.928 BLEU across five low-resource translation tasks). Under modern per-head <strong>RMSNorm + $1/\sqrt{d}$</strong> (<a href="../modern-decoder-block/">Modern Decoder Block</a>), vectors have $\|q\|_2 = \|k\|_2 = \sqrt{d}$, raising the aligned dot product to <strong>$d/\sqrt{d} = \sqrt{d}$</strong> (~11.31 at $d=128$).</p>
+
+<h3 id="en-s1-2">1.2 Zero-Centered <code>1 + w</code> (and Reconciling With Pre-Norm <code>γ → 0</code>)<a class="heading-anchor" href="#en-s1-2" aria-label="Copy section link">#</a></h3>
+
+<p>When learnable channel gains $\gamma \in \mathbb{R}^d$ are kept, unregularized $\gamma$ drifts upward while standard weight decay shrinks gains toward zero. <strong>Qwen3-Next</strong> (<code>Qwen3NextRMSNorm</code>) adopts <strong>zero-centered <code>1 + w</code></strong>, initializing $w^{(0)} = \mathbf{0}$ so weight decay pulls $(\mathbf{1} + w)$ back to identity $\mathbf{1}$:</p>
+
+<p>$$\mathrm{RMSNorm}_{\text{zero}}(x) = \frac{x}{\sqrt{\frac{1}{d}\sum_{m=1}^{d} x_m^2 + \epsilon}} \odot (\mathbf{1} + w), \qquad w^{(0)} = \mathbf{0}$$</p>
+
+<p>Note how this rule diverges from Pre-Norm blocks in <a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/">Coordinate 2027 Beacons in Looped Depth</a> so the two are not mixed up:</p>
+
+<ul>
+  <li><strong>Attention <code>QK-Norm</code> and high-LR regimes require <code>1 + w</code> <span class="math-paren">($\gamma \to 1$)</span></strong>: Decaying standard <code>QK-Norm</code> $\gamma$ toward zero suppresses logits harder than omitting QK-Norm and flattens long-context recall; <code>1 + w</code> curbs runaway gains safely.</li>
+  <li><strong><code>1B</code>-scale <code>Pre-Norm / FFN</code> trunk blocks can favor <code>γ → 0</code></strong>: In Moonlight 1B <code>Pre-Norm / FFN</code> ablations with small residual scaling, decaying branch gains toward <code>0</code> stabilizes trunk variance; never copy that rule onto attention <code>QK-Norm</code>.</li>
+</ul>
+
+<p>Two extra production rules govern <code>QK-Norm</code>: first, avoid <strong>MiniMax M2's cross-head normalization</strong> under Tensor Parallelism (which forces an extra <code>all-gather</code> per layer) and normalize strictly <strong>per <code>head_dim</code></strong>; second, pairing <strong><code>vnorm</code></strong> (<em>Stem</em>, <a href="https://arxiv.org/abs/2603.06274" target="_blank" rel="noopener">arXiv:2603.06274</a>) aligns softmax weights with true output magnitude, and gain-free <strong><code>No-γ</code> RMSNorm</strong> is isotropic and <strong>commutes identically with RoPE</strong> (<code>pre-RoPE</code> == <code>post-RoPE</code>).</p>
+
+<h3 id="en-s1-3">1.3 The 1M NIAH $\ell_\infty$ Sharpness Ceiling<a class="heading-anchor" href="#en-s1-3" aria-label="Copy section link">#</a></h3>
+
+<p>Even with <code>1 + w</code>, gain-free <code>QK-Norm</code> hits an algebraic sharpness limit on 1M-token retrieval. At $d_k = 128$ <span class="math-paren">($\sqrt{128} \approx 11.31$)</span>, a single needle achieving the maximum possible dot product $11.31$ against $N = 10^6$ background tokens at $s_{\text{bg}} = 0$ captures at most:</p>
+
+<p>$$\frac{e^{11.31}}{e^{11.31} + 10^6} \approx \mathbf{7.5\%}$$</p>
+
+<p>If background scores edge up to $s_{\text{bg}} = 2$, peak needle attention drops to <strong>~1.1%</strong>! Standard $c \tanh(s/c)$ <code>softcap</code> only compresses score gaps rather than sharpening them, so recovering 1M needle contrast requires learned temperature scaling or hybrid full-attention routing (see <a href="../linear-attention-state-rank-kdaplus-dualcp/">Why Linear Attention Stratifies State Rank</a>).</p>
+
+<hr>
+
+<h2 id="en-s2">2. Moonshot <code>QK-Clip</code> and the "Masking vs. Exposing Bugs" Debate<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s2-1">2.1 Why MLA Blocks Per-Key QK-Norm (<code>MuonClip</code> Split Scaling)<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>In <strong>Kimi K2</strong> (<a href="https://arxiv.org/html/2507.20534v1" target="_blank" rel="noopener">arXiv:2507.20534</a>, §2.1 &amp; Appendix), Moonshot opted for <strong>QK-Clip</strong> inside <strong><code>MuonClip</code></strong> (<a href="../isospectral-optimizers-muon-hyperball-pion/">Why Muon Outpaces AdamW</a>). Because <strong>MLA does not materialize full per-head key matrices during inference</strong>, per-key QK-Norm cannot sit directly on the cache-compressed key path.</p>
+
+<p>Instead, forward dot products stay untouched while training tracks per-head max logit $m_h$. After the optimizer step, whenever $m_h &gt; \tau$, weights rescale by $\gamma = \tau / m_h$ along MLA's decoupled projections:</p>
+
+<p>$$s_{ij} = \frac{(q_i^C)^\top k_j^C + (q_i^R)^\top k_j^R}{\sqrt{d_k}}$$</p>
+
+<p>Head-specific content projections <span class="math-paren">($W^{UQ}, W^{UK}$)</span> scale by $\sqrt{\gamma}$, head-specific rotary queries <span class="math-paren">($W^{QR}$)</span> scale by $\gamma$, and the <strong>head-shared rotary key projection <span class="math-paren">($W^{KR}$)</span> stays untouched</strong> so one spiking head never distorts others.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/qknorm-qkclip-and-attention-output-gating/kimi2025-qkclip-logits.png" alt="Original paper figure (Kimi Team, 2025, Fig. 2): A separate mid-scale vanilla Muon run (left) pushes Max Logits past 1,200, whereas Kimi K2 with MuonClip (right) holds Max Logits at the tau=100 ceiling over the first 70k steps before decaying naturally into the 30-35 range (arXiv:2507.20534)." width="1326" height="374" style="aspect-ratio: 1326 / 374;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: A separate mid-scale vanilla Muon run (left) pushes Max Logits past 1,200, whereas Kimi K2 with MuonClip (right) holds Max Logits at the tau=100 ceiling over the first 70k steps before decaying naturally into the 30-35 range (<a href="https://arxiv.org/abs/2507.20534" target="_blank" rel="noopener">arXiv:2507.20534</a>). (Source: Kimi Team, 2025, Fig. 2)</figcaption>
+</figure>
+
+<p>As <strong>Figure 1</strong> shows, vanilla Muon exceeds 1,200 whereas <code>MuonClip</code> <span class="math-paren">($\tau = 100$)</span> clips 12.7% of heads across the first 70,000 steps before max logits relax to 30–35. Remember the boundary: <strong>QK-Clip is a train-time post-step fix, not an unconditional inference cap</strong>.</p>
+
+<h3 id="en-s2-2">2.2 "Masking vs. Exposing Bugs": A 2×3 Diagnostic Protocol<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Pretraining teams remain split (<a href="../llm-internal-medicine-stability-handbook/">Pretraining Internal Medicine</a>, <a href="../silent-kernel-bugs-and-1ulp-verification/">Silent Kernel Bugs</a>): <code>QK-Clip</code> advocates warn <code>QK-Norm</code> hides scaling or precision bugs behind bounded logits while $m_h$ telemetry exposes them early; <code>QK-Norm</code> (<code>1 + w</code>) advocates value an unconditional forward bound free of $\tau$ tuning or MLA special cases.</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">Open protocol: 2×3 bug-masking matrix</span></summary>
+  <div class="tb-details-body">
+<p>Cross a <strong>known-correct baseline vs. an injected Q/K scale or precision bug</strong> against <strong>vanilla attention, QK-Norm, and QK-Clip</strong> with pinned seed, data order, LR, and kernels. Track pre-norm vector norms, logit quantiles and maxima, attention entropy, clip frequency, and validation loss—finite loss never proves a bug-free kernel.</p>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="en-s3">3. Four-Way Pretraining Showdown and <code>Output Gate</code> vs. <code>DiffAttn V2</code><a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Matched-parameter pretraining ablations sharpen the choice across all four stabilization strategies:</p>
+
+<ol>
+  <li><strong>Four-way showdown (<code>QK-Norm</code> vs. <code>Elementwise Gate</code> vs. <code>Headwise Gate</code> vs. <code>Learnable Sink</code>)</strong>:</li>
+</ol>
+
+<ul>
+  <li><strong><code>QK-Norm</code></strong>: Drops long-context quality if scale decays (and adds friction with Muon);</li>
+  <li><strong><code>Elementwise Gate</code></strong>: Spends too many channel-wise parameters—under parameter-matched 1B–14B comparisons, it <strong>loses decisively to <code>Headwise Gate</code></strong> in both accuracy and throughput;</li>
+  <li><strong><code>Headwise Gate</code></strong>: Runs faster at matched params and aligns mathematically with learnable sinks via $\text{gate} = \sigma(\text{LSE} - \text{sink})$ when LSE variance stays modest;</li>
+  <li><strong><code>Learnable Sink</code></strong>: Per-head scalar $b_h$ adds only <code>num_heads</code> parameters and repeatedly wins cost-stability trade-offs.</li>
+</ul>
+
+<ol start="2">
+  <li><strong>Simple <code>Output Gate</code> beats <code>DiffAttn V2</code> (<code>FoX</code> 1.5× gain)</strong>: <strong>DiffAttn V2</strong> drops V1's unstable norm yet <strong>doubles query FLOPs</strong>; matched <strong><code>Output Gate</code> wins at lower FLOPs</strong>, and in <code>FoX</code> (<a href="https://arxiv.org/abs/2503.02130" target="_blank" rel="noopener">arXiv:2503.02130</a>) adds <strong>~1.5× RoPE's loss drop</strong>.</li>
+</ol>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Control Mechanism</th><th>Intervention Site</th><th>Bounded Property</th><th>Production Trade-Off</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Scalar $\ell_2$ / <code>No-γ</code> QK-Norm</strong></td><td>Every forward $Q, K$</td><td>$\lvert s_{ij}\rvert \le \lvert g\rvert$ or $\sqrt{d_k}$</td><td>Normalize per <code>head_dim</code> (no TP <code>all-gather</code>); ~7.5% 1M NIAH ceiling</td></tr>
+      <tr><td><strong>Qwen3-Next Zero-Centered <code>1 + w</code></strong></td><td>Forward $(\mathbf{1} + w)$</td><td>WD pulls toward $\mathbf{1}$</td><td>Avoids crushing logits; distinct from Pre-Norm $\gamma \to 0$</td></tr>
+      <tr><td><strong>Moonshot <code>QK-Clip</code></strong></td><td>Post-step if $m_h &gt; \tau$</td><td>Per-head weight rescaling</td><td>Train-time telemetry correction; MLA keeps shared $W^{KR}$ intact</td></tr>
+      <tr><td><strong><code>Headwise / Output Gate</code></strong></td><td>Post-attention output</td><td><code>context norm + gate</code></td><td>Beats matched Elementwise &amp; DiffAttn V2; subsumes Sink in FoX</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="en-s4">4. Executable Check and Stability Map<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>This standalone Python script verifies four core properties: (1) gain-free <code>QK-Norm</code> <span class="math-paren">($d_k=128$)</span> capping 1M NIAH mass at <strong>7.5%</strong> <span class="math-paren">($s_{\text{bg}}=0$)</span> and <strong>1.1%</strong> <span class="math-paren">($s_{\text{bg}}=2$)</span>; (2) <code>QK-Clip</code> $\sqrt{\gamma}=0.5$ rescaling on MLA content branches; (3) <code>1 + w</code> decaying toward 1.0 vs. standard $\gamma$ shrinking toward 0; and (4) <code>No-γ</code> RMSNorm commuting identically with 2D RoPE:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">from</span> <span class="tok-bi">math</span> <span class="tok-kw">import</span> cos, exp, isclose, sin, sqrt
+
+<span class="tok-com"># 1. Gain-free QK-Norm (d=128) 1M NIAH softmax mass ceiling</span>
+s_max = sqrt(<span class="tok-num">128</span>)
+m_bg0 = exp(s_max) / (exp(s_max) + <span class="tok-num">1e6</span>)
+m_bg2 = exp(s_max) / (exp(s_max) + <span class="tok-num">1e6</span> * exp(<span class="tok-num">2.0</span>))
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;1M NIAH: bg0={m_bg0:.1%}, bg2={m_bg2:.1%}&quot;</span>)
+<span class="tok-kw">assert</span> <span class="tok-num">0.07</span> &lt; m_bg0 &lt; <span class="tok-num">0.08</span> <span class="tok-kw">and</span> <span class="tok-num">0.01</span> &lt; m_bg2 &lt; <span class="tok-num">0.012</span>
+
+<span class="tok-com"># 2. QK-Clip MLA content branch sqrt(gamma) rescaling</span>
+scale = sqrt(<span class="tok-num">100.0</span> / <span class="tok-num">400.0</span>)
+<span class="tok-kw">assert</span> isclose((<span class="tok-num">20.0</span> * scale) ** <span class="tok-num">2</span>, <span class="tok-num">100.0</span>)
+
+<span class="tok-com"># 3. Zero-centered (1 + w) decays toward 1.0, not 0.0</span>
+w_zero, wd = <span class="tok-num">0.25</span>, <span class="tok-num">0.1</span>
+g_zero = <span class="tok-num">1.0</span> + w_zero * (<span class="tok-num">1.0</span> - wd)
+g_std = (<span class="tok-num">1.0</span> + w_zero) * (<span class="tok-num">1.0</span> - wd)
+<span class="tok-kw">assert</span> <span class="tok-bi">abs</span>(g_zero - <span class="tok-num">1.0</span>) &lt; <span class="tok-bi">abs</span>(w_zero) <span class="tok-kw">and</span> g_std &lt; <span class="tok-num">1.0</span> + w_zero
+
+<span class="tok-kw">def</span> <span class="tok-fn">rot2d</span>(v, ang):
+    c, s = cos(ang), sin(ang)
+    <span class="tok-kw">return</span> (c * v[<span class="tok-num">0</span>] - s * v[<span class="tok-num">1</span>], s * v[<span class="tok-num">0</span>] + c * v[<span class="tok-num">1</span>])
+
+<span class="tok-kw">def</span> <span class="tok-fn">rms_no_gamma</span>(v):
+    rms = sqrt(<span class="tok-bi">sum</span>(x * x <span class="tok-kw">for</span> x <span class="tok-kw">in</span> v) / <span class="tok-bi">len</span>(v))
+    <span class="tok-kw">return</span> <span class="tok-bi">tuple</span>(x / rms <span class="tok-kw">for</span> x <span class="tok-kw">in</span> v)
+
+<span class="tok-com"># 4. No-gamma RMSNorm commutes identically with 2D RoPE</span>
+v0 = (<span class="tok-num">3.2</span>, -<span class="tok-num">1.7</span>)
+a = rms_no_gamma(rot2d(v0, <span class="tok-num">0.9</span>))
+b = rot2d(rms_no_gamma(v0), <span class="tok-num">0.9</span>)
+<span class="tok-kw">assert</span> <span class="tok-bi">all</span>(isclose(x, y, rel_tol=<span class="tok-num">1e-9</span>) <span class="tok-kw">for</span> x, y <span class="tok-kw">in</span> <span class="tok-bi">zip</span>(a, b))
+<span class="tok-bi">print</span>(<span class="tok-str">&quot;QK-Norm, 1M NIAH, QK-Clip, and RoPE-commute OK.&quot;</span>)</code></pre>
+</div>
+
+<p>Figure 2 maps the three logit-control paths alongside the 1M sharpness ceiling and the module-level <code>1 + w</code> vs. <code>Pre-Norm γ → 0</code> boundary:</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 256" role="img" aria-label="Left: QK-Norm 1+w vs. Pre-Norm γ→0 &amp; 1M Ceiling; Right: QK-Clip &amp; Output Gate Showdown">
+      <defs>
+      <marker id="j18f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="j18f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="j18f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="j18f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="j18f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="232" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: QK-Norm 1+w vs. Pre-Norm γ→0 &amp; 1M Ceiling; Right: QK-Clip &amp; Output Gate Showdown</text>
+      <rect class="tz-inner" x="24" y="48" width="370" height="184" rx="12"/>
+      <text class="tz-label" x="209" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. QK-Norm Decay Split &amp; 1M NIAH Ceiling</text>
+      <rect class="tz-op" x="38" y="80" width="342" height="42" rx="6"/>
+      <text class="tz-op-text" x="209" y="97" text-anchor="middle" font-size="9.8" font-weight="600">Attention QK-Norm needs 1+w (γ→1)</text>
+      <text class="tz-sub" x="209" y="113" text-anchor="middle" font-size="9.2">γ→0 crushes logits · Pre-Norm γ→0 stays 1B FFN</text>
+      <rect class="tz-warn" x="38" y="128" width="342" height="42" rx="6"/>
+      <text class="tz-warn-text" x="209" y="145" text-anchor="middle" font-size="9.8" font-weight="600">d=128 1M NIAH peak ≈7.5% (s_bg=0)</text>
+      <text class="tz-sub" x="209" y="161" text-anchor="middle" font-size="9.2">Drops to ≈1.1% at s_bg=2 (needs learned temp)</text>
+      <rect class="tz-node" x="38" y="176" width="342" height="42" rx="6"/>
+      <text class="tz-label" x="209" y="193" text-anchor="middle" font-size="9.8" font-weight="600">Norm per head_dim (no TP all-gather)</text>
+      <text class="tz-sub" x="209" y="209" text-anchor="middle" font-size="9.2">No-γ commutes w/ RoPE · pair vnorm for output</text>
+      <rect class="tz-inner" x="406" y="48" width="370" height="184" rx="12"/>
+      <text class="tz-label" x="591" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. QK-Clip Rescaling &amp; Output Gate Gains</text>
+      <rect class="tz-warn" x="420" y="80" width="342" height="42" rx="6"/>
+      <text class="tz-warn-text" x="591" y="97" text-anchor="middle" font-size="9.8" font-weight="600">Moonshot QK-Clip (τ=100, MuonClip)</text>
+      <text class="tz-sub" x="591" y="113" text-anchor="middle" font-size="9.2">MLA hides full K · √γ UQ/UK, γ QR, W_KR intact</text>
+      <rect class="tz-node" x="420" y="128" width="342" height="42" rx="6"/>
+      <text class="tz-label" x="591" y="145" text-anchor="middle" font-size="9.8" font-weight="600">2×3 Matrix: Masking vs. Exposing Bugs</text>
+      <text class="tz-sub" x="591" y="161" text-anchor="middle" font-size="9.2">QK-Norm hides broken scale · QK-Clip alerts m_h</text>
+      <rect class="tz-op" x="420" y="176" width="342" height="42" rx="6"/>
+      <text class="tz-op-text" x="591" y="193" text-anchor="middle" font-size="9.8" font-weight="600">Output Gate beats DiffAttn V2 &amp; Elem.</text>
+      <text class="tz-sub" x="591" y="209" text-anchor="middle" font-size="9.2">FoX gate adds ~1.5× RoPE gain · subsumes Sinks</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Zero-centered 1+w vs. Pre-Norm γ→0 decay boundary, 7.5% 1M NIAH sharpness ceiling at d=128, and QK-Clip vs. Output Gate showdown.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Alex Henry et al. (2020). <em>Query-Key Normalization for Transformers</em> (<code>QK-Norm</code>). <a href="https://arxiv.org/abs/2010.04245" target="_blank" rel="noopener">arXiv:2010.04245</a></li>
+  <li>Qwen Team (2025). <em>Qwen3-Next: Towards Ultimate Training &amp; Inference Efficiency</em> (Qwen3NextRMSNorm zero-centered $1 + w$). <a href="https://qwen.ai/blog?id=4074cca80393150c248e508aa62983f9cb7d27cd" target="_blank" rel="noopener">Qwen Blog</a></li>
+  <li>Kimi Team (2025). <em>Kimi K2: Open Agentic Intelligence</em> (§2.1 &amp; Appendix, <code>MuonClip</code> / <code>QK-Clip</code>). <a href="https://arxiv.org/html/2507.20534v1" target="_blank" rel="noopener">arXiv:2507.20534</a></li>
+  <li>Stem Authors (2026). <em>Stem: Rethinking Causal Information Flow in Sparse Attention</em> (<code>vnorm</code>). <a href="https://arxiv.org/abs/2603.06274" target="_blank" rel="noopener">arXiv:2603.06274</a></li>
+  <li>Zhixuan Lin et al. (2025). <em>Forgetting Transformer: Softmax Attention with a Forget Gate</em> (<code>FoX</code>). <a href="https://arxiv.org/abs/2503.02130" target="_blank" rel="noopener">arXiv:2503.02130</a> · Differential Transformer V2 Notes (<a href="https://spiky-homegrown-4cb.notion.site/Differential-Transformer-V2-2e7baa052def80ecaa93d4d67d125417" target="_blank" rel="noopener">Notion</a>).</li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a>
+    <a class="doc-pager-card is-next" href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-pager-dir">Next →</span><span class="doc-pager-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="注意力、RoPE、线性混合与稀疏检索" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">Attention Sink、巨型激活与 Softmax1</span></a>
+    <a class="doc-pager-card is-next" href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-pager-dir">下一节 →</span><span class="doc-pager-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a>
+  </nav>
+
+  <aside class="note-provenance" aria-label="Handbook note attribution">
+    <span class="note-provenance-label" data-lang-content="en">Handbook Synthesis Note</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>架构手册研读笔记</span>
+    <span data-lang-content="en">Independent study note synthesizing primary papers, open-source implementations, and practitioner failure modes listed in References above. When citing results, please cite the original papers directly.</span>
+    <span data-lang-content="zh" hidden>本文为结合上方参考文献、开源实现与工程排障实践整理的双语研读笔记；学术引用请直接指向原始论文与原作者。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '治 Logit 跑飞的三条路：QK-Norm、QK-Clip 与注意力输出门控', en: 'Three Ways to Tame Runaway Logits: QK-Norm, QK-Clip, and Attention Output Gating' };
+    var pills = { zh: '注意力与 RoPE', en: 'Attention & RoPE' };
+    var pillHrefs = { zh: '../../?cat=handbook&topic=Attention%20%26%20RoPE&lang=zh', en: '../../?cat=handbook&topic=Attention%20%26%20RoPE' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>
