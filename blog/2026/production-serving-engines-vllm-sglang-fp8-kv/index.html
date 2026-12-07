@@ -1,0 +1,1068 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <title>Production Serving Engines: vLLM, SGLang, TRT-LLM, FP8 KV Collapse, and MLA Incremental Prefill · Feiyang Liu</title>
+  <meta name="description" content="vLLM vs SGLang vs TRT-LLM trade-offs, MLA 100k+4k incremental prefill arithmetic (+25.58B vs +600B), Tensor Core M-tile roofs, sconv/FP8-KV/RDMA leaks, and Blackwell W4A8.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Production Serving Engines: vLLM, SGLang, TRT-LLM, FP8 KV Collapse, and MLA Incremental Prefill">
+  <meta property="og:description" content="vLLM vs SGLang vs TRT-LLM trade-offs, MLA 100k+4k incremental prefill arithmetic (+25.58B vs +600B), Tensor Core M-tile roofs, sconv/FP8-KV/RDMA leaks, and Blackwell W4A8.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/production-serving-engines-vllm-sglang-fp8-kv/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/production-serving-engines-vllm-sglang-fp8-kv.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="Inference Systems">
+  <meta property="article:tag" content="KV Cache">
+  <meta property="article:tag" content="SGLang">
+  <meta property="article:tag" content="vLLM">
+  <meta property="article:tag" content="Inference Systems">
+  <meta property="article:tag" content="KV Cache">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Production Serving Engines: vLLM, SGLang, TRT-LLM, FP8 KV Collapse, and MLA Incremental Prefill">
+  <meta name="twitter:description" content="vLLM vs SGLang vs TRT-LLM trade-offs, MLA 100k+4k incremental prefill arithmetic (+25.58B vs +600B), Tensor Core M-tile roofs, sconv/FP8-KV/RDMA leaks, and Blackwell W4A8.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/production-serving-engines-vllm-sglang-fp8-kv.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/production-serving-engines-vllm-sglang-fp8-kv/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Production Serving Engines: vLLM, SGLang, TRT-LLM, FP8 KV Collapse, and MLA Incremental Prefill", "alternativeHeadline": "生产级推理引擎踩坑：vLLM、SGLang、TRT-LLM、FP8 KV 精度崩溃与 MLA 增量 Prefill", "description": "Comparing production trade-offs across vLLM, SGLang, and TRT-LLM; deriving DeepSeek-V3's MLA incremental prefill compute bomb under 100k prefix hit + 4k new tokens (+25.59B decompressed vs. +599.65B absorbed extra MACs/tok, totaling 625.24B / ~16.9x active params); detailing Tensor Core M-tile head-count roofs (32/64/128/256), FlashInfer TC speedups, DeepSeek DualPath (1.87x/1.96x), SpecDec HBM KV relief, SGLang's sconv zero-state bug (55% -> 35%), FP8 KV temp=1 checks against FP16 baselines (95% -> 80%), cross-request RDMA KV leaks, and Blackwell W4A8 vs. W4A4.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/production-serving-engines-vllm-sglang-fp8-kv/"}, "image": ["https://zaychikliu.github.io/assets/img/og/production-serving-engines-vllm-sglang-fp8-kv.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Inference Systems", "KV Cache", "SGLang", "vLLM"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Transformer Primitives &amp; Depth Residuals</div>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">NoPE, Short Conv, GDN &amp; KDA 3:1 Hybrids</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, QK-Norm &amp; QK-Clip</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">External Memory, KV Compression &amp; Context Offload</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">KV Eviction, KIVI Asymmetric Quant &amp; Compression</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Looped Depth, Folded MoE &amp; Latent Theory</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Cross-Loop Beacons &amp; NVFP4 Outlier Collapse</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops &amp; Free Pause Tokens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Sparse MoE Engineering &amp; Low-Bit Quantization</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">MoE WGMMA Tile Padding &amp; DDR5 Offload</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">MoE Quantization: NVFP4, MXFP8 &amp; SR Pitfalls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; SlimQwen Pruning</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Architecture Field Guide: Dense Floors &amp; SFT</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Inference Architecture &amp; Production Serving Engines</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix Cache Illusion &amp; PD/AFD/EPD</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li class="is-active"><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">vLLM, SGLang, TRT-LLM, FP8 KV &amp; MLA Prefill</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI Silicon, Clusters &amp; Compute Economics</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Kernels, Distributed Systems &amp; Numerical Hygiene</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; RMS Diagnostics</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs &amp; 1-ULP Verification</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; KernelBench Audits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: FSDP2, Megatron &amp; NCCL Contention</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch Decay &amp; Eval Drift</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Post-Training, RL, SFT &amp; Model Merging</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Soft-MTP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes, Critic Comeback &amp; Async Infra</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA, SFT Hygiene, Model Merging &amp; KITE Upcycling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 62 Architecture Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">基础模块与纵深残差</div>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">注意力、RoPE、线性混合与稀疏检索</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">从 NoPE 到 GDN/KDA 为何走向 3:1 混合</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、QK-Norm 与 QK-Clip</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">外部记忆、KV 压缩与持续学习</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐、KIVI 非对称量化与上下文压缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">循环深度、折叠架构与潜空间理论</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">循环跨轮信号灯与 NVFP4 离群坍缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">循环固定点收敛与 Free-Pause 独立思考流</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">稀疏 MoE 实战与低比特量化</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡演进与 QB/Loss-Free 选型</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">MoE 算子 Padding、WGMMA 对齐与 DDR5 卸载</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">MoE 混合精度量化：NVFP4、MXFP8 与 SR 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 SlimQwen 剪枝</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、重复过拟合与微调</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">推理系统架构与生产引擎</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与 PD/AFD/EPD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li class="is-active"><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎踩坑：vLLM、SGLang、FP8 KV 与 MLA 增量 Prefill</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI 芯片、集群物理与算力经济学</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">分布式系统、Kernel 与数值卫生</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与 RMS 诊断</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug 与 1-ULP 精度验证</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与 KernelBench 反作弊审计</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型：FSDP2、Megatron、NCCL SM 争用与 GC 停顿</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">预训练缩放、分词器、优化器与评测</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据配比、多轮衰减与评估失效</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">后训练、强化学习与模型合并</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与 Soft-MTP</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 配方、Critic 回归与长程异步调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA、SFT 卫生、模型合并与 KITE Upcycling</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 62 篇长文目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Inference%20Systems">Inference Systems</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Production Serving Engines: vLLM, SGLang, TRT-LLM, FP8 KV Collapse, and MLA Incremental Prefill</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="11 min read" data-read-zh="约 14 分钟"><time datetime="2026-12-07">7 December 2026</time> · 11 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Inference%20Systems" data-tag="Inference Systems">#Inference Systems</a> <a class="post-tag-pill" href="../../?tag=KV%20Cache" data-tag="KV Cache">#KV Cache</a> <a class="post-tag-pill" href="../../?tag=SGLang" data-tag="SGLang">#SGLang</a> <a class="post-tag-pill" href="../../?tag=vLLM" data-tag="vLLM">#vLLM</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>On DeepSeek-V3 with 100k prefix hit + 4k new tokens, decompressing MLA latent KV costs +25.59B MACs/tok whereas keeping the absorbed path burns +599.65B extra (625.24B total / ~16.9x active params).</li>
+      <li>Tensor Core M-tile floors dictate head counts (32 triggers Q-dup, 64 balances H20, 128 saturates Hopper, 256 Blackwell); DeepSeek DualPath lifts offline/online throughput 1.87x/1.96x.</li>
+      <li>Greedy evals miss three silent production bugs: SGLang sconv zero-state hits (55% -&gt; 35% SWE), FP8 KV collapse at temp=1 (95% -&gt; 80% format accuracy), and async RDMA KV write-after-free leaks.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>DeepSeek-V3 在 100k 前缀命中 + 4k 新输入下的增量 Prefill，把 latent KV 还原为显式 KV 只需 +25.59B MACs/tok，而盲目保留吸收路径则要多算 +599.65B（合计 625.24B / ~16.9× 激活参数）。</li>
+      <li>Tensor Core M-tile 决定了 Query 头数下界（32 头复制浪费、64 头够喂 H20 却喂不满 Hopper、128 满 Hopper/256 满 Blackwell）；DualPath 双路加载把离线/在线吞吐推高 1.87×/1.96×。</li>
+      <li>贪心解码与常规 PPL 会漏掉三大线上事故：SGLang sconv 命中归零（SWE 55%→35%）、FP8 KV 在 temp=1 采样下格式掉点（95%→80%），以及 RDMA 异步 KV 池溢出写后复用。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 推理引擎“御三家”选型与专用引擎潮边界</a></li>
+      <li><a href="#zh-s2">2. MLA 增量 Prefill 算力炸弹、头数屋顶线与 DualPath</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 为什么 99% 前缀命中会在 MLA 上反咬一口（+25.59B vs. +599.65B）</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Tensor Core M-tile 头数屋顶线与 FlashInfer 核切换</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 DualPath 双路径加载与投机解码的隐蔽收益：释放 HBM KV 容量</a></li>
+      <li><a href="#zh-s3">3. 静默服务降智、RDMA 跨请求 KV 泄漏与量化边界</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 SGLang PR #34043 与 FP8 KV 宽松采样崩溃（图 2(a)）</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 SGLang 跨请求 RDMA KV 泄漏（写后复用竞态）</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 Blackwell 原生 W4A8 复兴 vs. W4A4 PTQ 崩塌</a></li>
+      <li><a href="#zh-s4">4. 代码验证与生产上线检查清单</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">上线前必查的四条验收门禁</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. The Serving Engine Matrix: vLLM vs. SGLang vs. TRT-LLM</a></li>
+      <li><a href="#en-s2">2. MLA Incremental Prefill Arithmetic, Head Roofline, and DualPath</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 The 100k Prefix Hit + 4k New MLA Compute Bomb (+25.59B vs. +599.65B)</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Tensor Core M-tile Head Roofline and FlashInfer Kernel Gains</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 DualPath Loading (1.87× / 1.96×) and Speculative Decoding HBM KV Relief</a></li>
+      <li><a href="#en-s3">3. Silent Serving Degradation, RDMA KV Leaks, and Quantization Boundaries</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 SGLang PR #34043 and FP8 KV temp = 1 Format Collapse (Figure 2(a))</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 SGLang Cross-Request RDMA KV Leak (Write-After-Free)</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Blackwell Native W4A8 vs. W4A4 PTQ Collapse</a></li>
+      <li><a href="#en-s4">4. Executable Sanity Check and Pre-Deploy Serving Gates</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">Four Pre-Deploy Production Gates</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 推理引擎“御三家”选型与专用引擎潮边界</a></li>
+      <li><a href="#zh-s2">2. MLA 增量 Prefill 算力炸弹、头数屋顶线与 DualPath</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 为什么 99% 前缀命中会在 MLA 上反咬一口（+25.59B vs. +599.65B）</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Tensor Core M-tile 头数屋顶线与 FlashInfer 核切换</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 DualPath 双路径加载与投机解码的隐蔽收益：释放 HBM KV 容量</a></li>
+      <li><a href="#zh-s3">3. 静默服务降智、RDMA 跨请求 KV 泄漏与量化边界</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 SGLang PR #34043 与 FP8 KV 宽松采样崩溃（图 2(a)）</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 SGLang 跨请求 RDMA KV 泄漏（写后复用竞态）</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 Blackwell 原生 W4A8 复兴 vs. W4A4 PTQ 崩塌</a></li>
+      <li><a href="#zh-s4">4. 代码验证与生产上线检查清单</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">上线前必查的四条验收门禁</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. The Serving Engine Matrix: vLLM vs. SGLang vs. TRT-LLM</a></li>
+      <li><a href="#en-s2">2. MLA Incremental Prefill Arithmetic, Head Roofline, and DualPath</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 The 100k Prefix Hit + 4k New MLA Compute Bomb (+25.59B vs. +599.65B)</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Tensor Core M-tile Head Roofline and FlashInfer Kernel Gains</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 DualPath Loading (1.87× / 1.96×) and Speculative Decoding HBM KV Relief</a></li>
+      <li><a href="#en-s3">3. Silent Serving Degradation, RDMA KV Leaks, and Quantization Boundaries</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 SGLang PR #34043 and FP8 KV temp = 1 Format Collapse (Figure 2(a))</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 SGLang Cross-Request RDMA KV Leak (Write-After-Free)</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Blackwell Native W4A8 vs. W4A4 PTQ Collapse</a></li>
+      <li><a href="#en-s4">4. Executable Sanity Check and Pre-Deploy Serving Gates</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">Four Pre-Deploy Production Gates</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>短输入、低并发与贪心解码（Greedy Decoding）下跑出的离线漂亮基准，往往会掩盖推理引擎上线后真正致命的四类事故。前两类卡在算力与硬件瓦片：<strong>看似省显存的高命中率前缀缓存反手在 MLA 上炸出 16.9× 增量 Prefill 算力</strong>；<strong>多头分组比（GQA/MLA）与 Tensor Core <code>M-tile</code> 几何门限错位</strong>。</p>
+
+<p>后两类则直接打穿线上正确性与数据隔离：<strong>标准困惑度（PPL）与贪心评测完全漏检的静默精度退化（如 <code>temp=1</code> 下格式正确率跌 15 个百分点，或 <code>sconv</code> 状态归零让长上下文代码通过率直降 20 个百分点）</strong>；以及<strong>异步 RDMA 写入与超限准入逻辑竞态引发的跨请求 KV Cache 暴露</strong>。</p>
+
+<p>把这几本生产事故账理清，才能判断什么时候该老老实实用通用引擎，什么时候必须手改调度器或量化路径，以及为什么不能把单并发基准直接当成在线服务选型依据。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 推理引擎“御三家”选型与专用引擎潮边界<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>截至 2026 年，在线 LLM 服务依然围绕 <strong><code>vLLM</code>、<code>SGLang</code> 与 <code>TensorRT-LLM</code>（TRT-LLM）</strong> 三套主力框架展开，只是各自暴露出的工程脆弱点已经非常具体：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>推理引擎</th><th>核心优势与调度特征</th><th>高发生产痛点与维护边界</th><th>最适用场景</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>vLLM</code> (<code>v1</code> 架构)</strong></td><td>模型与硬件生态最全，调度器结构干净，一键部署成熟</td><td><code>v1</code> 引擎深度绑定 <code>FlashInfer</code> 固定 KV 布局与统一页大小（如 <code>page=16</code>），混用 MLA 与卷积层常被迫拆层掉速；原生 DP 路由默认缺乏缓存感知，高并发常需外置定时轮询缓存状态的轻量调度器；小版本升级易引发评测波动（生产务必锁死精确版本号）</td><td>多模型混部、追求稳定上线、不想频繁改引擎源码的通用服务团队</td></tr>
+      <tr><td><strong><code>SGLang</code></strong></td><td><code>RadixAttention</code> 前缀树支持细粒度 <code>page=1</code> 复用，新特性迭代快（原生集成 <code>DeepEP</code>、多级缓存、<code>DFlash</code>/<code>DSpark</code> 与 RL 框架如 <code>slime</code>）</td><td>快速合入新特性带来更高的状态生命周期风险（如后文 <code>sconv + Radix + SpecDec</code> 内存损坏、跨请求 RDMA KV 泄漏、FA3 路径漏掉动态缩放导致 FP8 KV 漂移，以及长跑多日后 Python GC 触发随机长卡顿）</td><td>RL 训练 Rollout 后端、强依赖前缀缓存命中率、需要手改稀疏/线性注意力源码的团队</td></tr>
+      <tr><td><strong><code>TRT-LLM</code></strong></td><td>低比特量化格式最完整，Blackwell/Hopper 定制算子优化极深（如针对 <code>GLM-5.2</code> 在 2 台 GB200 上重整栈可实现 <code>102 → 647 tok/s</code> 的 6.3× 提速）</td><td>C++/TensorRT 构建栈沉重，改一个自定义算子往往要重编译整套框架；面对非规则生产输入时极难排查（曾出现抽取模型在客户端偶发忽略一半输入且本地难复现的引擎级 Bug）</td><td>固定旗舰模型、吃满低比特量化（<code>W4A8</code> / <code>FP4</code>）且有专职底层编译团队维护的场景</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>2026 年也密集涌现出一批面向极端延迟或特定工作负载的专用引擎：例如 DeepSeek 开源的 <code>DeepInfer</code>（支持 <code>DSpark</code>、<code>SWA Bounded Replay</code> 与异步调度），以及编译器驱动的 <code>TileRT</code> 与 <code>sgl-muse-mega</code>（依靠每层一个持久化 Megakernel、<code>DFlash V2</code> 与指令缓存预热，在 <code>8×GB300</code> 低批量场景下将单用户解码推破 <code>1,000–1,109 tok/s</code>）。</p>
+
+<p>另一些项目则把运行时做薄到极致，包括不足 3,000 行 Rust 把模型和已编译内核当作可校验程序的 <code>kern</code>，以及面向 Agent 分支动态切换 PD 角色的 <code>Evolving Infra</code>。</p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>选型判断：什么时候不要自建专用推理引擎</strong></p>
+  <p>只有当你锁定<strong>单一主力模型</strong>、业务明确愿意用批量并发去换 <strong>300–1,000 tok/s 极限低延迟</strong>（例如 VIP 专线或实时交互 Agent），并且具备从内核到底层调度器的全栈验证回归能力时，自研专用引擎才划算。对于需要持续接入新模型、混跑多租户流量的团队，正确做法是<strong>守住 <code>vLLM</code> / <code>SGLang</code> 主干，把精力投向独立算子库（<code>FlashInfer</code>、<code>DeepGEMM</code>、<code>CAKE</code>）与外置缓存感知路由</strong>，而非每隔半年重写一个“只测过单并发”的推理轮子。</p>
+</div>
+
+<hr>
+
+<h2 id="zh-s2">2. MLA 增量 Prefill 算力炸弹、头数屋顶线与 DualPath<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s2-1">2.1 为什么 99% 前缀命中会在 MLA 上反咬一口（<code>+25.59B</code> vs. <code>+599.65B</code>）<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>Multi-head Latent Attention（MLA）把每 token 的 KV 压缩进低秩潜向量 $c_t^{\text{KV}}$（例如 DeepSeek-V3 中 $d_c = 512$），在显存占用和解码带宽上极其省钱；然而一旦把它放进多轮对话或 Agent 场景的<strong>高前缀缓存命中增量 Prefill</strong>（Incremental Prefill），工程师很快会撞上一笔反直觉的算力反噬。</p>
+
+<p>假设在 <strong>DeepSeek-V3</strong>（共 $L = 61$ 层、$h = 128$ 个查询头、每头维度 $d_h = 128$、潜空间维度 $d_c = 512$，单 token 总激活参数量仅 <strong>$37\text{B}$</strong>）上，一个请求命中了 <strong>$S_{\text{hit}} = 100{,}000$</strong> 个前缀 token 的缓存，只需为 <strong>$S_{\text{new}} = 4{,}000$</strong> 个新输入 token 做增量 Prefill（约 <code>96%–99%</code> 缓存命中档位）。此时计算引擎面临两条路径二选一，其算术账目在 <strong>图 1(a)</strong> 中一目了然：</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/production-serving-engines-vllm-sglang-fp8-kv/mla-incremental-prefill-and-head-roof.png" alt="生产推理算力账。(a) DeepSeek-V3（37B 激活参数）在 100k 前缀命中 + 4k 新输入下的 MLA 增量 Prefill 开销：将 latent 还原为 KV 需额外 +25.59B MACs/tok（精确 25.585B），而走不解压的吸收路径则要多吃 +599.65B 额外 MACs/tok（合计 625.24B，约为激活参数量的 16.9×）。(b) Tensor Core M-tile 对 Query 头数的饱和门槛（32 头触发 Q 复制开销；64 头在 H20 上较平衡但在 Hopper 上打不满；128 头打满 Hopper / 256 头打满 Blackwell；FlashInfer TC 核提速 10–30%、H20 上最高 2×）、DeepSeek DualPath 双路径加载（离线 1.87× / 在线 1.96× 吞吐提升）及投机解码释放并发 HBM KV 容量的机制。" width="1600" height="1000" style="aspect-ratio: 1600 / 1000;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：生产推理算力账。(a) DeepSeek-V3（37B 激活参数）在 100k 前缀命中 + 4k 新输入下的 MLA 增量 Prefill 开销：将 latent 还原为 KV 需额外 +25.59B MACs/tok（精确 25.585B），而走不解压的吸收路径则要多吃 +599.65B 额外 MACs/tok（合计 625.24B，约为激活参数量的 16.9×）。(b) Tensor Core M-tile 对 Query 头数的饱和门槛（32 头触发 Q 复制开销；64 头在 H20 上较平衡但在 Hopper 上打不满；128 头打满 Hopper / 256 头打满 Blackwell；FlashInfer TC 核提速 10–30%、H20 上最高 2×）、DeepSeek DualPath 双路径加载（离线 1.87× / 在线 1.96× 吞吐提升）及投机解码释放并发 HBM KV 容量的机制。</figcaption>
+</figure>
+
+<p>用三行基本乘法就能把 <strong>图 1(a)</strong> 的两个柱子算到分毫不差：</p>
+
+<ol>
+  <li><strong>路径一：把缓存的 $c_t^{\text{KV}}$ 解压还原回完整 $K_{\text{nope}}, V$</strong>：每个被命中的缓存 token 需要经过 $W_{UK}$ 和 $W_{UV}$ 两条上投影，每层每次投入 $d_c \cdot (2 d_h) \cdot h$ 次乘加；按 $100{,}000 / 4{,}000 = 25\times$ 分摊到每个新输入 token 上，仅解压本身就需要：</li>
+</ol>
+
+<p>$$\text{MACs}_{\text{decomp}} = 61 \times 512 \times (128 + 128) \times 128 \times \frac{100{,}000}{4{,}000} \approx 25.59 \times 10^9 \text{ MACs/tok}$$</p>
+
+<p>这已经相当于 DeepSeek-V3 全部 37B 激活参数的 <strong>$0.69\times$</strong>（精确值为 <strong><code>25.585B</code> ≈ <code>+25.59B MACs/tok</code></strong>）。</p>
+
+<ol start="2">
+  <li><strong>路径二：不解压，直接走权重吸收（Absorbed）路径算注意力</strong>：如果为了省显存临时展开缓冲区而保持吸收态——即让 Query 和输出都在 512 维潜空间里直接与 $100{,}000$ 个缓存向量做点积与加权求和——那么每个新 token 对每个缓存 token、每个头在 $QK^\top$ 与 $PV$ 上总共要遍历 $512 + 512 = 1{,}024$ 维，而非解压后的 $128 + 128 = 256$ 维（差值 $768$ 维/头；注意共享的 64 维 RoPE 通道两条路径都要算）。仅这多出来的 768 维核心注意力乘加就是：</li>
+</ol>
+
+<p>$$\text{MACs}_{\text{abs-extra}} = 61 \times 128 \times (1{,}024 - 256) \times 100{,}000 \approx 599.65 \times 10^9 \text{ MACs/tok}$$</p>
+
+<p>约合 <strong><code>+599.65B</code></strong> 额外 MACs/tok；连同解压基数合并计算为 <strong><code>625.24B MACs/tok</code></strong>，<strong>等价于把 37B 激活模型每个新 token 的前向计算放大了 <code>16.90×</code></strong>！</p>
+
+<p><strong>结论非常硬核</strong>：<strong>前缀缓存省下的是 HBM 显存容量，而不是吸收态 MLA 注意力的浮点计算量</strong>。这也直接解释了两个架构演变方向：一是 Kimi 系列直接把头数砍半（<code>128 → 64</code>）、GLM 系列把头数减半同时加宽头维，降低长文注意力乘加系数；二是 DeepSeek 后续引入 <strong>DSA（Dynamic Sparse Attention）</strong> 索引器，在 100k–1M 上下文中先筛掉大部分无关缓存块，避免每个新 token 硬吃全前缀注意力计算。</p>
+
+<h3 id="zh-s2-2">2.2 Tensor Core <code>M-tile</code> 头数屋顶线与 <code>FlashInfer</code> 核切换<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>与 MLA 增量计算量相对的，是解码和短查询下 <strong>Tensor Core 硬件瓦片（<code>M-tile</code>）对 Query 头数的饱和门槛</strong>（见 <strong>图 1(b)</strong> 顶部卡片）：</p>
+
+<ul>
+  <li><strong><code>32</code> 个查询头</strong>：在现代 GPU 的矩阵乘原语（<code>M-tile</code>）面前行维度偏瘦，强行跑 Tensor Core 注意力容易触发 <code>Q</code> 复制填充（Q-duplication）以及额外的投影小 GEMM 开销；</li>
+  <li><strong><code>64</code> 个查询头</strong>：在算力相对 HBM 带宽偏弱的 <strong>H20</strong> 上处于甜点平衡区（相比 128 头把 MLA 算术强度砍掉约 $1/3$，避免 H20 过早撞上算力墙），但在 <strong>H100 / H800</strong> 上仍吃不满 Tensor Core 瓦片；</li>
+  <li><strong><code>128</code> 头（Hopper）与 <code>256</code> 头（Blackwell）</strong>：能够自然填满 Hopper 与 Blackwell 的 Tensor Core <code>M-tile</code> 调度周期，榨出完整硬件计算密度。</li>
+</ul>
+
+<p>当模型采用高分组比 GQA（例如 <code>q_heads / kv_heads &gt;= 8</code>）或 MLA 时，切勿用传统 CUDA Core 写解码注意力——采用 <strong><code>FlashInfer</code> 的 Tensor Core 解码路径</strong>，在常规 Hopper 硬件上即可获得 <strong><code>+10%–30%</code></strong> 的稳定提速，而在 CUDA Core 尤其薄弱的 <strong>H20</strong> 上最高可达 <strong><code>2×</code> 加速</strong>。</p>
+
+<p>关于 <code>M-tile = 16</code> 在低组比 GQA 下的补零特性以及不同架构的标量屋顶线，可参看<a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh">《GPU 微架构演进：为什么 H100 已经显老，以及 Blackwell 与 Rubin 的算存失衡瓶颈》</a>。</p>
+
+<h3 id="zh-s2-3">2.3 <code>DualPath</code> 双路径加载与投机解码的隐蔽收益：释放 HBM KV 容量<a class="heading-anchor" href="#zh-s2-3" aria-label="复制小节链接">#</a></h3>
+
+<p>在多轮 Agent 负载下，就算 Prefill-Decode（PD）分离集群部署了大容量外部 KV 存储池（如本地 NVMe / 3FS），传统单路径加载也会把所有外部 KV 读取全压到 Prefill 节点有限的网卡（NIC）上，导致 Decode 节点网卡大量闲置。</p>
+
+<p>DeepSeek 提出的 <strong><code>DualPath</code></strong>（见 <strong>图 1(b)</strong> 中段卡片）引入<strong>双路径加载机制（Storage → Prefill 与 Storage → Decode 并行直通）</strong>，直接打掉单侧 NIC 吞吐瓶颈，在内部生产级推理系统上取得了 <strong>离线吞吐 <code>1.87×</code>、在线服务吞吐 <code>1.96×</code></strong> 的实测提升。</p>
+
+<p>至于<strong>投机解码（Speculative Decoding）</strong>，2026 年的工程认知也经历了一次重要修正（详见 <strong>图 1(b)</strong> 底部卡片与前文<a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh">《99% 前缀缓存命中率为什么账单还是爆了：Agent 缓存幻觉与 PD/AFD/EPD 分离边界》</a>）：</p>
+
+<ul>
+  <li><strong>真正赚到的是“并发 HBM KV 容量”</strong>：在长上下文高并发场景下，解码节点往往不是卡在算力，而是卡在<strong>单卡 HBM 装不下太多并发请求的 KV Cache</strong>。在算力允许的区间内，如果 <code>DFlash</code> / <code>DSpark</code> / <code>DSpine</code> / <code>FlashMap</code> 把单请求解码速度提高 $n\times$，每个请求就能更早结束并释放其占用的 KV Cache；在相同目标总吞吐下，系统<strong>只需维持约 $1/n$ 的同时在途请求数</strong>，等价于免费释放出约 $n\times$ 的有效 HBM KV 缓存空间，进而拉大稳态批大小（batch size）。</li>
+  <li><strong>必须留心的两道硬件与架构边界</strong>：</li>
+</ul>
+
+<ol>
+  <li><strong>MLA 遇到 H20 算力墙时 <code>MTP</code> 失效</strong>：MTP / 投机验证把单步解码的访存压力分摊给多个草稿 token，前提是硬件还有空闲算力吃下并行验证。在低 FLOPs 的 H20 上跑高算术强度的 MLA 模型时，MTP 很快被算力顶死，其省带宽红利会明显缩水；而在高温度 <code>temp &gt; 0</code> 或超长推理链上，若草稿器仍拿短上下文指令数据训练，接受长度（AL）会急剧下滑。</li>
+  <li><strong>混合线性注意力 / <code>sconv</code> 的回滚与训推解耦</strong>：在 <code>GDN</code> / <code>KDA</code> / 因果短卷积（<code>sconv</code>）混合架构上做投机验证时，被拒绝的分支需要把状态回滚到最后被接受的位置；工程上不需要每步缓存整张 $[d, d]$ 递归状态矩阵，只需缓存每步净写入向量 <code>v_new</code>（或采用 <code>ReplaySSM</code> 缓存轻量输入并重放，可砍掉近一半状态流量）。同时，预训练加 <code>MTP</code> 所花的 FLOPs 属于一次性训练成本，推理侧完全可以灵活替换为接受率更高的 <code>DSpark</code> 或 <code>DFlash</code> 草稿器（参见<a href="../chained-mtp-lossless-speculative-decoding/?lang=zh">《链式 MTP 与端侧投机解码：并行校验为何提速，又为何在 Offload 下变慢》</a>）。</li>
+</ol>
+
+<hr>
+
+<h2 id="zh-s3">3. 静默服务降智、RDMA 跨请求 KV 泄漏与量化边界<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>在生产级推理系统里，最危险的故障从来不是直接 <code>CUDA OOM</code> 或进程崩溃，而是<strong>服务一切正常返回、短文本 PPL 与贪心解码也毫无异常，线上真实复杂任务却无声掉点</strong>。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/production-serving-engines-vllm-sglang-fp8-kv/serving-silent-degradation-and-quant-matrix.png" alt="推理服务隐蔽降智与量化/引擎权衡。(a) 常规 PPL 与贪心解码漏检的两类实测退化：SGLang PR #34043（sconv + Radix Cache + DFlash/DSpark 投机解码在缓存命中时误取全零状态，导致长上下文 SWE 通过率从 55% 跌至 35%）与 FP8 KV-Cache 在 temp = 1 宽松采样下格式正确率从 95% 跌至 80%。(b) SGLang 跨请求 RDMA KV 泄漏（允许 1,048,576 上下文而 Prefill 池仅容 681,280 token，触发异步 RDMA 写后复用）、Blackwell 原生 W4A8 对比 W4A4 PTQ 灾难性崩塌，以及 vLLM / SGLang / TRT-LLM 三大引擎取舍。" width="1600" height="1000" style="aspect-ratio: 1600 / 1000;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：推理服务隐蔽降智与量化/引擎权衡。(a) 常规 PPL 与贪心解码漏检的两类实测退化：SGLang PR #34043（sconv + Radix Cache + DFlash/DSpark 投机解码在缓存命中时误取全零状态，导致长上下文 SWE 通过率从 55% 跌至 35%）与 FP8 KV-Cache 在 temp = 1 宽松采样下格式正确率从 95% 跌至 80%。(b) SGLang 跨请求 RDMA KV 泄漏（允许 1,048,576 上下文而 Prefill 池仅容 681,280 token，触发异步 RDMA 写后复用）、Blackwell 原生 W4A8 对比 W4A4 PTQ 灾难性崩塌，以及 vLLM / SGLang / TRT-LLM 三大引擎取舍。</figcaption>
+</figure>
+
+<h3 id="zh-s3-1">3.1 <code>SGLang PR #34043</code> 与 <code>FP8 KV</code> 宽松采样崩溃（<strong>图 2(a)</strong>）<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<p><strong>图 2(a)</strong> 并列展示了两起在标准评测流水线中完全隐身、直到线上才被揪出的真实退化案例：</p>
+
+<p><strong>1. <code>SGLang PR #34043</code>：<code>sconv + Radix Cache + DFlash/DSpark</code> 状态归零（<code>55% → 35%</code>）</strong></p>
+
+<p>在带有因果短卷积（<code>sconv</code>）的混合模型部署中，同时开启 <code>Radix Cache</code> 前缀复用与 <code>DFlash</code>/<code>DSpark</code> 投机解码池时，底层把 Mamba / 短卷积状态追踪错误绑定在了 Prefill 图捕获（prefill-graph capture）生命周期上。</p>
+
+<p>结果就是<strong>命中 Radix Cache 的请求拿到的是一块全零 <code>sconv</code> 状态张量</strong>——短提示与贪心抽查毫无异样，长上下文软件工程（SWE）通过率却从 <strong><code>55%</code> 直跌至 <code>35%</code>（<code>-20 pp</code>）</strong>；修复状态索引绑定后，FP4 + 投机解码立刻追平无投机基线。</p>
+
+<p><strong>2. <code>FP8 KV-Cache</code> 在 <code>temp = 1</code> 宽松采样下的格式退化（<code>95% → 80%</code>）</strong></p>
+
+<p>在 H100 上开启默认 FP8 KV-Cache 后，常规短文本 PPL 与 <code>temperature = 0</code> 贪心解码几乎看不出差异；一旦生产请求开启 <code>temperature = 1</code> 采样，<strong>结构化输出与格式正确率会从 <code>95%</code> 暴跌至 <code>80%</code>（<code>-15 pp</code>）</strong>。</p>
+
+<p>排查时必须先对齐基线：<code>temperature = 1</code> 随机采样<strong>本身</strong>就会拉低格式遵从率，所以工程上必须拿 <code>FP8 KV @ temp = 1</code> 对照 <strong><code>FP16 KV @ temp = 1</code> 基线</strong>，才能剥离出量化导致的额外掉点。</p>
+
+<p>量化侧常见根因包括 FlashAttention-3 路径漏挂动态缩放因子（高方差通道饱和漂移），以及部分模型对低比特 KV 极度敏感（实测部分模型仅 2 个 token 就出现数值分歧，需细到 per-token 32 元素分组缩放，约 <code>8.125 bpw</code>）。</p>
+
+<p>如果线上一律上 FP8 KV，<strong>最稳妥的做法是像 GLM-5.2 那样把 FP8 KV（配合微缩块缩放）提前放进 BF16 强化学习 Rollout 阶段</strong>——让 RL 环境噪声充当隐式量化感知训练（QAT），既保住精度又对齐训推分布（参见<a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh">《RL 训推不一致排查手册：从同权重漂移、IS 爆炸到逐比特对齐》</a>）。</p>
+
+<h3 id="zh-s3-2">3.2 <code>SGLang</code> 跨请求 RDMA KV 泄漏（写后复用竞态）<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
+
+<p>除了算子与精度隐患，<strong>图 2(b)</strong> 顶部复盘了一起披露于生产环境的跨请求数据隔离安全事故（<code>lmsys.org/blog/2026-10-26-cf-security</code>）：在 Cloudflare Workers AI 部署的 <code>GLM-5.3</code> 集群中，偶尔出现“某用户对话里混入他人上下文碎片”的现象。事后排查还原了两条叠加的故障链：</p>
+
+<ul>
+  <li><strong>容量配置倒挂触发拒绝路径</strong>：服务配置允许最大上下文高达 <strong><code>1,048,576</code> token</strong>，但 Prefill 节点的 KV Cache 池总容量实际上仅能容纳 <strong><code>681,280</code> token</strong>（超池容量 <code>367,296</code> token，配置上限高达物理池的 <code>1.54×</code>），导致超长请求频繁触发中途拒绝；</li>
+  <li><strong>异步 RDMA 写后复用（Write-After-Free）</strong>：当某个超长请求中途被拒绝或由客户端主动中止时，已经下发的异步 RDMA 跨节点写入并未立即排空完成；调度器过早回收并把同一块 KV 槽位重新分配给后续正常受害请求，迟到的异步 RDMA 写入直接把上一位请求的内容覆写进了新请求的缓存槽！</li>
+</ul>
+
+<p>对应的根治清单有五步：<strong>准入阶段提前按真实 KV 池上限拒绝超长请求、中止信号在 PD 双端成对传递、未完成 RDMA 传输排空前严格延迟释放（Defer Free）物理槽位、增加请求级传输校验标签，并上线槽位生命周期隔离监控</strong>。</p>
+
+<h3 id="zh-s3-3">3.3 Blackwell 原生 <code>W4A8</code> 复兴 vs. <code>W4A4</code> PTQ 崩塌<a class="heading-anchor" href="#zh-s3-3" aria-label="复制小节链接">#</a></h3>
+
+<p>最后看权重与激活量化选型（<strong>图 2(b)</strong> 中框）。在 Hopper 及更早架构上，4-bit 权重配 8-bit 激活（<code>W4A8</code>）常因缺乏硬件指令支持而陷入“软件解量化耗时抵消带宽节省”的尴尬；但到了 <strong>Blackwell（SM100）架构，<code>W4A8</code> 迎来了工程复兴</strong>——在 <code>DeepGEMM</code> 中，<code>W4A8</code> 可以和 <code>W8A8</code> 直接走同一条硬件 MMA 指令路径，无需额外软件反量化开销就能吃下权重显存减半与访存带宽翻倍的红利。</p>
+
+<p>相比之下，把复杂代码或长思维链模型直接做<strong>纯训练后 <code>W4A4</code> PTQ 量化</strong>在生产中几乎必定翻车：模型可能在短基准上只掉一两个点，实际编写代码时却会突然遗忘高频 API 参数（如 <code>from_pretrained</code> 签名）或写出给 <code>V</code> 矩阵强加 RoPE 这类反常识低级错误。</p>
+
+<p>若必须在推理端上 4-bit 激活（<code>NVFP4</code> / <code>W4A4</code>），请将量化感知训练（QAT）最晚提前至 Mid-train 或 RL 阶段（详见<a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh">《端侧循环 MoE 全栈解剖：从 Inkling-2-Mini 结构、NVFP4 量化到 FP32/FP64 孤岛》</a>）。</p>
+
+<hr>
+
+<h2 id="zh-s4">4. 代码验证与生产上线检查清单<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>以下可独立运行的 <code>python3</code> 脚本定量核对本文四组关键数字：</p>
+
+<ol>
+  <li>DeepSeek-V3（$L=61, h=128, d_c=512, d_h=128$，37B 激活）在 <code>100k</code> 前缀命中 + <code>4k</code> 新输入下的解压开销（<code>25.59B</code> MACs/tok，<code>0.69×</code> 激活）与吸收路径额外乘加（<code>+599.65B</code> MACs/tok，合计 <code>625.24B</code> ≈ 激活参数的 <code>16.90×</code>）；</li>
+  <li>Tensor Core 64 行与 128 行 <code>M-tile</code> 在不同头数（<code>32, 64, 128, 256</code>）下的几何利用率比值与 <code>DualPath</code>（<code>1.87× / 1.96×</code>）吞吐增益；</li>
+  <li>投机解码在 $3\times$ 单请求加速比下把同等吞吐所需并发在途上下文数压低至 $1/3$ 的 HBM KV 释放量；</li>
+  <li><code>SGLang</code> 安全事故配置溢出口径（<code>1,048,576 - 681,280 = 367,296</code> token，<code>1.54×</code> 物理池）与两起静默退化的精确跌落幅度（<code>-20 pp</code> 与 <code>-15 pp</code>）。</li>
+</ol>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-com"># 1. DeepSeek-V3 MLA incremental prefill (100k hit + 4k new)</span>
+L, h, dc, dh = <span class="tok-num">61</span>, <span class="tok-num">128</span>, <span class="tok-num">512</span>, <span class="tok-num">128</span>
+s_hit, s_new, act = 100_000, 4_000, <span class="tok-num">37e9</span>
+decomp = L * dc * (<span class="tok-num">2</span> * dh) * h * (s_hit / s_new)
+abs_extra = L * h * (<span class="tok-num">2</span> * dc - <span class="tok-num">2</span> * dh) * s_hit
+tot_abs = decomp + abs_extra
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Decomp={decomp/1e9:.2f}B ({decomp/act:.2f}x)&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Abs_extra={abs_extra/1e9:.2f}B, Total={tot_abs/1e9:.2f}B &quot;</span>
+      f<span class="tok-str">&quot;({tot_abs/act:.2f}x)&quot;</span>)
+
+<span class="tok-com"># 2. Tensor Core M-tile fill ratio &amp; DualPath gains</span>
+<span class="tok-kw">for</span> m_tile <span class="tok-kw">in</span> (<span class="tok-num">64</span>, <span class="tok-num">128</span>):
+    fills = [<span class="tok-bi">min</span>(hq, m_tile) / m_tile <span class="tok-kw">for</span> hq <span class="tok-kw">in</span> (<span class="tok-num">32</span>, <span class="tok-num">64</span>, <span class="tok-num">128</span>)]
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;M-tile={m_tile}: fills(32/64/128)={fills}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;DualPath throughput: offline=1.87x, online=1.96x&quot;</span>)
+
+<span class="tok-com"># 3. SpecDec HBM KV relief at 3x decode speedup (fixed TPS)</span>
+kv_per_req_gb = <span class="tok-num">4.0</span>
+reqs_base, spec_speedup = <span class="tok-num">60</span>, <span class="tok-num">3.0</span>
+reqs_spec = reqs_base / spec_speedup
+freed_gb = (reqs_base - reqs_spec) * kv_per_req_gb
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;SpecDec {spec_speedup:.0f}x: reqs {reqs_base}-&gt;&quot;</span>
+      f<span class="tok-str">&quot;{reqs_spec:.0f}, HBM freed={freed_gb:.0f} GB&quot;</span>)
+
+<span class="tok-com"># 4. SGLang KV pool overflow &amp; silent regression drops</span>
+max_ctx, pool_cap = 1_048_576, 681_280
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;KV overflow={max_ctx-pool_cap} ({max_ctx/pool_cap:.2f}x)&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Drops: sconv={35-55} pp, FP8_vs_FP16_t1={80-95} pp&quot;</span>)</code></pre>
+</div>
+
+<p>运行该脚本输出如下：<code>Decomp=25.59B (0.69x)</code>；<code>Abs_extra=599.65B, Total=625.24B (16.90x)</code>；<code>M-tile=64: fills(32/64/128)=[0.5, 1.0, 1.0]</code> 与 <code>M-tile=128: fills(32/64/128)=[0.25, 0.5, 1.0]</code>；<code>SpecDec 3x: reqs 60-&gt;20, HBM freed=160 GB</code>；<code>KV overflow=367296 (1.54x)</code>；<code>Drops: sconv=-20 pp, FP8_vs_FP16_t1=-15 pp</code>。</p>
+
+<h3 id="zh-s4-1">上线前必查的四条验收门禁<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
+
+<ol>
+  <li><strong>选型门禁</strong>：求稳多模型选锁版本的 <code>vLLM</code>（需要路由亲和性时外挂异步缓存感知调度器）；追求 <code>RadixAttention</code> <code>page=1</code>、RL 训推同栈或深度魔改选 <code>SGLang</code>（但必须全链路排查异步状态与内存池生命周期）；Blackwell 吃满低比特单主力模型选 <code>TRT-LLM</code>（切忌在无 C++ 编译团队时频繁改自定义层）。</li>
+  <li><strong>高命中率 MLA 门禁</strong>：如果产品大量出现 <code>90%+</code> 前缀命中的增量 Prefill，不要只看缓存命中率就乐观估算算力节省，必须按上式核对“解压 vs. 吸收”切换阈值或启用 <code>DSA</code> 稀疏索引，并针对 PD 分离的存储网卡瓶颈评估 <code>DualPath</code>。</li>
+  <li><strong>拒绝“只测 PPL + <code>temp=0</code>”</strong>：所有 <code>FP8 KV</code>、<code>W4A8</code> / <code>W4A4</code> 以及 <code>Radix + SpecDec + sconv/SSM</code> 上线前，必须在<strong><code>temperature = 1</code> 宽松采样 + 长上下文缓存命中路径</strong>上跑结构化输出与 SWE 端到端回归，绝不允许用贪心短句 PPL 放行。</li>
+  <li><strong>生命周期隔离门禁</strong>：配置 <code>max_context_len</code> 绝不可大于单个 Prefill/Decode 池物理 KV 容量上限，所有异步 RDMA KV 传输必须做到“排空前禁止复用槽位”。</li>
+</ol>
+
+<hr>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 276" role="img" aria-label="左：MLA 增量 Prefill (100k 命中 + 4k 新词) 算力分叉；右：生产引擎三类隐蔽故障">
+      <defs>
+      <marker id="i9f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i9f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i9f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i9f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i9f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="252" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">左：MLA 增量 Prefill (100k 命中 + 4k 新词) 算力分叉；右：生产引擎三类隐蔽故障</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="204" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. DeepSeek-V3 (37B 激活): 解压 vs. 吸收</text>
+
+      <rect class="tz-op" x="36" y="84" width="166" height="62" rx="7"/>
+      <text class="tz-op-text" x="119" y="106" text-anchor="middle" font-size="9.5" font-weight="600">先还原 KV (+25.59B)</text>
+      <text class="tz-mono" x="119" y="128" text-anchor="middle" font-size="9.2">总计 ~0.7× 激活</text>
+
+      <rect class="tz-warn" x="214" y="84" width="166" height="62" rx="7"/>
+      <text class="tz-warn-text" x="297" y="106" text-anchor="middle" font-size="9.5" font-weight="600">硬走吸收 (+599.6B)</text>
+      <text class="tz-warn-text" x="297" y="128" text-anchor="middle" font-size="9.2">~16.9× 算力暴涨!</text>
+
+      <rect class="tz-node" x="36" y="162" width="344" height="44" rx="6"/>
+      <text class="tz-mono" x="208" y="188" text-anchor="middle" font-size="9.2" font-weight="600">Tensor Core M-tile: 32 拷贝惩罚 · 64 喂饱 H20 · 128 满 Hopper</text>
+
+      <text class="tz-sub" x="208" y="228" text-anchor="middle" font-size="9.2">FlashInfer TC kernels: +10-30% (up to 2x on H20)</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="204" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. 生产服务隐蔽退化与 M-tile 头数边界</text>
+
+      <rect class="tz-warn" x="418" y="84" width="344" height="32" rx="6"/>
+      <text class="tz-warn-text" x="430" y="104" font-size="9.2" font-weight="600">sconv + Radix 命中:</text>
+      <text class="tz-sub" x="565" y="104" font-size="9.2">状态归零 55% → 35%</text>
+
+      <rect class="tz-warn" x="418" y="124" width="344" height="32" rx="6"/>
+      <text class="tz-warn-text" x="430" y="144" font-size="9.2" font-weight="600">FP8 KV (temp=1):</text>
+      <text class="tz-sub" x="565" y="144" font-size="9.2">格式率 95% → 80%</text>
+
+      <rect class="tz-warn" x="418" y="164" width="344" height="32" rx="6"/>
+      <text class="tz-warn-text" x="430" y="184" font-size="9.2" font-weight="600">RDMA KV 池溢出:</text>
+      <text class="tz-sub" x="565" y="184" font-size="9.2">1.05M > 681k 写后复用</text>
+
+      <text class="tz-sub" x="590" y="226" text-anchor="middle" font-size="9.2">DualPath: +1.87× 离线 / +1.96× 在线 · SpecDec 释放 HBM</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 3</strong>：MLA 增量 Prefill（100k 命中 + 4k 新词）解压路径（+25.59B）对吸收路径（+599.65B，合计 625.24B / ~16.9× 激活参）的算力分叉，Tensor Core M-tile 头数屋顶线，以及 sconv 缓存命中归零、FP8 KV temp=1 崩溃与 RDMA KV 池溢出三类隐蔽退化。</figcaption>
+</figure>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>DeepSeek-AI (2024–2026). <em>DeepSeek-V3 Technical Report</em> &amp; <em>DualPath: Breaking the Storage Bandwidth Bottleneck in Agentic LLM Inference</em>.</li>
+  <li>LMSYS / SGLang Team (2026). <em>SGLang Security Update: Improving Request Isolation</em> (<a href="https://www.lmsys.org/blog/2026-10-26-cf-security" target="_blank" rel="noopener">lmsys.org/blog/2026-10-26-cf-security</a>) &amp; <em>SGLang PR #34043: Fix sconv state memory corruption on specdec</em>.</li>
+  <li>Zihao Ye et al. (2025). <em>FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving</em> (<a href="https://arxiv.org/abs/2501.01005" target="_blank" rel="noopener">arXiv:2501.01005</a> · <a href="https://flashinfer.ai/2024/02/02/introduce-flashinfer.html" target="_blank" rel="noopener">flashinfer.ai</a>).</li>
+  <li>LMSYS, Z Lab &amp; Modal (2026). <em>The Next Generation of Speculative Decoding: DFlash and Spec V2</em>, <em>DSpark</em>, <em>DSpine</em> (<code>Tencent/DSpine</code>), <em>FlashMap</em> (<a href="https://arxiv.org/abs/2610.24365" target="_blank" rel="noopener">arXiv:2610.24365</a>), &amp; <em>Muse Spark Open Ultrafast</em> (<code>facebookresearch/sgl-muse-mega</code>).</li>
+  <li>Ze-Wei Liou et al. (2026). <em>ReplaySSM: Cache SSM Inputs, Not State</em> (<a href="https://arxiv.org/abs/2610.13778" target="_blank" rel="noopener">arXiv:2610.13778</a>).</li>
+  <li>Hao Kang et al. (2026). <em>Evolving Infra: Agent-Adaptive LLM Serving at Scale</em> (<a href="https://arxiv.org/abs/2611.12304" target="_blank" rel="noopener">arXiv:2611.12304</a>) &amp; <em>DeepSeek DeepInfer</em> (<a href="https://github.com/deepseek-ai/DeepInfer" target="_blank" rel="noopener">deepseek-ai/DeepInfer</a>).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Short-prompt benchmarks and greedy decoding routinely conceal the four failure modes that break production LLM serving. Two hit compute and tile geometry: <strong>high prefix-cache hit rates triggering a <code>16.9×</code> incremental prefill compute explosion on MLA</strong>, and <strong>query-head counts colliding with Tensor Core <code>M-tile</code> hardware floors</strong>.</p>
+
+<p>The other two silently break output correctness and tenant isolation: <strong>quality regressions missed by standard perplexity (PPL) and greedy checks</strong> (<code>temp = 1</code> format accuracy collapsing <code>15 pp</code>, or zeroed <code>sconv</code> states dropping long-context coding pass rates <code>20 pp</code>), and <strong>cross-request KV-cache exposure from async RDMA writes racing against slot reallocation</strong>.</p>
+
+<p>Sorting out these mechanisms clarifies when standard serving frameworks hold, when specialized kernels or external routers are worth the maintenance tax, and why single-concurrency throughput curves mislead production capacity planning.</p>
+
+<hr>
+
+<h2 id="en-s1">1. The Serving Engine Matrix: vLLM vs. SGLang vs. TRT-LLM<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Modern production serving still centers on <strong><code>vLLM</code>, <code>SGLang</code>, and <code>TensorRT-LLM</code> (<code>TRT-LLM</code>)</strong>, each trading feature velocity, operator coverage, and operational fragility differently:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Serving Engine</th><th>Core Strengths &amp; Scheduling</th><th>Recurring Production Friction</th><th>Best-Fit Workload</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>vLLM</code> (<code>v1</code> engine)</strong></td><td>Broadest model/hardware support; structured <code>v1</code> scheduler; reliable turnkey deployment</td><td>Tight <code>FlashInfer</code> coupling enforces fixed KV-cache layouts and uniform page sizes (e.g., <code>page = 16</code>), forcing layer splits on hybrid MLA/conv models; stock DP router lacks cache-awareness unless paired with an external polling scheduler; minor upgrades can alter eval parity (pin exact versions)</td><td>Multi-model serving fleets prioritizing stability over deep engine forks</td></tr>
+      <tr><td><strong><code>SGLang</code></strong></td><td><code>RadixAttention</code> prefix tree (<code>page = 1</code> fine-grained reuse); fastest integration for <code>DeepEP</code>, tiered offload, <code>DFlash</code>/<code>DSpark</code>, and RL rollouts (<code>slime</code>)</td><td>Rapid feature intake carries higher state-lifecycle risk (<code>sconv + Radix + SpecDec</code> zero-state bug, cross-request RDMA KV leak, missing FA3 dynamic scaling on FP8 KV, and multi-day Python GC pauses)</td><td>RL rollout backends, prefix-heavy Agent workloads, and teams modifying custom sparse/linear attention</td></tr>
+      <tr><td><strong><code>TRT-LLM</code></strong></td><td>Fullest low-bit quantization matrix and deep Hopper/Blackwell kernel tuning (e.g., re-engineered <code>TRT-LLM</code> lifting <code>GLM-5.2</code> on 2× GB200 nodes <code>6.3×</code> from <code>102 → 647 tok/s</code>)</td><td>Heavy C++/TensorRT build pipeline—patching one custom op often requires full-framework rebuilds; opaque edge-case bugs (e.g., extraction models silently skipping half of inputs under rare production payloads)</td><td>Fixed flagship models squeezing peak Blackwell low-bit throughput with dedicated compiler engineers</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Alongside those three pillars, 2026 brought specialized ultra-low-latency runtimes: DeepSeek's <code>DeepInfer</code> (<code>DSpark</code>, <code>SWA Bounded Replay</code>, async scheduling), <code>TileRT</code> and <code>sgl-muse-mega</code> (one persistent megakernel per layer, <code>DFlash V2</code>, weight/instruction-cache prefetching reaching <code>1,000–1,109 tok/s</code> at batch 1 on <code>8×GB300</code>), <code>kern</code> (&lt;3,000 lines of Rust treating compiled kernels + manifest as a verifiable program), and <code>Evolving Infra</code> (decoupling compute pools from agent-aware KV storage).</p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>When NOT to Build a Bespoke Serving Engine</strong></p>
+  <p>Writing a custom inference runtime only pays off when you serve <strong>one fixed model</strong>, explicitly trade batch concurrency for <strong>300–1,000+ tok/s single-stream latency</strong>, and own full regression verification. If you host evolving model families or multi-tenant traffic, stay on <code>vLLM</code> or <code>SGLang</code>, drop custom kernels in through <code>FlashInfer</code>/<code>DeepGEMM</code>/<code>CAKE</code>, and place cache-aware routing outside the engine core.</p>
+</div>
+
+<hr>
+
+<h2 id="en-s2">2. MLA Incremental Prefill Arithmetic, Head Roofline, and DualPath<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s2-1">2.1 The <code>100k Prefix Hit + 4k New</code> MLA Compute Bomb (<code>+25.59B</code> vs. <code>+599.65B</code>)<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>Multi-head Latent Attention (MLA) compresses per-token KV into a compact latent vector $c_t^{\text{KV}}$ ($d_c = 512$ in DeepSeek-V3), slashing HBM footprint and decode bandwidth. Yet under <strong>high prefix-cache hit rates during incremental prefill</strong>—common in multi-turn coding and Agent trajectories—MLA hides a severe compute multiplier.</p>
+
+<p>Consider <strong>DeepSeek-V3</strong> ($L = 61$ layers, $h = 128$ query heads, $d_h = 128$ per-head dim, $d_c = 512$ latent dim, and only <strong>$37\text{B}$ active parameters per token</strong>) processing a request with <strong>$S_{\text{hit}} = 100{,}000$ cached prefix tokens</strong> and <strong>$S_{\text{new}} = 4{,}000$ new tokens</strong> (~<code>96%–99%</code> cache hit). As charted in <strong>Figure 1(a)</strong>, the engine must choose between two costly paths:</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/production-serving-engines-vllm-sglang-fp8-kv/mla-incremental-prefill-and-head-roof.png" alt="Production serving arithmetic. (a) MLA incremental prefill compute cost for DeepSeek-V3 (37B active) under a 100k prefix hit + 4k new tokens: decompressing latent KV adds +25.59B MACs/token (25.585B exact), whereas keeping the absorbed path adds +599.65B extra MACs/token (625.24B total, ~16.9× active params). (b) Tensor Core M-tile head-count saturation (32 Q-duplication penalty; 64 H20 balanced vs. Hopper under-filled; 128 Hopper / 256 Blackwell saturated; FlashInfer +10–30%, up to 2× on H20), DeepSeek DualPath storage-to-prefill/decode loading (+1.87× offline / +1.96× online throughput), and SpecDec effective HBM KV-capacity relief." width="1600" height="1000" style="aspect-ratio: 1600 / 1000;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Production serving arithmetic. (a) MLA incremental prefill compute cost for DeepSeek-V3 (37B active) under a 100k prefix hit + 4k new tokens: decompressing latent KV adds +25.59B MACs/token (25.585B exact), whereas keeping the absorbed path adds +599.65B extra MACs/token (625.24B total, ~16.9× active params). (b) Tensor Core M-tile head-count saturation (32 Q-duplication penalty; 64 H20 balanced vs. Hopper under-filled; 128 Hopper / 256 Blackwell saturated; FlashInfer +10–30%, up to 2× on H20), DeepSeek DualPath storage-to-prefill/decode loading (+1.87× offline / +1.96× online throughput), and SpecDec effective HBM KV-capacity relief.</figcaption>
+</figure>
+
+<p>Three lines of arithmetic reproduce both bars in <strong>Figure 1(a)</strong> directly from DeepSeek-V3's dimensions:</p>
+
+<ol>
+  <li><strong>Path 1 — Decompress cached $c_t^{\text{KV}}$ back into full $K_{\text{nope}}, V$</strong>: Each cached token runs through $W_{UK}$ and $W_{UV}$ up-projections ($d_c \cdot 2 d_h \cdot h$ MACs per layer). Amortized across $S_{\text{new}} = 4{,}000$ new tokens (a $100{,}000 / 4{,}000 = 25\times$ ratio), decompression alone costs:</li>
+</ol>
+
+<p>$$\text{MACs}_{\text{decomp}} = 61 \times 512 \times (128 + 128) \times 128 \times \frac{100{,}000}{4{,}000} \approx 25.59 \times 10^9 \text{ MACs/tok}$$</p>
+
+<p>That single decompression step adds <strong><code>0.69×</code></strong> of V3's entire 37B active parameter count (<strong><code>25.585B</code> ≈ <code>+25.59B MACs/tok</code></strong>).</p>
+
+<ol start="2">
+  <li><strong>Path 2 — Skip decompression and run absorbed attention directly on cached latents</strong>: Keeping weights absorbed avoids materializing expanded KV buffers, yet forces every new token's query and output projection to attend across the 512-dim latent space ($512 + 512 = 1{,}024$ channels per head) rather than the decompressed $128 + 128 = 256$ channels (a <code>768</code>-dim surplus per head; shared 64-dim RoPE runs on both). Over <code>100,000</code> cached tokens, that absorbed surplus adds:</li>
+</ol>
+
+<p>$$\text{MACs}_{\text{abs-extra}} = 61 \times 128 \times (1{,}024 - 256) \times 100{,}000 \approx 599.65 \times 10^9 \text{ MACs/tok}$$</p>
+
+<p>That is <strong><code>+599.65B</code> extra MACs/tok</strong> (<strong><code>625.24B</code></strong> combined with the decompression baseline)—<strong>a <code>16.90×</code> multiplier on DeepSeek-V3's active parameter compute per new token</strong>.</p>
+
+<p>The takeaway is stark: <strong>prefix caching saves HBM KV capacity, not absorbed attention FLOPs</strong>. That arithmetic explains why Kimi models halved query heads (<code>128 → 64</code>), why GLM halved head count while doubling head dimension, and why DeepSeek introduced <strong>DSA (Dynamic Sparse Attention)</strong> indexers so 100k–1M incremental prefill skips irrelevant cached blocks.</p>
+
+<h3 id="en-s2-2">2.2 Tensor Core <code>M-tile</code> Head Roofline and <code>FlashInfer</code> Kernel Gains<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Opposite high-context compute saturation lies Tensor Core <strong><code>M-tile</code> head-count under-filling</strong> (<strong>Figure 1(b)</strong>, top box):</p>
+
+<ul>
+  <li><strong><code>32</code> query heads</strong>: Under-fills hardware MMA <code>M-tile</code> dimensions, forcing <code>Q</code>-duplication and extra projection GEMM overhead.</li>
+  <li><strong><code>64</code> query heads</strong>: Strikes a practical balance on <strong>H20</strong> GPUs (cutting MLA arithmetic intensity by ~1/3 from 128 heads avoids hitting H20's lower compute ceiling), yet still under-saturates Hopper H100/H800 MMA tiles.</li>
+  <li><strong><code>128</code> heads (Hopper) / <code>256</code> heads (Blackwell)</strong>: Saturates Hopper and Blackwell Tensor Core <code>M-tile</code> efficiency directly.</li>
+</ul>
+
+<p>Whenever GQA ratios are high (<code>q_heads / kv_heads &gt;= 8</code>) or MLA is active, running <strong><code>FlashInfer</code>'s Tensor Core decode kernels</strong> instead of CUDA-Core kernels yields <strong><code>+10%–30%</code></strong> baseline speedups and up to <strong><code>2×</code> on CUDA-core-constrained H20s</strong>. For <code>M-tile = 16</code> zero-padding and hardware scalar ridge points across Hopper and Blackwell, see <a href="../gpu-microarchitecture-hopper-blackwell-rubin/">GPU Microarchitecture Evolution: Why Hopper Shows Its Age and Where Blackwell and Rubin Bottleneck</a>.</p>
+
+<h3 id="en-s2-3">2.3 <code>DualPath</code> Loading (<code>1.87× / 1.96×</code>) and Speculative Decoding HBM KV Relief<a class="heading-anchor" href="#en-s2-3" aria-label="Copy section link">#</a></h3>
+
+<p>In disaggregated Prefill-Decode (<code>PD</code>) Agent serving backed by external KV pools (NVMe / 3FS), funneling every cached prefix read into Prefill nodes' NICs saturates prefill ingress while Decode NICs sit idle. DeepSeek's <strong><code>DualPath</code></strong> (<strong>Figure 1(b)</strong>, middle box) routes KV loads over <strong>both <code>Storage → Prefill</code> and <code>Storage → Decode</code></strong> paths via RDMA, eliminating the single-NIC bottleneck and lifting production throughput <strong><code>1.87×</code> offline</strong> and <strong><code>1.96×</code> online</strong>.</p>
+
+<p>Meanwhile, <strong>Speculative Decoding (<code>DFlash</code>, <code>DSpark</code>, <code>DSpine</code>, <code>FlashMap</code>)</strong> earns a distinct system-level payoff in long-context serving (<strong>Figure 1(b)</strong>, bottom box; cross-reference <a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/">Why a 99% Prefix Cache Hit Rate Still Blows Your Budget: Agent Caching Illusions and Disaggregation Rooflines</a>):</p>
+
+<ul>
+  <li><strong>Freeing effective HBM KV capacity</strong>: Long-context decode concurrency is routinely capped by HBM KV memory rather than FLOPs. Accelerating single-request decode by $n\times$ drains requests faster—so holding total TPS constant requires <strong>only <code>~1/n</code> concurrent live contexts in HBM</strong>, effectively unlocking <code>~n×</code> more KV capacity and batch headroom.</li>
+  <li><strong>Caveat 1 — MLA saturation on H20</strong>: Because MLA already runs at high arithmetic intensity, pairing <code>MTP</code> with MLA on compute-thin <strong>H20</strong> GPUs quickly hits compute ceilings and erases the bandwidth speedup; under <code>temperature &gt; 0</code> or long CoTs, acceptance length (<code>AL</code>) also drops when drafters are trained only on short instructions.</li>
+  <li><strong>Caveat 2 — <code>GDN</code>/<code>sconv</code> state rollback</strong>: Rolling back rejected draft branches on <strong><code>GDN</code>/<code>KDA</code>/<code>sconv</code> hybrids</strong> does not require caching full <code>[d, d]</code> states per token—caching compact write vectors <code>v_new</code> (or replaying light inputs via <code>ReplaySSM</code>, cutting state traffic nearly in half) suffices, and pretraining <code>MTP</code> heads can be swapped at serve time for higher-AL drafters like <code>DSpark</code> or <code>DFlash</code> (see <a href="../chained-mtp-lossless-speculative-decoding/">Chained MTP and Edge Speculative Decoding: Why Parallel Verification Speeds Up Resident GPUs Yet Backfires on Offload</a>).</li>
+</ul>
+
+<hr>
+
+<h2 id="en-s3">3. Silent Serving Degradation, RDMA KV Leaks, and Quantization Boundaries<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Production failures rarely announce themselves with <code>CUDA OOM</code>. The costliest bugs pass short-prompt PPL and <code>temperature = 0</code> sanity checks while quietly corrupting multi-turn Agent outputs.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/production-serving-engines-vllm-sglang-fp8-kv/serving-silent-degradation-and-quant-matrix.png" alt="Silent serving degradation &amp; quantization/engine trade-offs. (a) Measured silent regressions missed by standard PPL/greedy evals: SGLang PR #34043 (sconv + Radix Cache + DFlash/DSpark SpecDec zeroing sconv state on cache hit, dropping long-context SWE pass rate 55% → 35%) and FP8 KV-Cache under temp = 1 sampling (format accuracy 95% → 80%). (b) SGLang cross-request RDMA KV leak (1,048,576 max context vs. 681,280 prefill KV pool causing write-after-free on aborted requests), Blackwell native W4A8 vs. W4A4 PTQ, and vLLM / SGLang / TRT-LLM operational trade-offs." width="1600" height="1000" style="aspect-ratio: 1600 / 1000;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Silent serving degradation &amp; quantization/engine trade-offs. (a) Measured silent regressions missed by standard PPL/greedy evals: SGLang PR #34043 (sconv + Radix Cache + DFlash/DSpark SpecDec zeroing sconv state on cache hit, dropping long-context SWE pass rate 55% → 35%) and FP8 KV-Cache under temp = 1 sampling (format accuracy 95% → 80%). (b) SGLang cross-request RDMA KV leak (1,048,576 max context vs. 681,280 prefill KV pool causing write-after-free on aborted requests), Blackwell native W4A8 vs. W4A4 PTQ, and vLLM / SGLang / TRT-LLM operational trade-offs.</figcaption>
+</figure>
+
+<h3 id="en-s3-1">3.1 <code>SGLang PR #34043</code> and <code>FP8 KV</code> <code>temp = 1</code> Format Collapse (<strong>Figure 2(a)</strong>)<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<p><strong>1. <code>SGLang PR #34043</code> (<code>sconv</code> + Radix Cache + <code>DFlash</code>/<code>DSpark</code> SpecDec): <code>55% → 35%</code> SWE pass rate</strong></p>
+
+<p>On hybrid models carrying short causal convolutions (<code>sconv</code>), SGLang tied Mamba/sconv state tracking to prefill-graph capture. <strong>Requests hitting the Radix Cache received all-zero <code>sconv</code> state tensors</strong>—passing short greedy checks while cratering long-context SWE pass rates from <strong><code>55%</code> to <code>35%</code> (<code>-20 pp</code>)</strong> until state pointer binding was fixed, restoring SpecDec + NVFP4 parity with non-speculative baselines.</p>
+
+<p><strong>2. <code>FP8 KV-Cache</code> under <code>temp = 1</code> sampling: <code>95% → 80%</code> format accuracy</strong></p>
+
+<p>Enabling default FP8 KV-Cache on Hopper left short PPL and greedy outputs intact, yet collapsed structured format accuracy under <code>temperature = 1</code> sampling from <strong><code>95%</code> to <code>80%</code> (<code>-15 pp</code>)</strong>. Baseline control comes first: <code>temperature = 1</code> sampling <em>by itself</em> degrades format compliance relative to greedy decoding (<code>temperature = 0</code>), so teams must compare <code>FP8 KV @ temp = 1</code> against <strong><code>FP16 KV @ temp = 1</code></strong> to isolate quantization loss.</p>
+
+<p>On the quantization side, common culprits include omitted dynamic KV scaling on FlashAttention-3 paths and high model sensitivity—some checkpoints diverge within two tokens and require fine 32-element per-token scaling (<code>8.125 bpw</code>).</p>
+
+<p>A clean architectural fix is <strong><code>RL</code>-time implicit QAT</strong>: as shown by GLM-5.2, running BF16 trainer weights against FP8 KV-Cache rollouts with micro-scaling lets post-training adapt directly to quantized KV noise (see <a href="../rl-train-inference-mismatch-bitwise-tii/">Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment</a>).</p>
+
+<h3 id="en-s3-2">3.2 <code>SGLang</code> Cross-Request RDMA KV Leak (Write-After-Free)<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<p><strong>Figure 2(b)</strong> (top card) summarizes a documented isolation incident (<code>lmsys.org/blog/2026-10-26-cf-security</code>) in which user sessions occasionally saw foreign prompt fragments under <code>GLM-5.3</code> serving:</p>
+
+<ul>
+  <li><strong>Over-provisioned context limit</strong>: Deployment configs allowed <strong><code>1,048,576</code>-token contexts</strong> against a prefill KV pool holding only <strong><code>681,280</code> tokens</strong> (<code>367,296</code> tokens over pool capacity, <code>1.54×</code> physical pool), pushing long requests onto rejection paths.</li>
+  <li><strong>In-flight async RDMA write-after-free</strong>: When a request aborted mid-flight, its pending async RDMA KV transfer had not drained before the scheduler freed and reallocated the physical KV slot to an incoming victim request, causing late RDMA writes to overwrite the victim's cache.</li>
+</ul>
+
+<p>The five-part remediation locks down slot lifecycle: <strong>early admission rejection against actual pool bounds, paired PD abort propagation, deferred slot freeing until RDMA drain completes, transfer tagging/verification, and isolation telemetry</strong>.</p>
+
+<h3 id="en-s3-3">3.3 Blackwell Native <code>W4A8</code> vs. <code>W4A4</code> PTQ Collapse<a class="heading-anchor" href="#en-s3-3" aria-label="Copy section link">#</a></h3>
+
+<p><strong>Figure 2(b)</strong> (middle card) contrasts two 4-bit quantization regimes on Blackwell. Hopper lacked native <code>W4A8</code> MMA support and often lost bandwidth gains to software dequantization, whereas <strong>Blackwell (<code>SM100</code>) natively revives <code>W4A8</code></strong>: inside <code>DeepGEMM</code>, <code>W4A8</code> and <code>W8A8</code> execute through the <strong>identical hardware MMA pipeline</strong> without software dequant overhead.</p>
+
+<p>By contrast, <strong>post-training <code>W4A4</code> PTQ</strong> remains brittle on coding and reasoning—passing coarse evals while dropping common API signatures (<code>from_pretrained</code>) or misapplying RoPE to <code>V</code>. If 4-bit activations (<code>NVFP4</code> / <code>W4A4</code>) are mandatory, shift QAT into mid-training or RL (see <a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/">Anatomy of an Edge Looped MoE: Inkling-2-Mini Internals, NVFP4 Quantization, and FP32/FP64 Islands</a>).</p>
+
+<hr>
+
+<h2 id="en-s4">4. Executable Sanity Check and Pre-Deploy Serving Gates<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>The runnable <code>python3</code> script below checks four quantitative claims from this guide:</p>
+
+<ol>
+  <li>DeepSeek-V3 (<code>L=61, h=128, d_c=512, d_h=128</code>, <code>37B</code> active) <code>100k + 4k</code> MLA decompression (<code>25.59B</code> MACs/tok, <code>0.69×</code> active) vs. absorbed surplus (<code>+599.65B</code> MACs/tok, <code>625.24B</code> combined, <code>16.90×</code> active);</li>
+  <li>Tensor Core <code>M-tile</code> fill efficiency (<code>64</code> vs. <code>128</code>) across <code>32, 64, 128</code> heads and <code>DualPath</code> (<code>1.87× / 1.96×</code>) throughput gains;</li>
+  <li>Speculative decoding (<code>3×</code> speedup) reducing concurrent live HBM contexts from <code>60 → 20</code> (<code>160 GB</code> freed at <code>4 GB/req</code>) at fixed TPS;</li>
+  <li>SGLang pool overflow (<code>1,048,576 - 681,280 = 367,296</code> tokens, <code>1.54×</code> pool) and silent regression drops (<code>-20 pp</code> and <code>-15 pp</code>).</li>
+</ol>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-com"># 1. DeepSeek-V3 MLA incremental prefill (100k hit + 4k new)</span>
+L, h, dc, dh = <span class="tok-num">61</span>, <span class="tok-num">128</span>, <span class="tok-num">512</span>, <span class="tok-num">128</span>
+s_hit, s_new, act = 100_000, 4_000, <span class="tok-num">37e9</span>
+decomp = L * dc * (<span class="tok-num">2</span> * dh) * h * (s_hit / s_new)
+abs_extra = L * h * (<span class="tok-num">2</span> * dc - <span class="tok-num">2</span> * dh) * s_hit
+tot_abs = decomp + abs_extra
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Decomp={decomp/1e9:.2f}B ({decomp/act:.2f}x)&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Abs_extra={abs_extra/1e9:.2f}B, Total={tot_abs/1e9:.2f}B &quot;</span>
+      f<span class="tok-str">&quot;({tot_abs/act:.2f}x)&quot;</span>)
+
+<span class="tok-com"># 2. Tensor Core M-tile fill ratio &amp; DualPath gains</span>
+<span class="tok-kw">for</span> m_tile <span class="tok-kw">in</span> (<span class="tok-num">64</span>, <span class="tok-num">128</span>):
+    fills = [<span class="tok-bi">min</span>(hq, m_tile) / m_tile <span class="tok-kw">for</span> hq <span class="tok-kw">in</span> (<span class="tok-num">32</span>, <span class="tok-num">64</span>, <span class="tok-num">128</span>)]
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;M-tile={m_tile}: fills(32/64/128)={fills}&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;DualPath throughput: offline=1.87x, online=1.96x&quot;</span>)
+
+<span class="tok-com"># 3. SpecDec HBM KV relief at 3x decode speedup (fixed TPS)</span>
+kv_per_req_gb = <span class="tok-num">4.0</span>
+reqs_base, spec_speedup = <span class="tok-num">60</span>, <span class="tok-num">3.0</span>
+reqs_spec = reqs_base / spec_speedup
+freed_gb = (reqs_base - reqs_spec) * kv_per_req_gb
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;SpecDec {spec_speedup:.0f}x: reqs {reqs_base}-&gt;&quot;</span>
+      f<span class="tok-str">&quot;{reqs_spec:.0f}, HBM freed={freed_gb:.0f} GB&quot;</span>)
+
+<span class="tok-com"># 4. SGLang KV pool overflow &amp; silent regression drops</span>
+max_ctx, pool_cap = 1_048_576, 681_280
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;KV overflow={max_ctx-pool_cap} ({max_ctx/pool_cap:.2f}x)&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Drops: sconv={35-55} pp, FP8_vs_FP16_t1={80-95} pp&quot;</span>)</code></pre>
+</div>
+
+<p>Executing this script prints: <code>Decomp=25.59B (0.69x)</code>; <code>Abs_extra=599.65B, Total=625.24B (16.90x)</code>; <code>M-tile=64: fills(32/64/128)=[0.5, 1.0, 1.0]</code> and <code>M-tile=128: fills(32/64/128)=[0.25, 0.5, 1.0]</code>; <code>SpecDec 3x: reqs 60-&gt;20, HBM freed=160 GB</code>; <code>KV overflow=367296 (1.54x)</code>; and <code>Drops: sconv=-20 pp, FP8_vs_FP16_t1=-15 pp</code>.</p>
+
+<h3 id="en-s4-1">Four Pre-Deploy Production Gates<a class="heading-anchor" href="#en-s4-1" aria-label="Copy section link">#</a></h3>
+
+<ol>
+  <li><strong>Engine Selection Gate</strong>: Lock exact versions of <code>vLLM</code> (plus an external cache-aware router) for multi-model stability; pick <code>SGLang</code> for <code>page=1</code> <code>RadixAttention</code>, RL rollout parity, and custom attention work—while auditing state lifecycles; reserve <code>TRT-LLM</code> for dedicated Blackwell low-bit single-model fleets with C++ compiler support.</li>
+  <li><strong>High-Hit MLA Gate</strong>: Under <code>90%+</code> prefix cache hits, budget incremental prefill FLOPs explicitly (<code>+25.59B</code> vs. <code>+599.65B</code>), switch between decompress/absorb or enable <code>DSA</code>, and inspect storage-NIC saturation (<code>DualPath</code>) on PD pools.</li>
+  <li><strong>Beyond-Greedy Eval Gate</strong>: Never approve <code>FP8 KV</code>, <code>W4A8</code>/<code>W4A4</code>, or <code>Radix + SpecDec + sconv/SSM</code> from short PPL or <code>temp = 0</code> runs alone—gate every release on <strong><code>temperature = 1</code> format accuracy</strong> and <strong>long-context cache-hit SWE tasks</strong>.</li>
+  <li><strong>Isolation Gate</strong>: Enforce <code>max_context_len &lt;= physical_kv_pool_tokens</code>, propagate paired PD aborts, and defer slot freeing until async RDMA transfers drain completely.</li>
+</ol>
+
+<hr>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 276" role="img" aria-label="Left: MLA Incremental Prefill Fork (100k Hit + 4k New); Right: Silent Serving Bugs">
+      <defs>
+      <marker id="i9f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i9f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i9f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i9f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i9f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="252" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">Left: MLA Incremental Prefill Fork (100k Hit + 4k New); Right: Silent Serving Bugs</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="204" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. DeepSeek-V3 (37B Active): Decompress vs. Absorb</text>
+
+      <rect class="tz-op" x="36" y="84" width="166" height="62" rx="7"/>
+      <text class="tz-op-text" x="119" y="106" text-anchor="middle" font-size="9.5" font-weight="600">Decompress KV (+25.6B)</text>
+      <text class="tz-mono" x="119" y="128" text-anchor="middle" font-size="9.2">+0.69x active MACs</text>
+
+      <rect class="tz-warn" x="214" y="84" width="166" height="62" rx="7"/>
+      <text class="tz-warn-text" x="297" y="106" text-anchor="middle" font-size="9.5" font-weight="600">Absorbed (+599.7B)</text>
+      <text class="tz-warn-text" x="297" y="128" text-anchor="middle" font-size="9.2">+16.2x extra (16.9x)</text>
+
+      <rect class="tz-node" x="36" y="162" width="344" height="44" rx="6"/>
+      <text class="tz-mono" x="208" y="188" text-anchor="middle" font-size="9.2" font-weight="600">M-tile Roof: 32 Q-dup · 64 H20 ok · 128 Hopper / 256 Blackwell</text>
+
+      <text class="tz-sub" x="208" y="228" text-anchor="middle" font-size="9.2">FlashInfer TC kernels: +10-30% (up to 2x on H20)</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="204" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. Silent Quality Drops &amp; M-Tile Head-Count Floor</text>
+
+      <rect class="tz-warn" x="418" y="84" width="344" height="32" rx="6"/>
+      <text class="tz-warn-text" x="430" y="104" font-size="9.2" font-weight="600">sconv + Radix Hit:</text>
+      <text class="tz-sub" x="565" y="104" font-size="9.2">Zero state: 55% -> 35%</text>
+
+      <rect class="tz-warn" x="418" y="124" width="344" height="32" rx="6"/>
+      <text class="tz-warn-text" x="430" y="144" font-size="9.2" font-weight="600">FP8 KV (temp=1):</text>
+      <text class="tz-sub" x="565" y="144" font-size="9.2">Format: 95% -> 80%</text>
+
+      <rect class="tz-warn" x="418" y="164" width="344" height="32" rx="6"/>
+      <text class="tz-warn-text" x="430" y="184" font-size="9.2" font-weight="600">RDMA KV Pool Gap:</text>
+      <text class="tz-sub" x="565" y="184" font-size="9.2">1.05M > 681k leak</text>
+
+      <text class="tz-sub" x="590" y="226" text-anchor="middle" font-size="9.2">DualPath: +1.87x offline / +1.96x online; SpecDec frees KV HBM</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 3</strong>: MLA incremental prefill compute fork (100k prefix hit + 4k new tokens: +25.59B decompressed vs. +599.65B absorbed extra, 625.24B / ~16.9× active params), Tensor Core M-tile head-count floors, and three silent production drops (sconv zero-state, FP8 KV temp=1 collapse, and RDMA KV pool overflow).</figcaption>
+</figure>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>DeepSeek-AI (2024–2026). <em>DeepSeek-V3 Technical Report</em> &amp; <em>DualPath: Breaking the Storage Bandwidth Bottleneck in Agentic LLM Inference</em>.</li>
+  <li>LMSYS / SGLang Team (2026). <em>SGLang Security Update: Improving Request Isolation</em> (<a href="https://www.lmsys.org/blog/2026-10-26-cf-security" target="_blank" rel="noopener">lmsys.org/blog/2026-10-26-cf-security</a>) &amp; <em>SGLang PR #34043: Fix sconv state memory corruption on specdec</em>.</li>
+  <li>Zihao Ye et al. (2025). <em>FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving</em> (<a href="https://arxiv.org/abs/2501.01005" target="_blank" rel="noopener">arXiv:2501.01005</a> · <a href="https://flashinfer.ai/2024/02/02/introduce-flashinfer.html" target="_blank" rel="noopener">flashinfer.ai</a>).</li>
+  <li>LMSYS, Z Lab &amp; Modal (2026). <em>The Next Generation of Speculative Decoding: DFlash and Spec V2</em>, <em>DSpark</em>, <em>DSpine</em> (<code>Tencent/DSpine</code>), <em>FlashMap</em> (<a href="https://arxiv.org/abs/2610.24365" target="_blank" rel="noopener">arXiv:2610.24365</a>), &amp; <em>Muse Spark Open Ultrafast</em> (<code>facebookresearch/sgl-muse-mega</code>).</li>
+  <li>Ze-Wei Liou et al. (2026). <em>ReplaySSM: Cache SSM Inputs, Not State</em> (<a href="https://arxiv.org/abs/2610.13778" target="_blank" rel="noopener">arXiv:2610.13778</a>).</li>
+  <li>Hao Kang et al. (2026). <em>Evolving Infra: Agent-Adaptive LLM Serving at Scale</em> (<a href="https://arxiv.org/abs/2611.12304" target="_blank" rel="noopener">arXiv:2611.12304</a>) &amp; <em>DeepSeek DeepInfer</em> (<a href="https://github.com/deepseek-ai/DeepInfer" target="_blank" rel="noopener">deepseek-ai/DeepInfer</a>).</li>
+</ol>
+  </article>
+
+  
+  
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026productionservinge,
+  title  = {{Production Serving Engines: vLLM, SGLang, TRT-LLM, FP8 KV Collapse, and MLA Incremental Prefill}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/production-serving-engines-vllm-sglang-fp8-kv/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '生产级推理引擎踩坑：vLLM、SGLang、TRT-LLM、FP8 KV 精度崩溃与 MLA 增量 Prefill', en: 'Production Serving Engines: vLLM, SGLang, TRT-LLM, FP8 KV Collapse, and MLA Incremental Prefill' };
+    var pills = { zh: '推理系统', en: 'Inference Systems' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Inference%20Systems&lang=zh', en: '../../?cat=llm-arch&topic=Inference%20Systems' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

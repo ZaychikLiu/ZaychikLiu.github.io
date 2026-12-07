@@ -1,0 +1,968 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <title>Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits · Feiyang Liu</title>
+  <meta name="description" content="LongCat-2.0, Xing4.1 8,192x910C clusters, Ascend 950PR/950DT (144 GB HiZQ 2.0, 99.8% DeepGEMM), hybrid 910+H20 serving, solve_tril UB spills, and 1-ULP triage.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits">
+  <meta property="og:description" content="LongCat-2.0, Xing4.1 8,192x910C clusters, Ascend 950PR/950DT (144 GB HiZQ 2.0, 99.8% DeepGEMM), hybrid 910+H20 serving, solve_tril UB spills, and 1-ULP triage.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/ascend-10k-clusters-and-hybrid-npu-serving/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/ascend-10k-clusters-and-hybrid-npu-serving.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="Huawei Ascend">
+  <meta property="article:tag" content="Heterogeneous Serving">
+  <meta property="article:tag" content="DeepGEMM-Ascend">
+  <meta property="article:tag" content="Quantization">
+  <meta property="article:tag" content="1-ULP Verification">
+  <meta property="article:tag" content="Hardware &amp; Compute">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits">
+  <meta name="twitter:description" content="LongCat-2.0, Xing4.1 8,192x910C clusters, Ascend 950PR/950DT (144 GB HiZQ 2.0, 99.8% DeepGEMM), hybrid 910+H20 serving, solve_tril UB spills, and 1-ULP triage.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/ascend-10k-clusters-and-hybrid-npu-serving.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/ascend-10k-clusters-and-hybrid-npu-serving/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits", "alternativeHeadline": "国产万卡昇腾集群实战：异构 PD 分离、逻辑 Die 切分与 UB 溢写边界", "description": "Auditing LongCat-2.0 (~50K undisclosed domestic chips), Xing4.1 (8,192x 910C), and Ascend 950PR/950DT (144 GB HiZQ 2.0, 4.0 TB/s, DeepGEMM 431/432 TFLOP/s = 99.8% peak), plus 72B sharding at 80% usable memory (3-6 logical dies), hybrid 910 Prefill + H20 Decode sizing (0.83x to 6.67x), 64x64 solve_tril UB register spills and Cube-to-Vector stalls (1.6% row-0, 50.8% mean), and 1-ULP vs. SDC triage.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/ascend-10k-clusters-and-hybrid-npu-serving/"}, "image": ["https://zaychikliu.github.io/assets/img/og/ascend-10k-clusters-and-hybrid-npu-serving.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Huawei Ascend", "Heterogeneous Serving", "DeepGEMM-Ascend", "Quantization", "1-ULP Verification"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Transformer Primitives &amp; Depth Residuals</div>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">NoPE, Short Conv, GDN &amp; KDA 3:1 Hybrids</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, QK-Norm &amp; QK-Clip</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">External Memory, KV Compression &amp; Context Offload</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">KV Eviction, KIVI Asymmetric Quant &amp; Compression</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Looped Depth, Folded MoE &amp; Latent Theory</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Cross-Loop Beacons &amp; NVFP4 Outlier Collapse</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops &amp; Free Pause Tokens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Sparse MoE Engineering &amp; Low-Bit Quantization</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">MoE WGMMA Tile Padding &amp; DDR5 Offload</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">MoE Quantization: NVFP4, MXFP8 &amp; SR Pitfalls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; SlimQwen Pruning</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Architecture Field Guide: Dense Floors &amp; SFT</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Inference Architecture &amp; Production Serving Engines</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix Cache Illusion &amp; PD/AFD/EPD</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">vLLM, SGLang, TRT-LLM, FP8 KV &amp; MLA Prefill</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI Silicon, Clusters &amp; Compute Economics</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li class="is-active"><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Kernels, Distributed Systems &amp; Numerical Hygiene</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; RMS Diagnostics</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs &amp; 1-ULP Verification</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; KernelBench Audits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: FSDP2, Megatron &amp; NCCL Contention</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch Decay &amp; Eval Drift</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Post-Training, RL, SFT &amp; Model Merging</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Soft-MTP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes, Critic Comeback &amp; Async Infra</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA, SFT Hygiene, Model Merging &amp; KITE Upcycling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 62 Architecture Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">基础模块与纵深残差</div>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">注意力、RoPE、线性混合与稀疏检索</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">从 NoPE 到 GDN/KDA 为何走向 3:1 混合</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、QK-Norm 与 QK-Clip</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">外部记忆、KV 压缩与持续学习</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐、KIVI 非对称量化与上下文压缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">循环深度、折叠架构与潜空间理论</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">循环跨轮信号灯与 NVFP4 离群坍缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">循环固定点收敛与 Free-Pause 独立思考流</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">稀疏 MoE 实战与低比特量化</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡演进与 QB/Loss-Free 选型</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">MoE 算子 Padding、WGMMA 对齐与 DDR5 卸载</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">MoE 混合精度量化：NVFP4、MXFP8 与 SR 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 SlimQwen 剪枝</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、重复过拟合与微调</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">推理系统架构与生产引擎</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与 PD/AFD/EPD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎踩坑：vLLM、SGLang、FP8 KV 与 MLA 增量 Prefill</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI 芯片、集群物理与算力经济学</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li class="is-active"><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">分布式系统、Kernel 与数值卫生</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与 RMS 诊断</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug 与 1-ULP 精度验证</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与 KernelBench 反作弊审计</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型：FSDP2、Megatron、NCCL SM 争用与 GC 停顿</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">预训练缩放、分词器、优化器与评测</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据配比、多轮衰减与评估失效</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">后训练、强化学习与模型合并</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与 Soft-MTP</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 配方、Critic 回归与长程异步调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA、SFT 卫生、模型合并与 KITE Upcycling</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 62 篇长文目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Hardware%20%26%20Compute">Hardware &amp; Compute</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="8 min read" data-read-zh="约 10 分钟"><time datetime="2026-12-06">6 December 2026</time> · Updated Dec 7, 2026 · 8 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Huawei%20Ascend" data-tag="Huawei Ascend">#Huawei Ascend</a> <a class="post-tag-pill" href="../../?tag=Heterogeneous%20Serving" data-tag="Heterogeneous Serving">#Heterogeneous Serving</a> <a class="post-tag-pill" href="../../?tag=DeepGEMM-Ascend" data-tag="DeepGEMM-Ascend">#DeepGEMM-Ascend</a> <a class="post-tag-pill" href="../../?tag=Quantization" data-tag="Quantization">#Quantization</a> <a class="post-tag-pill" href="../../?tag=1-ULP%20Verification" data-tag="1-ULP Verification">#1-ULP Verification</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>LongCat-2.0 (~50K undisclosed domestic chips) and Xing4.1 (8,192x 910C) run frontier RL, while Ascend 950DT (144 GB HiZQ 2.0, 4.0 TB/s) achieves 431/432 TFLOP/s (99.8% peak) in DeepGEMM-Ascend.</li>
+      <li>72B weights at 80% usable VRAM require 3 FP8 or 6 BF16 dies on 32 GB logical dies; hybrid 910 Prefill + H20 Decode provisioning shifts 0.83x-6.67x across prompt-to-output mixes.</li>
+      <li>Real bottlenecks stem from 64x64 solve_tril triangular density (1.6% row-0, 50.8% mean) spilling Ascend's Unified Buffer (UB) alongside Cube-to-Vector stalls and 1-ULP/SDC triage.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>LongCat-2.0（约五万片未公开国产芯片）与 Xing4.1（8,192×910C）已跑通超大规模 RL；昇腾 950DT（144 GB HiZQ 2.0、4.0 TB/s）在 DeepGEMM-Ascend 稠密 GEMM 拿下 431/432 TFLOP/s（99.8% 峰值）。</li>
+      <li>按 72B 模型 80% 可用空间测算，32 GB 逻辑 Die 模型需 3 颗 FP8 或 6 颗 BF16；910 Prefill + H20 Decode 异构配比会随提示/生成长度比从 0.83× 漂移到 6.67×。</li>
+      <li>实际瓶颈集中于 64×64 solve_tril 因果三角密度（首行 1.6%、均值 50.8%）导致的 Unified Buffer（UB）寄存器溢写、Cube↔Vector 同步停顿，以及须严守 1-ULP（0.7812%）红线的 SDC 排障。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 万卡集群档案：LongCat-2.0、Xing4.1 与昇腾 950PR / 950DT 实测口径</a></li>
+      <li><a href="#zh-s2">2. 异构 PD 分离配比与 solve_tril UB 溢写边界</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 910 Prefill + H20 Decode 异构配比漂移</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 脱离原厂驻场后的三道工程墙与 solve_tril UB 溢写</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 1-ULP 累加差异与真实 SDC 的排障边界</a></li>
+      <li><a href="#zh-s3">3. 代码验证：异构卡比、72B 逻辑 Die 与 solve_tril 密度/1-ULP 检查</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Field Dossier: LongCat-2.0, Xing4.1, and Ascend 950PR / 950DT</a></li>
+      <li><a href="#en-s2">2. Hybrid PD Ratios and solve_tril UB Spill Boundaries</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Heterogeneous 910 Prefill + H20 Decode Ratio Drift</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Three Walls Without Embedded Vendor Engineers and solve_tril UB Spills</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Separating 1-ULP Accumulation Variance from True SDC</a></li>
+      <li><a href="#en-s3">3. Executable Check: Hybrid Ratio, 72B Logical Dies, and solve_tril / 1-ULP Bounds</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 万卡集群档案：LongCat-2.0、Xing4.1 与昇腾 950PR / 950DT 实测口径</a></li>
+      <li><a href="#zh-s2">2. 异构 PD 分离配比与 solve_tril UB 溢写边界</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 910 Prefill + H20 Decode 异构配比漂移</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 脱离原厂驻场后的三道工程墙与 solve_tril UB 溢写</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 1-ULP 累加差异与真实 SDC 的排障边界</a></li>
+      <li><a href="#zh-s3">3. 代码验证：异构卡比、72B 逻辑 Die 与 solve_tril 密度/1-ULP 检查</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Field Dossier: LongCat-2.0, Xing4.1, and Ascend 950PR / 950DT</a></li>
+      <li><a href="#en-s2">2. Hybrid PD Ratios and solve_tril UB Spill Boundaries</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Heterogeneous 910 Prefill + H20 Decode Ratio Drift</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Three Walls Without Embedded Vendor Engineers and solve_tril UB Spills</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Separating 1-ULP Accumulation Variance from True SDC</a></li>
+      <li><a href="#en-s3">3. Executable Check: Hybrid Ratio, 72B Logical Dies, and solve_tril / 1-ULP Bounds</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>在先进制程与高端商业 GPU 供给受限的环境下，国内头部模型团队已经用万卡级国产 NPU 集群跑通了千亿到万亿参数规模的全量预训练与强化学习优化。以美团 LongCat-2.0、中国电信 Xing4.1-Preview 以及配合 <code>DeepGEMM-Ascend</code> 演进的华为昇腾 910C、950PR 与 950DT 为代表，这批实战档案把非 CUDA 集群的能力上限和工程代价同时摆上了台面。</p>
+
+<p>一条被一线项目反复印证的规律是：<strong>把稠密 BF16 矩阵乘跑上 99.8% 峰值（431 / 432 TFLOP/s）只是起步线</strong>。真正决定万卡集群有效产出与商业 TCO 的，是封装粒度背后的逻辑 Die 切分数、异构 PD 分离配比漂移，以及脱离原厂驻场支持后 <code>solve_tril</code> 在 Unified Buffer（UB）与 Cube/Vector 异步同步上触发的停顿与数值判定。至于北美云厂商的定制推理 ASIC 盈亏线与片上 SRAM 路径，参见《<a href="../cloud-inference-asics-nre-breakeven/?lang=zh">云端推理 ASIC 的盈亏线：NRE 门槛、Maia 200 片上 SRAM 与延迟约束</a>》。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 万卡集群档案：LongCat-2.0、Xing4.1 与昇腾 950PR / 950DT 实测口径<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>阅读 2026 年的国产万卡部署公开档案，最关键的纪律是把<strong>团队直接披露的一手事实</strong>与<strong>外部工程推论</strong>严格分开，避免把未证实猜测当成官方规格。</p>
+
+<p><strong>LongCat-2.0 与“片/张”计量线索</strong>。美团 LongCat-2.0（1.6T 总参数、约 48B 激活 MoE、原生 1M 上下文）项目成员确认模型确系全国产算力完成全量预训练与 RL 优化，集群规模约五万片，并明确区分了“片”与“张”的计量口径、说明单颗逻辑设备显存小于 80 GB，但出于法务合规原因未公开具体芯片型号。</p>
+
+<p>至于业界广泛讨论的“单张昇腾 910C 实为两颗 32 GB 的 910B 裸片合封、软件调度须按两颗独立逻辑 Die 识别”，则是外部系统工程师结合“小于 80 GB”与“片/张之分”作出的典型硬件模型推论，并不属于 LongCat 官方披露规格。</p>
+
+<p><strong>Xing4.1-Preview 与万亿参数实时监控看板</strong>。与之独立，中国电信在 2026 年 12 月明确披露开源模型 Xing4.1-Preview（285B MoE、约 17B 激活、支持 1M 上下文）全程基于 <strong>8,192 × 昇腾 910C + MindSpore</strong> 完成训练。同期，中国电信星辰实验室（TeleAI）连续三天公开万亿参数模型实时监控看板（覆盖 27T 预训练与 3T 中训练，上下文从 4K 扩展至 1M），暴露出分钟级集群故障恢复以及 4K 阶段内存占用单调递增等一线运维细节。</p>
+
+<p><strong>昇腾 950PR / 950DT 与 <code>DeepGEMM-Ascend</code> 99.8% 稠密峰值</strong>。早先业内曾流传 96 GB 显存猜测，而<a href="https://www.huawei.com/en/news/2025/9/hc-xu-keynote-speech" target="_blank" rel="noopener">华为公开技术路线图</a>明确将新一代昇腾 950 拆分为两款显存配置：面向低成本推理的 <strong>950PR</strong> 配备 <code>HiBL 1.0</code> HBM（1.6 TB/s 带宽），而面向高密超节点与大模型的 <strong>950DT</strong> 升级为 <code>HiZQ 2.0</code> HBM（<strong>144 GB 容量、4.0 TB/s 带宽</strong>），并配套 CANN Next 兼容层与兼顾 <code>SIMD + SIMT</code> 的双执行模式。</p>
+
+<p>在软件层，DeepSeek 开源的 <a href="https://github.com/deepseek-ai/DeepGEMM-Ascend#dense-gemm" target="_blank" rel="noopener"><code>DeepGEMM-Ascend</code></a> 在 Ascend 950DT（CANN 9.20、BF16 × BF16、$M=4096, N=7168, K=16384$）上实测跑出 <strong>431 / 432 TFLOP/s（理论峰值 99.8%）</strong>。当行业核算 10,000 张 950DT 依托超节点跑 384 专家大 EP 与 256 张 B300 集群的吞吐对标时，瓶颈已经从稠密 GEMM 转移至先进晶圆良率、逻辑封装切分与非稠密三角算子；此前腾讯混元在过渡期 H20 上设计 <code>RiRoPE</code>，也属于带宽受限环境下的同源适配。</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>代表项目 / 硬件底座</th><th>已公开披露规格与规模</th><th>外部推论或对比边界（不混为一谈）</th><th>核心系统制约</th></tr></thead>
+    <tbody>
+      <tr><td><strong>美团 LongCat-2.0</strong></td><td>1.6T MoE（~48B 激活，1M 上下文）；约 50,000 片未公开型号国产芯片；单逻辑设备 <code>&lt;80 GB</code></td><td>“双 32 GB 910B 合封为 910C”属外部工程推论，非官方披露</td><td>逻辑 Die 显存粒度收窄推高张量切分数与集合通信边数</td></tr>
+      <tr><td><strong>中国电信 Xing4.1-Preview</strong></td><td>285B MoE（~17B 激活，1M 上下文）；8,192 × 昇腾 910C + MindSpore 全流程</td><td>TeleAI 万亿看板另曝 27T+3T 阶段分钟级故障恢复与 4K 内存递增</td><td>万卡级故障恢复时长与长程内存泄漏排查依赖底层运维工具链</td></tr>
+      <tr><td><strong>昇腾 950PR / 950DT</strong></td><td>950PR 配 HiBL 1.0（1.6 TB/s）；950DT 配 HiZQ 2.0（144 GB，4.0 TB/s）与 SIMD+SIMT</td><td><code>DeepGEMM-Ascend</code> 431/432 TFLOP/s（99.8%）仅测稠密 BF16 GEMM，未覆盖 <code>solve_tril</code></td><td>晶圆良率爬坡、HCCL/CANN 开关调优与非对称三角依赖核</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>架构推演：为什么假设按双 32 GB 逻辑 Die 存放 72B 权重，需要跨 3 到 6 颗逻辑 Die？</strong></p>
+  <p>以一套 72B 模型纯权重为例（FP8 占 72 GB、BF16 占 144 GB，暂不计 KV Cache 与激活值），统一扣除 20% 驱动、运行时与安全激活余量，即每颗设备按 <strong>80% 可用权重空间</strong>估算。在 80 GB H800 上，单卡可用空间为 64.0 GB，FP8 只需 $\lceil 72 / 64 \rceil = \mathbf{2}$ 卡、BF16 需 $\lceil 144 / 64 \rceil = \mathbf{3}$ 卡（工程上常按 4 卡对齐），All-Reduce 全收在单机 NVLink 内。</p>
+  <p>换算到双 32 GB 逻辑 Die 模型（每颗逻辑 Die 可用 $32 \times 0.8 = \mathbf{25.6\text{ GB}}$），FP8 至少跨越 $\lceil 72 / 25.6 \rceil = \mathbf{3}$ 颗逻辑 Die，BF16 更是被迫拆进 $\lceil 144 / 25.6 \rceil = \mathbf{6}$ 颗逻辑 Die（对应图 2(a) 橙柱）。切分数翻倍直接抬高通信拓扑规划成本，但具体通信跳数增幅取决于互联图与集合算法。</p>
+</div>
+
+<hr>
+
+<h2 id="zh-s2">2. 异构 PD 分离配比与 <code>solve_tril</code> UB 溢写边界<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>国产加速卡与英伟达过渡期库存卡混推、以及在 NPU 上跑现代门控线性注意力（GDN / KDA），共同暴露了异构配比漂移与片上 Unified Buffer（UB）瓶颈。</p>
+
+<h3 id="zh-s2-1">2.1 910 Prefill + H20 Decode 异构配比漂移<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>在过渡期推理池里，常见方案是让高吞吐算力卡 Ascend 910 承担 Prefill，让显存带宽友好的 H20 承担 Decode。在假设单卡服务速率 $R_{\text{prefill}} = 12{,}000\text{ tok/s}$ 与 $R_{\text{decode}} = 1{,}800\text{ tok/s}$ 的情景下，所需 Decode 与 Prefill 卡数比由输入长度 $P_{\text{in}}$ 和生成长度 $L_{\text{out}}$ 决定：</p>
+
+<p>$$\frac{N_{\text{decode}}}{N_{\text{prefill}}} = \frac{L_{\text{out}} / R_{\text{decode}}}{P_{\text{in}} / R_{\text{prefill}}}$$</p>
+
+<p>对照图 1(a)，当负载是 4K 输入转 512 输出的长文本摘要时，配比为 $(512 / 1800) / (4096 / 12000) \approx \mathbf{0.83\times}$，接近 1:1 即可平衡；一旦切换成 2K 输入转 2K 输出的多轮长推理链，比值立刻跳升至 $12000 / 1800 \approx \mathbf{6.67\times}$。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ascend-10k-clusters-and-hybrid-npu-serving/ascend-cluster-and-hybrid-serving.png" alt="国产 NPU 混合调度与算子效率对比图：(a) 在假设的 910 Prefill (12,000 tok/s) + H20 Decode (1,800 tok/s) 情景下，所需 Decode/Prefill 卡数比随输出长度 L_out 与提示长 P 变化（4K-&gt;512 比值 0.83×，2K-&gt;2K 升至 6.67×）；(b) Ascend 950 / 950DT 唯一实测柱（DeepGEMM-Ascend 99.8% Dense GEMM 峰值）与虚线下方两项无同口径 % MFU 的定性瓶颈卡片（Vector Core solve_tril 行依赖闲置，以及 910+H20 异构调度/驱动对齐定性风险，不含因果箭头或 &lt;10 tok/s 归因）。" width="2712" height="967" style="aspect-ratio: 2712 / 967;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：国产 NPU 混合调度与算子效率对比图：(a) 在假设的 910 Prefill (12,000 tok/s) + H20 Decode (1,800 tok/s) 情景下，所需 Decode/Prefill 卡数比随输出长度 L_out 与提示长 P 变化（4K-&gt;512 比值 0.83×，2K-&gt;2K 升至 6.67×）；(b) Ascend 950 / 950DT 唯一实测柱（DeepGEMM-Ascend 99.8% Dense GEMM 峰值）与虚线下方两项无同口径 % MFU 的定性瓶颈卡片（Vector Core solve_tril 行依赖闲置，以及 910+H20 异构调度/驱动对齐定性风险，不含因果箭头或 &lt;10 tok/s 归因）。</figcaption>
+</figure>
+
+<p>如图 1(b) 所示，虚线上方仅标有 <code>DeepGEMM-Ascend</code> 实测的 99.8% 稠密 GEMM 峰值；虚线下方则刻意保留为无同口径百分比的定性瓶颈卡片——因为跨池 KV Cache 传输与驱动版本对齐摩擦会随时打断理想配卡比，且不能把未经证实的外部慢卡现象混归为同一因果链。</p>
+
+<h3 id="zh-s2-2">2.2 脱离原厂驻场后的三道工程墙与 <code>solve_tril</code> UB 溢写<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>为什么大型标杆项目能稳定出图，中小商业团队接手后却频频卡壳？一线复盘浓缩为三道硬门槛。</p>
+
+<p>第一道墙是 <strong>CANN 与 HCCL 调优黑盒</strong>。CANN（负责算子编译、片上内存管理与核函数调度的计算架构）与 HCCL（集合通信库）依赖大量环境变量开关控制内存切片、流并发与通信重叠；标杆集群常有原厂驻场工程师逐行修补，缺乏驻场支持的商业团队漏配关键开关即出现吞吐骤降。</p>
+
+<p>第二道墙是 <strong><code>solve_tril</code> 在 UB 上的寄存器/缓存溢写与 Cube-to-Vector 同步停顿</strong>。昇腾 DaVinci 架构将专攻高频 MMA 矩阵乘的 <strong>Cube 单元</strong>与负责标量/矢量计算的 <strong>Vector Core</strong> 物理分离，Vector Core 依赖本地 <strong>Unified Buffer（UB）</strong> 暂存矢量切片，并与 Cube 之间通过显式异步事件同步交换中间块。</p>
+
+<p>现代门控线性注意力（GDN / KDA）在 Chunkwise 训练和推理中必须频繁执行 64 × 64 分块下三角前代求解 <code>solve_tril</code>（求解 $L X = B$，其中第 $i$ 行严格串行依赖第 $0 \dots i-1$ 行的计算结果）。</p>
+
+<p>在 NVIDIA GPU 的 SIMT Warp 上，32 条线程可在寄存器内部通过 <code>__shfl_sync</code> 微秒级广播已解行向量；而放到图 1(b) 与图 2(b) 所剖析的固定宽度 SIMD + UB 路径上时，第 0 行有效因果项只有 $1/64 \approx \mathbf{1.6\%}$，整个 64 × 64 下三角平均有效密度也仅 $(64+1)/(2 \times 64) = \mathbf{50.8\%}$。</p>
+
+<p>前期行算力严重空转的同时，为了在 Vector Core 内缓存多层行依赖、缩放因子与中间行向量，很容易触发 <strong>UB 空间紧张与寄存器溢写（Register Spill）</strong>，再叠加 <strong>Cube-to-Vector 显式事件同步停顿</strong>，使实际流水线效率远低于稠密矩阵乘。需要明确两条边界：按华为路线图，昇腾 950 新增了 <code>SIMT</code> 与 <code>SIMD</code> 双模式，上述空转剖析仅限固定宽度 SIMD 路径；且 <code>DeepGEMM-Ascend</code> 99.8% 并未实测 <code>solve_tril</code> 利用率。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ascend-10k-clusters-and-hybrid-npu-serving/ascend-ub-spill-and-950dt-profile.png" alt="定量剖面图：(a) 统一按 80% 可用空间估算，72B 权重在 32 GB 逻辑 Die 模型下须跨 3 颗（FP8）至 6 颗（BF16）逻辑 Die（对比 80 GB H800 的 2 与 3 颗），并标注昇腾 950PR（HiBL 1.0, 1.6 TB/s）与 950DT（HiZQ 2.0, 144 GB, 4.0 TB/s, DeepGEMM 431/432 TFLOP/s 99.8%）规格及 Xing4.1 / LongCat-2.0 规模；(b) 64×64 solve_tril 因果行依赖剖面（第 0 行 1.6% 有效、下三角均值 50.8%），对比 SIMT Warp __shfl_sync 与宽 SIMD 闲置/Cube-Vector 同步停顿及 BF16 1-ULP（0.7812%）判别边界。" width="2670" height="911" style="aspect-ratio: 2670 / 911;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：定量剖面图：(a) 统一按 80% 可用空间估算，72B 权重在 32 GB 逻辑 Die 模型下须跨 3 颗（FP8）至 6 颗（BF16）逻辑 Die（对比 80 GB H800 的 2 与 3 颗），并标注昇腾 950PR（HiBL 1.0, 1.6 TB/s）与 950DT（HiZQ 2.0, 144 GB, 4.0 TB/s, DeepGEMM 431/432 TFLOP/s 99.8%）规格及 Xing4.1 / LongCat-2.0 规模；(b) 64×64 solve_tril 因果行依赖剖面（第 0 行 1.6% 有效、下三角均值 50.8%），对比 SIMT Warp __shfl_sync 与宽 SIMD 闲置/Cube-Vector 同步停顿及 BF16 1-ULP（0.7812%）判别边界。</figcaption>
+</figure>
+
+<h3 id="zh-s2-3">2.3 <code>1-ULP</code> 累加差异与真实 SDC 的排障边界<a class="heading-anchor" href="#zh-s2-3" aria-label="复制小节链接">#</a></h3>
+
+<p>第三道墙是 <strong>Cube 与 Vector 累加顺序差异同静默数据损坏（SDC）的判别僵局</strong>。由于 Cube（FP16/BF16 MMA）与 Vector（FP32 SIMD）走不同的中间累加树和异步同步事件，即便逻辑完全正确，算子输出也常带有微小的浮点舍入差异。</p>
+
+<p>必须把<strong>设计允许的合法舍入差</strong>与<strong>真正的 SDC（Silent Data Corruption）</strong>区分开来：只有误差超过预设参考基线与舍入容限，或由异步同步竞争触发错算时才构成 SDC。以 BF16（7 位尾数）为例，数值 1.0 处的 1-ULP 等于 $2^{-7} \approx 0.0078125$（<strong>0.7812%</strong>，见图 2(b) 右下标注）；短序列单元测试往往放过 1-ULP 偏置，但在两万步以上的预训练或长链强化学习里会逐层放大。</p>
+
+<p>因此切忌把未定型的新模型架构直接扔进未确立参考基线的 NPU 新算子栈，必须先在成熟 CUDA 基线上锁定配方，再用带舍入参考与全零负对照的核验套件隔离排查（完整校验流程见《<a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh">为什么 Loss 前百步对齐、80B 后却突然发散：静默算子 Bug 与 1-ULP 精度验证</a>》）。</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>规划维度</th><th>2,000 张成熟 H100 集群</th><th>10,000+ 片国产 910C / 950DT 集群</th></tr></thead>
+    <tbody>
+      <tr><td><strong>新架构迭代验证速度</strong></td><td>极快：Triton / FlashAttention / TileLang 开箱即用，排错只查算法自身</td><td>高摩擦：<code>solve_tril</code> 等新算子容易遇上 UB 排布与 Cube/Vector 数值分歧</td></tr>
+      <tr><td><strong>超大推理并发与供应韧性</strong></td><td>受限于出口配额与采购上限，难在受限地区持续扩群</td><td><code>DeepGEMM-Ascend</code>（950DT 99.8% Dense GEMM）打通后具备商用竞争力，上限转回良率</td></tr>
+      <tr><td><strong>最稳妥的工程拆解姿势</strong></td><td>把模型主干定型与早期 RLVR 消融全部跑稳</td><td>等架构冻结后交由原厂与专职 NPU 算子团队迁仓放量，避免双变量纠缠</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">价格回本未证实传闻与二级市场独立观察边界</span></summary>
+  <div class="tb-details-body">
+<p><strong>950DT 回本粗算与现货溢价传闻</strong>：早期讨论中曾流传按单卡约 15 万元人民币估算的乐观口径，在满载峰值收益假设下纸面推算出约 60 天回本；而在先进制程受限的现货市场，坊间亦传出 950DT 单卡报价超 40 万元人民币及海外 GB300 出现 3 倍以上跨境溢价的消息。此类非官方价格传闻波动极大，绝不能作为集群 TCO 模型的可靠基准。</p>
+<p><strong>二级市场观察与字节 910+H20 异构的独立性</strong>：公开反馈曾提及 SiliconFlow K2.5 在部分等待驱动更新的机器上出现 <code>&lt;=10 tok/s</code>，该现象与字节跳动昇腾 910 Prefill 配 H20 Decode 异构调度属两条完全独立的观察记录，二者之间不存在因果关联或共享故障链。</p>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="zh-s3">3. 代码验证：异构卡比、72B 逻辑 Die 与 <code>solve_tril</code> 密度/1-ULP 检查<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>以下可运行 Python 脚本用断言定量验证本文四项关键算术。第一，910 Prefill（12,000 tok/s）配 H20 Decode（1,800 tok/s）在 4K 转 512（0.83×）与 2K 转 2K（6.67×）下的卡数比；第二，80% 可用空间下 72B 权重在 32 GB 逻辑 Die（3 颗 FP8 / 6 颗 BF16）与 80 GB H800（2 颗 / 3 颗）上的切分数；第三，64×64 <code>solve_tril</code> 第 0 行有效占比（1.56%）与下三角均值密度（50.78%）；第四，BF16 在 1.0 处的 1-ULP 相对步长（0.7812%）：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
+
+prefill_tps, decode_tps = <span class="tok-num">12000.0</span>, <span class="tok-num">1800.0</span>
+<span class="tok-kw">for</span> name, p_in, l_out, want <span class="tok-kw">in</span> [
+    (<span class="tok-str">&quot;4K-&gt;512&quot;</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>, <span class="tok-num">0.83</span>),
+    (<span class="tok-str">&quot;2K-&gt;2K&quot;</span>, <span class="tok-num">2048</span>, <span class="tok-num">2048</span>, <span class="tok-num">6.67</span>),
+]:
+    ratio = (l_out / decode_tps) / (p_in / prefill_tps)
+    <span class="tok-kw">assert</span> <span class="tok-bi">round</span>(ratio, <span class="tok-num">2</span>) == want
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Hybrid D/P ({name}) = {ratio:.2f}x&quot;</span>)
+
+<span class="tok-kw">for</span> die_gb, fp8_exp, bf16_exp <span class="tok-kw">in</span> [(<span class="tok-num">32</span>, <span class="tok-num">3</span>, <span class="tok-num">6</span>), (<span class="tok-num">80</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>)]:
+    usable = die_gb * <span class="tok-num">0.8</span>
+    d_fp8 = <span class="tok-bi">math</span>.ceil(<span class="tok-num">72</span> / usable)
+    d_bf16 = <span class="tok-bi">math</span>.ceil(<span class="tok-num">144</span> / usable)
+    <span class="tok-kw">assert</span> (d_fp8, d_bf16) == (fp8_exp, bf16_exp)
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{die_gb}GB (@80%={usable:.1f}GB): &quot;</span>
+          f<span class="tok-str">&quot;FP8={d_fp8} dies, BF16={d_bf16} dies&quot;</span>)
+
+n = <span class="tok-num">64</span>
+row0 = <span class="tok-num">1.0</span> / n
+mean_tri = <span class="tok-bi">sum</span>(i + <span class="tok-num">1</span> <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(n)) / (n * n)
+ulp_bf16 = <span class="tok-num">2.0</span> ** -<span class="tok-num">7</span>
+<span class="tok-kw">assert</span> <span class="tok-bi">round</span>(row0, <span class="tok-num">4</span>) == <span class="tok-num">0.0156</span>
+<span class="tok-kw">assert</span> <span class="tok-bi">round</span>(mean_tri, <span class="tok-num">4</span>) == <span class="tok-num">0.5078</span>
+<span class="tok-kw">assert</span> <span class="tok-bi">round</span>(ulp_bf16, <span class="tok-num">6</span>) == <span class="tok-num">0.007812</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;solve_tril row0={row0:.2%}, mean={mean_tri:.2%}, &quot;</span>
+      f<span class="tok-str">&quot;BF16 1-ULP={ulp_bf16:.4%}&quot;</span>)</code></pre>
+</div>
+
+<p>从 LongCat-2.0 与 Xing4.1 的万卡全量预训练，到 <code>DeepGEMM-Ascend</code> 在 950DT 上打通 99.8% 稠密 BF16 峰值，国产非 CUDA 集群已经跨越了“能否把模型训起来”的验证期。下一阶段的真实工程转折点在于：把逻辑 Die 切分后的集群通信做稳、用 <code>950DT</code> 的 SIMT 路径与合理分块绕开 <code>solve_tril</code> 的 UB 溢写和 Cube/Vector 同步停顿，并用带负对照的 1-ULP 测试体系把驻场调优变成可复现的自动化流水线。</p>
+
+<hr>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 272" role="img" aria-label="左：910+H20 异构配比与 72B 逻辑 Die 切分；右：64×64 solve_tril 三角行密度、UB 溢写与 1-ULP">
+      <defs>
+      <marker id="i1f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i1f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i1f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i1f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i1f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="248" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：910+H20 异构配比与 72B 逻辑 Die 切分；右：64×64 solve_tril 三角行密度、UB 溢写与 1-ULP</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="200" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. 异构 PD 配比 (0.83×–6.67×) &amp; 72B @80% 切分</text>
+
+      <text class="tz-sub" x="136" y="96" text-anchor="end" font-size="9.5" font-weight="600">910+H20 4K→512</text>
+      <rect x="142" y="84" width="24" height="15" rx="3" fill="var(--tz-op-stroke)" fill-opacity="0.88"/>
+      <text class="tz-op-text" x="172" y="96" font-size="9.5" font-weight="600">0.83× D/P</text>
+
+      <text class="tz-sub" x="136" y="120" text-anchor="end" font-size="9.5" font-weight="600">910+H20 2K→2K</text>
+      <rect x="142" y="108" width="160" height="15" rx="3" fill="var(--crimson)" fill-opacity="0.82"/>
+      <text class="tz-warn-text" x="308" y="120" font-size="9.5" font-weight="600">6.67× D/P</text>
+
+      <line x1="38" y1="136" x2="378" y2="136" stroke="var(--tz-edge-muted)" stroke-width="1.0" stroke-dasharray="4 3"/>
+
+      <text class="tz-sub" x="136" y="160" text-anchor="end" font-size="9.5" font-weight="600">H800 80G (64G可用)</text>
+      <rect x="142" y="148" width="48" height="15" rx="3" fill="var(--accent)" fill-opacity="0.82"/>
+      <text class="tz-mono" x="196" y="160" font-size="9.5">FP8: 2 · BF16: 3</text>
+
+      <text class="tz-sub" x="136" y="186" text-anchor="end" font-size="9.5" font-weight="600">32G Die (25.6G可用)</text>
+      <rect x="142" y="174" width="72" height="15" rx="3" fill="var(--tz-warn-stroke)" fill-opacity="0.85"/>
+      <rect x="218" y="174" width="144" height="15" rx="3" fill="var(--crimson)" fill-opacity="0.78"/>
+      <text x="178" y="185" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">FP8: 3</text>
+      <text x="290" y="185" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">BF16: 6 dies</text>
+
+      <text class="tz-sub" x="208" y="234" text-anchor="middle" font-size="9.5">950PR HiBL1.0 (1.6TB/s) · 950DT 144G HiZQ2.0 (4TB/s, 99.8% GEMM)</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="200" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. 64×64 solve_tril 因果行密度、UB 溢写与 1-ULP</text>
+
+      <polygon points="456.0,153.0 748.0,92.0 748.0,154.0 456.0,154.0" fill="var(--accent)" fill-opacity="0.28"/>
+      <line x1="456" y1="88" x2="456" y2="154" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="456" y1="154" x2="752" y2="154" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="456.0" y1="122.5" x2="748.0" y2="122.5" stroke="var(--tz-warn-stroke)" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <line x1="456.0" y1="153.0" x2="748.0" y2="92.0" stroke="var(--tz-op-stroke)" stroke-width="2.4"/>
+      <circle cx="456.0" cy="153.0" r="3.6" fill="var(--crimson)"/>
+      <text class="tz-mono" x="450" y="96" text-anchor="end" font-size="9.5">100%</text>
+      <text class="tz-mono" x="450" y="125.5" text-anchor="end" font-size="9.5">50.8%</text>
+      <text class="tz-mono" x="450" y="156" text-anchor="end" font-size="9.5">0%</text>
+      <text class="tz-warn-text" x="466" y="114" font-size="9.5" font-weight="600">第 0 行: 1.6% (1/64)</text>
+      <text class="tz-op-text" x="628" y="116.5" font-size="9.5" font-weight="600">下三角均值: 50.8%</text>
+
+      <rect class="tz-warn" x="418" y="168" width="344" height="32" rx="6"/>
+      <text class="tz-warn-text" x="590" y="188" text-anchor="middle" font-size="9.5" font-weight="600">固定 SIMD + UB: 早期行闲置 → UB 寄存器溢写 &amp; Cube↔Vector 停顿</text>
+
+      <rect class="tz-op" x="418" y="206" width="344" height="32" rx="6"/>
+      <text class="tz-op-text" x="590" y="226" text-anchor="middle" font-size="9.5" font-weight="600">950DT 增 SIMT (对标 __shfl_sync) · BF16 1-ULP = 0.7812% (2⁻⁷)</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 3</strong>：910 Prefill + H20 Decode 异构配比（0.83×–6.67×）、72B 权重在 80% 可用空间下的 32 GB 逻辑 Die 切分数（3 颗 FP8 / 6 颗 BF16）以及 64×64 solve_tril 因果行密度（首行 1.6% → 均值 50.8%）引发的 UB 溢写、Cube↔Vector 停顿与 1-ULP 0.7812% 边界。</figcaption>
+</figure>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>DeepSeek-AI, <em>DeepGEMM-Ascend: Dense GEMM Utilization on Ascend 950 / 950DT</em>, <a href="https://github.com/deepseek-ai/DeepGEMM-Ascend#dense-gemm" target="_blank" rel="noopener">GitHub</a> (2026).</li>
+  <li>Huawei, <em>Eric Xu Keynote: Ascend 950PR (HiBL 1.0) &amp; 950DT (HiZQ 2.0) Roadmap</em>, <a href="https://www.huawei.com/en/news/2025/9/hc-xu-keynote-speech" target="_blank" rel="noopener">Huawei News</a> (2025).</li>
+  <li>Meituan LongCat Team, <em>LongCat-2.0: 1.6T MoE Pretraining and RL Across Domestic Accelerators</em>, <a href="https://longcat.chat/blog/longcat-2.0/" target="_blank" rel="noopener">Blog</a> (2026).</li>
+  <li>China Telecom / TeleAI, <em>Xing4.1-Preview (285B-A17B on 8,192 × Ascend 910C + MindSpore) &amp; Trillion-Parameter Live Training Dashboard Disclosures</em> (Dec 2026).</li>
+  <li>Tencent Hunyuan Team, <em>RiRoPE &amp; Memory-Bandwidth Adaptations for Long-Context Serving</em> (2025–2026).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Under leading-node silicon and export constraints, frontier AI labs in China have proved that 10,000-accelerator domestic NPU clusters can complete full trillion-parameter pretraining and reinforcement learning post-training. Flagship deployments span Meituan LongCat-2.0, China Telecom Xing4.1-Preview, and Huawei Ascend 910C, 950PR, and 950DT paired with <code>DeepGEMM-Ascend</code>.</p>
+
+<p>One operational lesson cuts across every deployment: <strong>hitting 99.8% peak on dense BF16 GEMM (431 / 432 TFLOP/s) is only the opening milestone</strong>. Real cluster TCO hinges on logical die sharding granularity, workload-driven ratio drift in heterogeneous PD pools, and what happens once embedded vendor engineers leave—specifically Unified Buffer (<code>UB</code>) register spills, Cube-to-Vector sync stalls on <code>solve_tril</code>, and 1-ULP numerical triage. For North American hyperscaler inference ASIC breakeven math and Maia 200 SRAM hierarchies, see <a href="../cloud-inference-asics-nre-breakeven/">Cloud Inference ASICs: NRE Breakeven, Maia 200 On-Chip SRAM, and Latency Bounds</a>.</p>
+
+<hr>
+
+<h2 id="en-s1">1. Field Dossier: LongCat-2.0, Xing4.1, and Ascend 950PR / 950DT<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Reading 2026 domestic cluster disclosures requires separating <strong>direct team facts</strong> from <strong>external engineering inferences</strong> so inferred hardware layouts are never misquoted as vendor specifications.</p>
+
+<p><strong>LongCat-2.0 and chip-versus-card accounting</strong>. On Meituan LongCat-2.0 (1.6T total parameters, ~48B active MoE, native 1M context), a LongCat-affiliated practitioner confirmed end-to-end domestic pretraining and RL on roughly 50,000 chips, explicitly distinguishing logical chips from physical cards and noting per-device memory sits below 80 GB while declining to name the hardware model for legal reasons. The widely discussed dual-32 GB Ascend 910C (<code>2 × 910B</code>) layout was an external observer inference drawn from those hints, not an officially disclosed LongCat hardware spec.</p>
+
+<p><strong>Xing4.1-Preview and trillion-parameter live telemetry</strong>. Independently, December 2026 disclosures confirmed that China Telecom's Xing4.1-Preview (285B MoE, ~17B active, 1M context) trained end-to-end on <strong>8,192 × Ascend 910C + MindSpore</strong>. In parallel, China Telecom (TeleAI) streamed a public live training dashboard covering 27T pretraining plus 3T midtraining from 4K to 1M context, surfacing minute-scale cluster fault recovery alongside monotonically rising memory usage flagged during the 4K-context stage.</p>
+
+<p><strong>Ascend 950PR / 950DT and <code>DeepGEMM-Ascend</code> at 99.8% peak</strong>. Earlier informal speculation floated a 96 GB memory SKU, whereas <a href="https://www.huawei.com/en/news/2025/9/hc-xu-keynote-speech" target="_blank" rel="noopener">Huawei's official Eric Xu keynote roadmap</a> splits the generation into two configurations: <strong>950PR</strong> pairs with <code>HiBL 1.0</code> HBM (<code>1.6 TB/s</code>), while <strong>950DT</strong> upgrades to <code>HiZQ 2.0</code> HBM (<strong>144 GB capacity, 4.0 TB/s bandwidth</strong>) alongside CANN Next and dual <code>SIMD + SIMT</code> execution support.</p>
+
+<p>On the software side, DeepSeek's open-source <a href="https://github.com/deepseek-ai/DeepGEMM-Ascend#dense-gemm" target="_blank" rel="noopener"><code>DeepGEMM-Ascend</code></a> achieved <strong>431 / 432 TFLOP/s (99.8% of theoretical BF16 peak)</strong> on Ascend 950DT (CANN 9.20, $M=4096, N=7168, K=16384$). When practitioners compare 10,000 × 950DT supernodes running 384-expert EP against 256 × B300 clusters, dense matrix utilization is no longer the gating wall—fab yield, logical die sharding, and non-GEMM kernels dominate, echoing how Tencent Hunyuan engineered <code>RiRoPE</code> to fit H20 bandwidth limits.</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Deployment / Silicon</th><th>Verified Disclosed Specs &amp; Scale</th><th>External Inference / Measurement Scope</th><th>Primary System Bottleneck</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Meituan LongCat-2.0</strong></td><td>1.6T MoE (~48B active, 1M context); ~50,000 undisclosed domestic chips; <code>&lt;80 GB</code> per chip</td><td>Dual-32 GB <code>910B</code>-to-<code>910C</code> packaging is an external inference, not an official spec</td><td>Sub-80 GB logical die limits multiply TP sharding count and collective edges</td></tr>
+      <tr><td><strong>China Telecom Xing4.1</strong></td><td>285B MoE (~17B active, 1M context); 8,192 × Ascend 910C + MindSpore</td><td>TeleAI live board (27T+3T) separately revealed minute-scale fault recovery and 4K memory growth</td><td>Cluster-wide recovery latency and long-run leak diagnosis depend on runtime tooling</td></tr>
+      <tr><td><strong>Ascend 950PR / 950DT</strong></td><td>950PR: HiBL 1.0 (1.6 TB/s); 950DT: HiZQ 2.0 (144 GB, 4.0 TB/s), SIMD + SIMT</td><td><code>DeepGEMM-Ascend</code> 431/432 TFLOP/s (99.8%) covers dense BF16 GEMM only, not <code>solve_tril</code></td><td>Leading-node yield ramp, CANN/HCCL flag tuning, and triangular SIMD dependencies</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>Architectural Sizing: 72B Weights on 32 GB Logical Dies vs. 80 GB H800</strong></p>
+  <p>Assuming a 20% runtime reserve (<strong>80% usable capacity</strong> per device) for bare weights before KV cache or activations, an 80 GB H800 (64.0 GB usable) fits 72B FP8 (72 GB) across $\lceil 72 / 64 \rceil = \mathbf{2}$ cards and BF16 (144 GB) across $\lceil 144 / 64 \rceil = \mathbf{3}$ cards (often 4 in practice).</p>
+  <p>On a hypothesized 32 GB logical die ($25.6\text{ GB}$ usable), FP8 requires $\lceil 72 / 25.6 \rceil = \mathbf{3}$ logical dies and BF16 requires $\lceil 144 / 25.6 \rceil = \mathbf{6}$ logical dies (Figure 2(a)), multiplying collective topology complexity.</p>
+</div>
+
+<hr>
+
+<h2 id="en-s2">2. Hybrid PD Ratios and <code>solve_tril</code> UB Spill Boundaries<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Pairing domestic accelerators with transitional H20 inventory and porting gated linear attention (GDN / KDA) onto NPU silicon expose two coupled failure surfaces: workload-induced PD ratio swings and on-chip Unified Buffer (<code>UB</code>) stalls.</p>
+
+<h3 id="en-s2-1">2.1 Heterogeneous <code>910 Prefill + H20 Decode</code> Ratio Drift<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>During transitional deployments, operators pair high-compute Ascend 910 nodes for Prefill with memory-bandwidth-friendly H20 GPUs for Decode. Under assumed per-card service rates of $R_{\text{prefill}} = 12{,}000\text{ tok/s}$ and $R_{\text{decode}} = 1{,}800\text{ tok/s}$, the required Decode-to-Prefill card ratio depends linearly on prompt length $P_{\text{in}}$ and generated tokens $L_{\text{out}}$:</p>
+
+<p>$$\frac{N_{\text{decode}}}{N_{\text{prefill}}} = \frac{L_{\text{out}} / R_{\text{decode}}}{P_{\text{in}} / R_{\text{prefill}}}$$</p>
+
+<p>As plotted in Figure 1(a), long-prompt summarization (<code>4K -&gt; 512</code>) needs a near-even $(512 / 1800) / (4096 / 12000) \approx \mathbf{0.83\times}$ ratio. Switching to multi-turn reasoning (<code>2K -&gt; 2K</code>) drives Decode demand up to $12000 / 1800 \approx \mathbf{6.67\times}$, magnifying cross-pool KV transfer and driver-alignment friction.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ascend-10k-clusters-and-hybrid-npu-serving/ascend-cluster-and-hybrid-serving.png" alt="Domestic NPU efficiency and heterogeneous pairing analysis: (a) scenario Decode/Prefill card ratio for 910 Prefill + H20 Decode across output lengths (0.83x at 4K-&gt;512 vs. 6.67x at 2K-&gt;2K); (b) single measured bar for Ascend 950 / 950DT Dense GEMM (DeepGEMM-Ascend at 99.8% peak) separated from two unquantified qualitative bottleneck cards (Vector Core solve_tril SIMD row dependency and heterogeneous 910+H20 pool integration risk, without any causal arrow or &lt;10 tok/s attribution)." width="2712" height="967" style="aspect-ratio: 2712 / 967;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Domestic NPU efficiency and heterogeneous pairing analysis: (a) scenario Decode/Prefill card ratio for 910 Prefill + H20 Decode across output lengths (0.83x at 4K-&gt;512 vs. 6.67x at 2K-&gt;2K); (b) single measured bar for Ascend 950 / 950DT Dense GEMM (DeepGEMM-Ascend at 99.8% peak) separated from two unquantified qualitative bottleneck cards (Vector Core solve_tril SIMD row dependency and heterogeneous 910+H20 pool integration risk, without any causal arrow or &lt;10 tok/s attribution).</figcaption>
+</figure>
+
+<p>In Figure 1(b), only the upper bar carries a verified percentage (<code>DeepGEMM-Ascend</code> at 99.8% dense GEMM peak). Below the dashed divider, the two bottleneck cards deliberately carry no fabricated <code>% MFU</code>, keeping qualitative <code>910 + H20</code> scheduling risk strictly separated from unrelated market observations.</p>
+
+<h3 id="en-s2-2">2.2 Three Walls Without Embedded Vendor Engineers and <code>solve_tril</code> UB Spills<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Commercial teams operating without embedded on-site vendor kernel engineers repeatedly hit three operational walls.</p>
+
+<p>The first wall is <strong>CANN and HCCL configuration opacity</strong>. CANN (compiler runtime and memory manager) and HCCL (collective library) depend on intricate environment switches for buffer splitting, stream overlap, and collective scheduling; teams lacking vendor support suffer severe throughput regressions when flags drift.</p>
+
+<p>The second wall is <strong><code>solve_tril</code> Unified Buffer (<code>UB</code>) register spilling and Cube-to-Vector synchronization stalls</strong>. Ascend DaVinci silicon physically separates <strong>Cube</strong> units (high-throughput FP16/BF16 MMA) from <strong>Vector</strong> cores (SIMD arithmetic and reductions) backed by a local <strong>Unified Buffer (<code>UB</code>)</strong>, requiring explicit async synchronization events between them.</p>
+
+<p>Modern gated linear attention (GDN / KDA) relies on 64 × 64 chunkwise lower-triangular forward substitution (<code>solve_tril</code>, solving $L X = B$), where row $i$ depends serially on rows $0 \dots i-1$. On an NVIDIA SIMT warp, 32 threads broadcast solved row segments directly in registers via <code>__shfl_sync</code>; on the illustrated fixed-width SIMD + <code>UB</code> path (Figure 2(b)), row 0 holds only $1/64 \approx \mathbf{1.6\%}$ active terms and the full 64 × 64 lower triangle averages $(64+1)/(2 \times 64) = \mathbf{50.8\%}$ active row density.</p>
+
+<p>Staging multi-row dependencies, scaling factors, and intermediate vectors inside fixed <code>UB</code> space forces <strong>register and <code>UB</code> spill traffic</strong> alongside <strong>Cube-to-Vector sync stalls</strong> while wide SIMD lanes sit idle on early rows. Keep two boundaries explicit: Ascend 950 adds <code>SIMT</code> alongside <code>SIMD</code>, scoping this stall profile strictly to the fixed-width SIMD path; and <code>DeepGEMM-Ascend</code>'s 99.8% dense GEMM score provides no <code>solve_tril</code> MFU measurement.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/ascend-10k-clusters-and-hybrid-npu-serving/ascend-ub-spill-and-950dt-profile.png" alt="Quantitative profile: (a) 72B weight sharding at 80% usable capacity requiring 3 (FP8) to 6 (BF16) 32 GB logical dies vs. 2 and 3 on 80 GB H800, annotated with Ascend 950PR (HiBL 1.0, 1.6 TB/s) and 950DT (HiZQ 2.0, 144 GB, 4.0 TB/s, DeepGEMM 431/432 TFLOP/s 99.8%) specs plus Xing4.1 / LongCat-2.0 scale; (b) 64x64 solve_tril causal row-dependency profile (1.6% row-0 active, 50.8% lower-triangle mean) contrasting SIMT __shfl_sync against wide SIMD lane stalls, Cube-to-Vector sync barriers, and BF16 1-ULP (0.7812%) triage bounds." width="2670" height="911" style="aspect-ratio: 2670 / 911;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Quantitative profile: (a) 72B weight sharding at 80% usable capacity requiring 3 (FP8) to 6 (BF16) 32 GB logical dies vs. 2 and 3 on 80 GB H800, annotated with Ascend 950PR (HiBL 1.0, 1.6 TB/s) and 950DT (HiZQ 2.0, 144 GB, 4.0 TB/s, DeepGEMM 431/432 TFLOP/s 99.8%) specs plus Xing4.1 / LongCat-2.0 scale; (b) 64x64 solve_tril causal row-dependency profile (1.6% row-0 active, 50.8% lower-triangle mean) contrasting SIMT __shfl_sync against wide SIMD lane stalls, Cube-to-Vector sync barriers, and BF16 1-ULP (0.7812%) triage bounds.</figcaption>
+</figure>
+
+<h3 id="en-s2-3">2.3 Separating <code>1-ULP</code> Accumulation Variance from True <code>SDC</code><a class="heading-anchor" href="#en-s2-3" aria-label="Copy section link">#</a></h3>
+
+<p>The third wall is <strong>isolating permitted Cube/Vector rounding variance from Silent Data Corruption (<code>SDC</code>)</strong>. Because Cube MMA pipelines and Vector SIMD engines follow different accumulation trees and async sync paths, valid kernels routinely differ slightly from a reference implementation.</p>
+
+<p>Permitted floating-point rounding order variance does not equal <code>SDC</code>, which requires exceeding a declared numerical reference tolerance or hitting an actual synchronization race. In BF16 (7 mantissa bits), <strong>1 ULP near 1.0 equals $2^{-7} = 0.0078125$ (0.7812%)</strong>, invisible to short unit tests yet capable of drifting trajectories over 20,000+ training steps. Teams must lock experimental model recipes on a mature CUDA baseline first, then validate NPU kernels using rounded references and explicit all-zero negative controls (see <a href="../silent-kernel-bugs-and-1ulp-verification/">Why Loss Matches for 100 Steps and Diverges at 80B: Silent Kernel Bugs and 1-ULP Verification</a>).</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Decision Axis</th><th>2,000-GPU Mature H100 Cluster</th><th>10,000+-Die Domestic 910C / 950DT Cluster</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Architecture Iteration Velocity</strong></td><td>Fast: Triton / FlashAttention / TileLang run out of the box; isolate model bugs fast</td><td>High friction: custom ops (<code>solve_tril</code>) risk <code>UB</code> spills and Cube/Vector divergence</td></tr>
+      <tr><td><strong>Scale &amp; Supply Continuity</strong></td><td>Export- and quota-constrained when scaling beyond initial reserves</td><td>Proven dense GEMM (<code>DeepGEMM-Ascend</code> 99.8% on 950DT); gated mainly by fab yield</td></tr>
+      <tr><td><strong>Recommended Engineering Split</strong></td><td>Freeze experimental topologies and run early RLVR ablations first</td><td>Port frozen architectures to dedicated NPU kernel teams for production scaling</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">Unverified Pricing Rumors and Independent Secondary Serving Notes</span></summary>
+  <div class="tb-details-body">
+<p><strong>Unverified Ascend 950DT payback estimates and spot quotes</strong>: Early back-of-the-envelope chatter assumed roughly ¥150K per 950DT card to project a ~60-day peak payback window under full-utilization assumptions. Conversely, tight-supply spot chatter circulated quotes past ¥400K per 950DT alongside 3×+ cross-border premiums on imported GB300 systems; treat both figures strictly as unverified market rumors rather than validated TCO baselines.</p>
+<p><strong>Independent SiliconFlow K2.5 observation</strong>: Practitioner reports noting <code>&lt;=10 tok/s</code> on SiliconFlow K2.5 alongside machines awaiting driver updates represent an independent observation and share no causal link with ByteDance's Ascend 910 Prefill + H20 Decode heterogeneous serving pipeline.</p>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="en-s3">3. Executable Check: Hybrid Ratio, 72B Logical Dies, and <code>solve_tril</code> / <code>1-ULP</code> Bounds<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>The runnable Python script below checks four quantitative results with assertions: <code>910 + H20</code> Decode/Prefill ratios (<code>0.83x</code> at <code>4K-&gt;512</code>, <code>6.67x</code> at <code>2K-&gt;2K</code>), <code>72B @ 80%</code> logical die sharding (<code>3</code> FP8 / <code>6</code> BF16 dies at 32 GB vs. <code>2</code> / <code>3</code> on 80 GB H800), 64×64 <code>solve_tril</code> active-row density (<code>1.56%</code> at row 0, <code>50.78%</code> mean), and BF16 <code>1-ULP</code> at 1.0 (<code>0.7812%</code>):</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
+
+prefill_tps, decode_tps = <span class="tok-num">12000.0</span>, <span class="tok-num">1800.0</span>
+<span class="tok-kw">for</span> name, p_in, l_out, want <span class="tok-kw">in</span> [
+    (<span class="tok-str">&quot;4K-&gt;512&quot;</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>, <span class="tok-num">0.83</span>),
+    (<span class="tok-str">&quot;2K-&gt;2K&quot;</span>, <span class="tok-num">2048</span>, <span class="tok-num">2048</span>, <span class="tok-num">6.67</span>),
+]:
+    ratio = (l_out / decode_tps) / (p_in / prefill_tps)
+    <span class="tok-kw">assert</span> <span class="tok-bi">round</span>(ratio, <span class="tok-num">2</span>) == want
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Hybrid D/P ({name}) = {ratio:.2f}x&quot;</span>)
+
+<span class="tok-kw">for</span> die_gb, fp8_exp, bf16_exp <span class="tok-kw">in</span> [(<span class="tok-num">32</span>, <span class="tok-num">3</span>, <span class="tok-num">6</span>), (<span class="tok-num">80</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>)]:
+    usable = die_gb * <span class="tok-num">0.8</span>
+    d_fp8 = <span class="tok-bi">math</span>.ceil(<span class="tok-num">72</span> / usable)
+    d_bf16 = <span class="tok-bi">math</span>.ceil(<span class="tok-num">144</span> / usable)
+    <span class="tok-kw">assert</span> (d_fp8, d_bf16) == (fp8_exp, bf16_exp)
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{die_gb}GB (@80%={usable:.1f}GB): &quot;</span>
+          f<span class="tok-str">&quot;FP8={d_fp8} dies, BF16={d_bf16} dies&quot;</span>)
+
+n = <span class="tok-num">64</span>
+row0 = <span class="tok-num">1.0</span> / n
+mean_tri = <span class="tok-bi">sum</span>(i + <span class="tok-num">1</span> <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-bi">range</span>(n)) / (n * n)
+ulp_bf16 = <span class="tok-num">2.0</span> ** -<span class="tok-num">7</span>
+<span class="tok-kw">assert</span> <span class="tok-bi">round</span>(row0, <span class="tok-num">4</span>) == <span class="tok-num">0.0156</span>
+<span class="tok-kw">assert</span> <span class="tok-bi">round</span>(mean_tri, <span class="tok-num">4</span>) == <span class="tok-num">0.5078</span>
+<span class="tok-kw">assert</span> <span class="tok-bi">round</span>(ulp_bf16, <span class="tok-num">6</span>) == <span class="tok-num">0.007812</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;solve_tril row0={row0:.2%}, mean={mean_tri:.2%}, &quot;</span>
+      f<span class="tok-str">&quot;BF16 1-ULP={ulp_bf16:.4%}&quot;</span>)</code></pre>
+</div>
+
+<p>From LongCat-2.0 and Xing4.1 pretraining to <code>DeepGEMM-Ascend</code> hitting 99.8% peak on 950DT, domestic 10K-card NPU fleets have moved past basic feasibility. Sustained production economics now depends on mastering sub-80 GB logical die collectives, exploiting 950DT's SIMT path to prevent <code>solve_tril</code> <code>UB</code> spills and Cube-to-Vector sync stalls, and automating negative-control <code>1-ULP</code> verification before scaling new architectures.</p>
+
+<hr>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 272" role="img" aria-label="Left: 910+H20 Ratio &amp; 72B Logical Dies; Right: 64×64 solve_tril Row Density, UB Spill &amp; 1-ULP">
+      <defs>
+      <marker id="i1f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i1f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i1f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i1f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i1f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="248" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: 910+H20 Ratio &amp; 72B Logical Dies; Right: 64×64 solve_tril Row Density, UB Spill &amp; 1-ULP</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="200" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. Hybrid PD Ratio (0.83×–6.67×) &amp; 72B @80% Dies</text>
+
+      <text class="tz-sub" x="136" y="96" text-anchor="end" font-size="9.5" font-weight="600">910+H20 4K→512</text>
+      <rect x="142" y="84" width="24" height="15" rx="3" fill="var(--tz-op-stroke)" fill-opacity="0.88"/>
+      <text class="tz-op-text" x="172" y="96" font-size="9.5" font-weight="600">0.83× D/P</text>
+
+      <text class="tz-sub" x="136" y="120" text-anchor="end" font-size="9.5" font-weight="600">910+H20 2K→2K</text>
+      <rect x="142" y="108" width="160" height="15" rx="3" fill="var(--crimson)" fill-opacity="0.82"/>
+      <text class="tz-warn-text" x="308" y="120" font-size="9.5" font-weight="600">6.67× D/P</text>
+
+      <line x1="38" y1="136" x2="378" y2="136" stroke="var(--tz-edge-muted)" stroke-width="1.0" stroke-dasharray="4 3"/>
+
+      <text class="tz-sub" x="136" y="160" text-anchor="end" font-size="9.5" font-weight="600">H800 80G (64G)</text>
+      <rect x="142" y="148" width="48" height="15" rx="3" fill="var(--accent)" fill-opacity="0.82"/>
+      <text class="tz-mono" x="196" y="160" font-size="9.5">FP8: 2 · BF16: 3</text>
+
+      <text class="tz-sub" x="136" y="186" text-anchor="end" font-size="9.5" font-weight="600">32G Die (25.6G)</text>
+      <rect x="142" y="174" width="72" height="15" rx="3" fill="var(--tz-warn-stroke)" fill-opacity="0.85"/>
+      <rect x="218" y="174" width="144" height="15" rx="3" fill="var(--crimson)" fill-opacity="0.78"/>
+      <text x="178" y="185" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">FP8: 3</text>
+      <text x="290" y="185" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">BF16: 6 dies</text>
+
+      <text class="tz-sub" x="208" y="234" text-anchor="middle" font-size="9.5">950PR HiBL1.0 (1.6TB/s) · 950DT 144G HiZQ2.0 (4TB/s, 99.8% GEMM)</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="200" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. 64×64 solve_tril Density, UB Spill &amp; 1-ULP</text>
+
+      <polygon points="456.0,153.0 748.0,92.0 748.0,154.0 456.0,154.0" fill="var(--accent)" fill-opacity="0.28"/>
+      <line x1="456" y1="88" x2="456" y2="154" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="456" y1="154" x2="752" y2="154" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="456.0" y1="122.5" x2="748.0" y2="122.5" stroke="var(--tz-warn-stroke)" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <line x1="456.0" y1="153.0" x2="748.0" y2="92.0" stroke="var(--tz-op-stroke)" stroke-width="2.4"/>
+      <circle cx="456.0" cy="153.0" r="3.6" fill="var(--crimson)"/>
+      <text class="tz-mono" x="450" y="96" text-anchor="end" font-size="9.5">100%</text>
+      <text class="tz-mono" x="450" y="125.5" text-anchor="end" font-size="9.5">50.8%</text>
+      <text class="tz-mono" x="450" y="156" text-anchor="end" font-size="9.5">0%</text>
+      <text class="tz-warn-text" x="466" y="114" font-size="9.5" font-weight="600">Row 0: 1.6% (1/64)</text>
+      <text class="tz-op-text" x="628" y="116.5" font-size="9.5" font-weight="600">Lower-tri mean: 50.8%</text>
+
+      <rect class="tz-warn" x="418" y="168" width="344" height="32" rx="6"/>
+      <text class="tz-warn-text" x="590" y="188" text-anchor="middle" font-size="9.5" font-weight="600">Fixed SIMD + UB: early lanes idle → UB spill &amp; Cube↔Vector stall</text>
+
+      <rect class="tz-op" x="418" y="206" width="344" height="32" rx="6"/>
+      <text class="tz-op-text" x="590" y="226" text-anchor="middle" font-size="9.5" font-weight="600">950DT adds SIMT (vs __shfl_sync) · BF16 1-ULP = 0.7812% (2⁻⁷)</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Hybrid 910 Prefill + H20 Decode card ratios (0.83×–6.67×), 72B weight sharding at 80% usable capacity (3 FP8 / 6 BF16 32 GB logical dies), and 64×64 solve_tril row density (1.6% row-0 → 50.8% mean) driving UB spills, Cube-to-Vector stalls, and BF16 1-ULP 0.7812% triage.</figcaption>
+</figure>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>DeepSeek-AI, <em>DeepGEMM-Ascend: Dense GEMM Utilization on Ascend 950 / 950DT</em>, <a href="https://github.com/deepseek-ai/DeepGEMM-Ascend#dense-gemm" target="_blank" rel="noopener">GitHub</a> (2026).</li>
+  <li>Huawei, <em>Eric Xu Keynote: Ascend 950PR (HiBL 1.0) &amp; 950DT (HiZQ 2.0) Roadmap</em>, <a href="https://www.huawei.com/en/news/2025/9/hc-xu-keynote-speech" target="_blank" rel="noopener">Huawei News</a> (2025).</li>
+  <li>Meituan LongCat Team, <em>LongCat-2.0: 1.6T MoE Pretraining and RL Across Domestic Accelerators</em>, <a href="https://longcat.chat/blog/longcat-2.0/" target="_blank" rel="noopener">Blog</a> (2026).</li>
+  <li>China Telecom / TeleAI, <em>Xing4.1-Preview (285B-A17B on 8,192 × Ascend 910C + MindSpore) &amp; Trillion-Parameter Live Training Dashboard Disclosures</em> (Dec 2026).</li>
+  <li>Tencent Hunyuan Team, <em>RiRoPE &amp; Memory-Bandwidth Adaptations for Long-Context Serving</em> (2025–2026).</li>
+</ol>
+  </article>
+
+  <nav class="doc-pager" aria-label="AI Silicon, Clusters &amp; Compute Economics" lang="en" data-lang-content="en">
+    <a class="doc-pager-card is-prev" href="../cloud-inference-asics-nre-breakeven/"><span class="doc-pager-dir">← Previous</span><span class="doc-pager-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a>
+    <a class="doc-pager-card is-next" href="../../#archive"><span class="doc-pager-dir">Full Archive →</span><span class="doc-pager-title">All Paper Notes</span></a>
+  </nav>
+  <nav class="doc-pager" aria-label="AI 芯片、集群物理与算力经济学" lang="zh-CN" data-lang-content="zh" hidden>
+    <a class="doc-pager-card is-prev" href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-pager-dir">← 上一节</span><span class="doc-pager-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a>
+    <a class="doc-pager-card is-next" href="../../?lang=zh#archive"><span class="doc-pager-dir">全部归档 →</span><span class="doc-pager-title">论文速览与随笔</span></a>
+  </nav>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026ascend10kclustersa,
+  title  = {{Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/ascend-10k-clusters-and-hybrid-npu-serving/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '国产万卡昇腾集群实战：异构 PD 分离、逻辑 Die 切分与 UB 溢写边界', en: 'Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits' };
+    var pills = { zh: '硬件与算力经济', en: 'Hardware & Compute' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Hardware%20%26%20Compute&lang=zh', en: '../../?cat=llm-arch&topic=Hardware%20%26%20Compute' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

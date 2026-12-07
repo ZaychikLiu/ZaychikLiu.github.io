@@ -1,0 +1,1068 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <title>MoE Architecture Field Guide: Dense Floors, Shared Experts, Repetition Overfitting, and Narrow-MoE SFT · Feiyang Liu</title>
+  <meta name="description" content="MoE inception rules: sqrt(N_act * N_tot) capacity, &lt;20B Dense floor, &gt;90% sparsity ceiling, Shared Experts &amp; MAI-2 reversal, 4x/32x repetition overfitting, and 0.1 expert dropout in SFT.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="MoE Architecture Field Guide: Dense Floors, Shared Experts, Repetition Overfitting, and Narrow-MoE SFT">
+  <meta property="og:description" content="MoE inception rules: sqrt(N_act * N_tot) capacity, &lt;20B Dense floor, &gt;90% sparsity ceiling, Shared Experts &amp; MAI-2 reversal, 4x/32x repetition overfitting, and 0.1 expert dropout in SFT.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/moe-architecture-field-guide-dense-shared-sft/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/moe-architecture-field-guide-dense-shared-sft.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="MoE">
+  <meta property="article:tag" content="Sparse Architecture">
+  <meta property="article:tag" content="Pretraining">
+  <meta property="article:tag" content="SFT">
+  <meta property="article:tag" content="MoE &amp; Routing">
+  <meta property="article:tag" content="Training &amp; RL">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="MoE Architecture Field Guide: Dense Floors, Shared Experts, Repetition Overfitting, and Narrow-MoE SFT">
+  <meta name="twitter:description" content="MoE inception rules: sqrt(N_act * N_tot) capacity, &lt;20B Dense floor, &gt;90% sparsity ceiling, Shared Experts &amp; MAI-2 reversal, 4x/32x repetition overfitting, and 0.1 expert dropout in SFT.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/moe-architecture-field-guide-dense-shared-sft.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/moe-architecture-field-guide-dense-shared-sft/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "MoE Architecture Field Guide: Dense Floors, Shared Experts, Repetition Overfitting, and Narrow-MoE SFT", "alternativeHeadline": "MoE 架构实战选型：Dense 下界、Shared Expert 存废、重复数据过拟合与小 MoE 微调", "description": "Five practitioner boundaries for Mixture-of-Experts systems: calibrating sparse capacity via N_eq = sqrt(N_act * N_tot) around the <20B Dense floor and >90% sparsity ceiling; exposing iso-Param vs. iso-FLOP benchmark traps; weighing Shared Experts and front-layer Dense schedules from MAI-1 to MAI-2 alongside tid2eid hash routing; analyzing Jha et al. repetition collapse at 4x/32x; and stabilizing narrow-MoE SFT with 0.1 expert dropout and FP32 router hygiene.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/moe-architecture-field-guide-dense-shared-sft/"}, "image": ["https://zaychikliu.github.io/assets/img/og/moe-architecture-field-guide-dense-shared-sft.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["MoE", "Sparse Architecture", "Pretraining", "SFT"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Transformer Primitives &amp; Depth Residuals</div>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">NoPE, Short Conv, GDN &amp; KDA 3:1 Hybrids</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, QK-Norm &amp; QK-Clip</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">External Memory, KV Compression &amp; Context Offload</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">KV Eviction, KIVI Asymmetric Quant &amp; Compression</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Looped Depth, Folded MoE &amp; Latent Theory</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Cross-Loop Beacons &amp; NVFP4 Outlier Collapse</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops &amp; Free Pause Tokens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Sparse MoE Engineering &amp; Low-Bit Quantization</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">MoE WGMMA Tile Padding &amp; DDR5 Offload</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">MoE Quantization: NVFP4, MXFP8 &amp; SR Pitfalls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; SlimQwen Pruning</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li class="is-active"><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Architecture Field Guide: Dense Floors &amp; SFT</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Inference Architecture &amp; Production Serving Engines</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix Cache Illusion &amp; PD/AFD/EPD</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">vLLM, SGLang, TRT-LLM, FP8 KV &amp; MLA Prefill</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI Silicon, Clusters &amp; Compute Economics</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Kernels, Distributed Systems &amp; Numerical Hygiene</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; RMS Diagnostics</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs &amp; 1-ULP Verification</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; KernelBench Audits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: FSDP2, Megatron &amp; NCCL Contention</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch Decay &amp; Eval Drift</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Post-Training, RL, SFT &amp; Model Merging</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Soft-MTP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes, Critic Comeback &amp; Async Infra</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA, SFT Hygiene, Model Merging &amp; KITE Upcycling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 62 Architecture Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">基础模块与纵深残差</div>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">注意力、RoPE、线性混合与稀疏检索</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">从 NoPE 到 GDN/KDA 为何走向 3:1 混合</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、QK-Norm 与 QK-Clip</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">外部记忆、KV 压缩与持续学习</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐、KIVI 非对称量化与上下文压缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">循环深度、折叠架构与潜空间理论</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">循环跨轮信号灯与 NVFP4 离群坍缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">循环固定点收敛与 Free-Pause 独立思考流</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">稀疏 MoE 实战与低比特量化</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡演进与 QB/Loss-Free 选型</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">MoE 算子 Padding、WGMMA 对齐与 DDR5 卸载</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">MoE 混合精度量化：NVFP4、MXFP8 与 SR 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 SlimQwen 剪枝</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li class="is-active"><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、重复过拟合与微调</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">推理系统架构与生产引擎</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与 PD/AFD/EPD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎踩坑：vLLM、SGLang、FP8 KV 与 MLA 增量 Prefill</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI 芯片、集群物理与算力经济学</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">分布式系统、Kernel 与数值卫生</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与 RMS 诊断</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug 与 1-ULP 精度验证</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与 KernelBench 反作弊审计</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型：FSDP2、Megatron、NCCL SM 争用与 GC 停顿</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">预训练缩放、分词器、优化器与评测</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据配比、多轮衰减与评估失效</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">后训练、强化学习与模型合并</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与 Soft-MTP</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 配方、Critic 回归与长程异步调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA、SFT 卫生、模型合并与 KITE Upcycling</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 62 篇长文目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=MoE%20%26%20Routing">MoE &amp; Routing</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">MoE Architecture Field Guide: Dense Floors, Shared Experts, Repetition Overfitting, and Narrow-MoE SFT</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="11 min read" data-read-zh="约 13 分钟"><time datetime="2026-12-07">7 December 2026</time> · 11 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a> <a class="post-tag-pill" href="../../?tag=Sparse%20Architecture" data-tag="Sparse Architecture">#Sparse Architecture</a> <a class="post-tag-pill" href="../../?tag=Pretraining" data-tag="Pretraining">#Pretraining</a> <a class="post-tag-pill" href="../../?tag=SFT" data-tag="SFT">#SFT</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Effective sparse capacity tracks N_eq = sqrt(N_act * N_tot), yielding a practical &lt;20B Dense floor (above which MoE earns its keep) and a &gt;90% sparsity ceiling where reasoning degrades.</li>
+      <li>Shared Experts and front Dense layers are non-universal: MAI-Base-2 dropped Shared Experts in favor of all-MoE routing, while static tid2eid hashing trails learned routing by ~5e-2 loss.</li>
+      <li>Jha et al. (2026) show MoE overfits repeated data faster than Dense (4x onset, trailing at 32x) unless rescued by Dropout/Masking, and 0.1 expert dropout cuts narrow-MoE SFT repetition by ~40%.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>稀疏能力可用几何均值 N_eq = sqrt(N_act * N_tot) 粗标：总参低于 20B 时通信与量化余量使 MoE 往往不如 Dense，而稀疏度突破 90% 后则易撞上端侧推理与复杂推理掉点上限。</li>
+      <li>Shared Expert 与前置 Dense 层并无固定定式：MAI-Base-2 反而在去 Shared 后改用全 MoE（对照 DeepSeek/Qwen 保留），而 tid2eid 等浅层静态哈希已被证实比动态路由弱约 5e-2。</li>
+      <li>Jha 等人（2026）发现重复语料下 MoE 在 4× 即过拟合、32× 反落后于 Dense，需靠强 Dropout 或掩码救回；小 MoE 做 SFT 易循环复读，加 0.1 expert dropout 可压降 ~40% OOD 复读。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 等效稠密标尺、对比口径陷阱与 &lt;20B / &gt;90% 边界</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 $N_{\text{eq}} = \sqrt{N_{\text{act}} \cdot N_{\text{tot}}}$ 从哪来，以及等参 vs. 等算力陷阱</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 &lt;20B Dense 下界与 &gt;90% 稀疏度推理上限</a></li>
+      <li><a href="#zh-s2">2. Shared Expert 存废、前置 Dense 层调度与 tid2eid 路由</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Shared Expert 陪审团裁决：MAI-1 -&gt; MAI-2 的反转</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 前置 Dense 层调度（0 / 2 / 3 / 12 层）与热身反转</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 tid2eid 静态哈希路由 vs. 数据依赖路由</a></li>
+      <li><a href="#zh-s3">3. 重复数据坍缩（Jha et al.）、小 MoE 微调与路由精度卫生</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 Jha et al.（arXiv:2609.11917）：为什么稀疏 MoE 在重复语料上先崩</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 小尺寸 MoE 的 SFT 崩溃模式与 0.1 Expert Dropout</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 Router 数值精度、优化器与激活梯度底线</a></li>
+      <li><a href="#zh-s4">4. Python 定量核对与“何时不要上 MoE”选型清单</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 可运行 Python 核对脚本</a></li>
+      <li class="toc-sub"><a href="#zh-s4-2">4.2 什么时候绝对不要自己造 MoE（决策清单）</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Equivalent Scale, Benchmark Traps, and the &lt;20B / &gt;90% Boundaries</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Deriving $N_{\text{eq}} = \sqrt{N_{\text{act}} \cdot N_{\text{tot}}}$ and Avoiding Comparison Traps</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 The &lt;20B Dense Floor and the &gt;90% Sparsity Reasoning Ceiling</a></li>
+      <li><a href="#en-s2">2. Shared Experts, Front-Layer Dense Schedules, and tid2eid Routing</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 The Shared-Expert Jury Verdict: MAI-1 to MAI-2</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Front-Layer Dense Schedules (0 / 2 / 3 / 12) and Warmup Reversal</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 tid2eid Static Hash Routing vs. Data-Dependent Routing</a></li>
+      <li><a href="#en-s3">3. Data Repetition Collapse (Jha et al.), Narrow-MoE SFT, and Router Hygiene</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Jha et al. (arXiv:2609.11917): Why Sparse MoEs Overfit Repeated Data Sooner</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Narrow-MoE SFT Failure Modes and 0.1 Expert Dropout</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Router Precision and Gradient Hygiene</a></li>
+      <li><a href="#en-s4">4. Python Verification and When NOT to Build MoE</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 Runnable Python Verification Script</a></li>
+      <li class="toc-sub"><a href="#en-s4-2">4.2 Practitioner Decision Checklist: When NOT to Build MoE</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 等效稠密标尺、对比口径陷阱与 &lt;20B / &gt;90% 边界</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 $N_{\text{eq}} = \sqrt{N_{\text{act}} \cdot N_{\text{tot}}}$ 从哪来，以及等参 vs. 等算力陷阱</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 &lt;20B Dense 下界与 &gt;90% 稀疏度推理上限</a></li>
+      <li><a href="#zh-s2">2. Shared Expert 存废、前置 Dense 层调度与 tid2eid 路由</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 Shared Expert 陪审团裁决：MAI-1 -&gt; MAI-2 的反转</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 前置 Dense 层调度（0 / 2 / 3 / 12 层）与热身反转</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 tid2eid 静态哈希路由 vs. 数据依赖路由</a></li>
+      <li><a href="#zh-s3">3. 重复数据坍缩（Jha et al.）、小 MoE 微调与路由精度卫生</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 Jha et al.（arXiv:2609.11917）：为什么稀疏 MoE 在重复语料上先崩</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 小尺寸 MoE 的 SFT 崩溃模式与 0.1 Expert Dropout</a></li>
+      <li class="toc-sub"><a href="#zh-s3-3">3.3 Router 数值精度、优化器与激活梯度底线</a></li>
+      <li><a href="#zh-s4">4. Python 定量核对与“何时不要上 MoE”选型清单</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 可运行 Python 核对脚本</a></li>
+      <li class="toc-sub"><a href="#zh-s4-2">4.2 什么时候绝对不要自己造 MoE（决策清单）</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Equivalent Scale, Benchmark Traps, and the &lt;20B / &gt;90% Boundaries</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Deriving $N_{\text{eq}} = \sqrt{N_{\text{act}} \cdot N_{\text{tot}}}$ and Avoiding Comparison Traps</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 The &lt;20B Dense Floor and the &gt;90% Sparsity Reasoning Ceiling</a></li>
+      <li><a href="#en-s2">2. Shared Experts, Front-Layer Dense Schedules, and tid2eid Routing</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 The Shared-Expert Jury Verdict: MAI-1 to MAI-2</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Front-Layer Dense Schedules (0 / 2 / 3 / 12) and Warmup Reversal</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 tid2eid Static Hash Routing vs. Data-Dependent Routing</a></li>
+      <li><a href="#en-s3">3. Data Repetition Collapse (Jha et al.), Narrow-MoE SFT, and Router Hygiene</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Jha et al. (arXiv:2609.11917): Why Sparse MoEs Overfit Repeated Data Sooner</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Narrow-MoE SFT Failure Modes and 0.1 Expert Dropout</a></li>
+      <li class="toc-sub"><a href="#en-s3-3">3.3 Router Precision and Gradient Hygiene</a></li>
+      <li><a href="#en-s4">4. Python Verification and When NOT to Build MoE</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 Runnable Python Verification Script</a></li>
+      <li class="toc-sub"><a href="#en-s4-2">4.2 Practitioner Decision Checklist: When NOT to Build MoE</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>稀疏混合专家（MoE）在项目汇报里很容易被讲成一个稳赚不赔的故事：总参数量扩到 80B 甚至 1T，单 token 激活量压在 3B 或 37B，既省训练算力又省推理成本。可真把 MoE 拉进预训练集群和后训练微调管线，团队往往会先后踩中三记回旋镖——<code>80B-A3B</code> 在综合推理基准上实际只落在 <code>15B–20B</code> 稠密模型区间；语料进入多轮重复时，<code>64×1/4</code> 的稀疏 MoE 在 <code>4×</code> 重复就开始崩坏，反而被 <code>8×</code> 仍稳的稠密基线反超；好不容易训完底座，把 <code>30B-A3B</code> 送进窄领域 SFT，分布外（OOD）一碰就出现格式崩溃和无限复读。</p>
+
+<p>围绕负载均衡算法与固定 Top-K 的工程原因，可参见《<a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh">MoE 负载均衡为什么总把模型训坏：从 Aux-Loss、Loss-Free 到分位数均衡与固定 Top-K</a>》。本文聚焦架构立项时更前置的实战选型问题：<strong>什么时候该上 MoE、什么时候必须退回 Dense、Shared Expert 与前置 Dense 层究竟该留还是砍、重复数据与微调稳定性又该怎么兜底。</strong></p>
+
+<hr>
+
+<h2 id="zh-s1">1. 等效稠密标尺、对比口径陷阱与 <code>&lt;20B</code> / <code>&gt;90%</code> 边界<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s1-1">1.1 $N_{\text{eq}} = \sqrt{N_{\text{act}} \cdot N_{\text{tot}}}$ 从哪来，以及等参 vs. 等算力陷阱<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p>评估 MoE 智力水平时，把总参数量当成能力刻度是最大误区。设单 token 激活参数量为 $N_{\text{act}}$，总参数量为 $N_{\text{tot}}$（$0 &lt; N_{\text{act}} \le N_{\text{tot}}$）。</p>
+
+<p>一个合理的等效稠密参数标尺 $N_{\text{eq}}$ 必须同时满足三条边界约束：尺度齐次性（双参同倍缩放时 $N_{\text{eq}}$ 同倍缩放）、零激活退化（$N_{\text{act}} \to 0 \implies N_{\text{eq}} \to 0$，直接否决算术平均）以及稠密极限自洽（$N_{\text{act}} = N_{\text{tot}} \implies N_{\text{eq}} = N_{\text{tot}}$）。满足这三条的最简解析形式就是二者的几何平均：</p>
+
+<p>$$N_{\text{eq}} = \sqrt{N_{\text{act}} \cdot N_{\text{tot}}}, \qquad S = 1 - \frac{N_{\text{act}}}{N_{\text{tot}}}$$</p>
+
+<p>拿代表性开源模型代入即可验算：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>模型</th><th>总参数 $N_{\text{tot}}$</th><th>激活参数 $N_{\text{act}}$</th><th>稀疏度 $S$</th><th>等效稠密规模 $N_{\text{eq}}$</th><th>实测定位与区间归属</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>LFM2.5-8B-A1B</code></strong></td><td><code>8B</code></td><td><code>1B</code></td><td><code>87.5%</code></td><td><code>2.83B</code></td><td><code>&lt;20B</code> 区间，主攻端侧极限延迟</td></tr>
+      <tr><td><strong><code>Loopie-20B-A2B</code></strong></td><td><code>20B</code></td><td><code>2B</code></td><td><code>90.0%</code></td><td><code>6.32B</code></td><td><code>&lt;20B</code> 区间，靠循环深度补足算力效率</td></tr>
+      <tr><td><strong><code>Qwen3-30B-A3B</code></strong></td><td><code>30B</code></td><td><code>3B</code></td><td><code>90.0%</code></td><td><code>9.49B</code></td><td>端侧高频款，但窄域 SFT 极脆弱</td></tr>
+      <tr><td><strong><code>Qwen4-35B-A3B</code></strong></td><td><code>35B</code></td><td><code>3B</code></td><td><code>91.4%</code></td><td><code>10.25B</code></td><td>跨过 90% 稀疏线，配 20B n-gram 词嵌入</td></tr>
+      <tr><td><strong><code>Qwen3-Next-80B-A3B</code></strong></td><td><code>80B</code></td><td><code>3B</code></td><td><code>96.2%</code></td><td><code>15.49B</code></td><td>实测能力落在 <code>15B–20B</code> Dense 区间</td></tr>
+      <tr><td><strong><code>IQuest-Q1</code> (<code>320B-A15B</code>)</strong></td><td><code>320B</code></td><td><code>15B</code></td><td><code>95.3%</code></td><td><code>69.28B</code></td><td>中高稀疏区，突破 <code>&lt;20B</code> 约束</td></tr>
+      <tr><td><strong><code>DeepSeek-V3</code> (<code>671B-A37B</code>)</strong></td><td><code>671B</code></td><td><code>37B</code></td><td><code>94.5%</code></td><td><code>157.57B</code></td><td>大激活底座，稀疏度与知识容量均衡</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>读懂这张表之前，必须先绕开学术界和工程报告里最常见的<strong>三类对比口径陷阱</strong>：</p>
+
+<ol>
+  <li><strong>等算力（<code>iso-FLOP</code>）与等激活参数</strong>：这是 MoE 的传统强项。在总计算量与训练数据预算严格相等的近 200 组 <code>2B</code> 实验和 50 余组 <code>7B</code> 实验中，处于合理稀疏区的 MoE 稳定超越同算力 Dense；MoE 更像一种动态快权重（Fast Weight），在相同前向 FLOPs 下调用更大的总参数空间。</li>
+  <li><strong>等总参数（<code>iso-Param</code>）</strong>：一旦把固定变量换成<strong>总参数量</strong>（或把 MoE 全部专家强制激活），结论立刻反转。MoE 单个专家的 FFN 纵横比偏瘦、且存在路由损耗，全激活时几乎从未超越同总参数的原生高瘦 Dense。</li>
+  <li><strong>等墙钟卡时（<code>iso-GPU-hour</code>）</strong>：训练单卡或小集群直接横轴画 GPU-hour 时，All-to-All 通信等待与负载长尾拖慢了 MFU，小规模 MoE 的理论 FLOPs 红利极易被通信损耗抹平甚至被 Dense 反超——很多“小 MoE 缩放曲线不如 Dense”其实是并行底座效率问题，而非结构本身。</li>
+</ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-architecture-field-guide-dense-shared-sft/moe-dense-equivalent-and-sft-boundaries.png" alt="Dense 与 MoE 的结构边界与 SFT 稳定性综合图：(a) 以 sqrt(N_act · N_tot) 等值线标定 &lt;20B Dense 区间与 &gt;90% 稀疏度推理上限，并对照典型开源模型分布；(b) 前置 Dense 层调度（0/2/3/12 层与 MAI-1→MAI-2 全 MoE 取消共享专家的反转）及 tid2eid 路由对照；(c) 小型 MoE 后训练 SFT 加入 0.1 expert dropout 将 OOD 复读率降低约 40%。" width="1400" height="642" style="aspect-ratio: 1400 / 642;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：Dense 与 MoE 的结构边界与 SFT 稳定性综合图：(a) 以 sqrt(N_act · N_tot) 等值线标定 &lt;20B Dense 区间与 &gt;90% 稀疏度推理上限，并对照典型开源模型分布；(b) 前置 Dense 层调度（0/2/3/12 层与 MAI-1→MAI-2 全 MoE 取消共享专家的反转）及 tid2eid 路由对照；(c) 小型 MoE 后训练 SFT 加入 0.1 expert dropout 将 OOD 复读率降低约 40%。</figcaption>
+</figure>
+
+<h3 id="zh-s1-2">1.2 <code>&lt;20B</code> Dense 下界与 <code>&gt;90%</code> 稀疏度推理上限<a class="heading-anchor" href="#zh-s1-2" aria-label="复制小节链接">#</a></h3>
+
+<p>把<strong>图 1(a)</strong> 的两条红蓝虚线叠在一起看，MoE 的适用区间立刻收窄：</p>
+
+<ul>
+  <li><strong><code>&lt;20B</code> Dense 下界（为什么小激活不建议强上 MoE）</strong>：当激活参数或等效规模低于约 <code>10B–20B</code> 时，MoE 会同时遭到两端夹击——训练端路由碎片化与负载均衡损益吞掉有限容量，导致小样本微调（SFT）和分布外长尾极度脆弱（如 <code>397B-A17B</code> 在极端长尾下最坏表现有时甚至弱于 <code>17B</code> Dense）；推理端在 <strong>3D DRAM</strong> 这类“高带宽、窄容量”（如 <code>30 GB</code> 容量配 <code>50 TB/s</code> 带宽）的新型硬件或消费级端侧上，无需存冷门专家的量化 Dense（<code>27B A4W4</code>）能吃满全额带宽且无主机内存 offload 税。因此在 <code>&lt;20B</code> 档位，除非明确为端侧极致压低单步激活算力（如 <code>A1B–A3B</code>）且具备强后训练稳态配方，否则直接做 Dense 性价比更高。</li>
+  <li><strong><code>&gt;90%</code> 稀疏度推理上限</strong>：围绕推理任务的稀疏度扫描表明，当总体稀疏度越过 <strong><code>90%</code></strong>（如冲向 <code>95%</code> 乃至 <code>Switch-C-2048</code> 的千分之一稀疏，几何公式 <code>50.6B</code> 早已严重高估其真实能力）后，推理性能会出现不可逆衰退，<strong>哪怕后续叠加强化学习（RL）或测试时计算（Test-Time Compute）也无法把损失救回来</strong>。物理图像很直观：在 <code>ReLU²</code> 等激活下，普通 Dense FFN 中间态天然就能达到约 <code>95%</code> 非结构化稀疏；MoE 相当于让路由器在输入端提前猜出那 <code>5%</code> 活跃通道。专家数与总参数堆得过高时，路由器在浅层上下文里根本无法维持高信噪比预测，继续加总参数只会换来饱和——而且多出的总参数主要由静态世界知识吸收，对代码和高密度上下文学习（ICL）的斜率贡献很有限。</li>
+</ul>
+
+<hr>
+
+<h2 id="zh-s2">2. Shared Expert 存废、前置 Dense 层调度与 <code>tid2eid</code> 路由<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>确定要做 MoE 之后，紧接着有两个决定集群通信与收敛曲线的结构开关：<strong>要不要留 Shared Expert</strong>，以及<strong>前几层要不要保留 Dense</strong>。</p>
+
+<h3 id="zh-s2-1">2.1 Shared Expert 陪审团裁决：<code>MAI-1 -&gt; MAI-2</code> 的反转<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>自 DeepSeekMoE 普及“常驻共享专家 + 路由专家”后，Shared Expert 曾被当成默认配置。然而对照<strong>图 1(b)</strong> 与最新一线大厂的架构演进，结论已经出现明显分化：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>方案路线</th><th>代表模型 / 实践</th><th>核心收益与通信动机</th><th>工程代价与真实反转</th></tr></thead>
+    <tbody>
+      <tr><td><strong>保留共享专家</strong></td><td><code>DeepSeek-V3</code>、<code>Qwen3.5</code>（回归）</td><td>小 EP 规模（机内 NVLink）下本地共享分支可与 All-to-All 完全重叠；微调 OOD 漂移时充当安全兜底</td><td>同样激活预算下 <code>top6+2</code> 的组合空间远小于 <code>top8</code>；大跨节点 EP 下单个共享专家填不满 IB 通信空窗</td></tr>
+      <tr><td><strong>交替 Dense+MoE（无共享）</strong></td><td><code>MAI-Base-1</code></td><td>用周期性 Dense 层充当跨层共享通道，让 MoE 层数减半、EP 通信直接砍半；实验证实交替布局再加共享专家零额外收益</td><td>牺牲了一半层的稀疏容量上限，主要是早期 EP 通信算子不够快时的折中</td></tr>
+      <tr><td><strong>全 MoE（取消共享与前置 Dense）</strong></td><td><code>MAI-Base-2</code>、<code>Qwen3</code>（无前置 Dense）</td><td>在 <code>16k GB200</code>（38 天训 50T token）上把 EP 与微批重叠打磨成熟后，<code>MAI-Base-2</code> 全面切回全 MoE（LatentMoE top-7，无共享专家，global attn 2 KV heads）</td><td>对 EP 通信重叠与微批流水线调度要求极高，小规模未吃透 Infra 时易震荡</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>这条从 <strong><code>MAI-Base-1</code> 到 <code>MAI-Base-2</code> 的反转</strong>很能说明问题：Shared Expert 在架构表征上并非不可替代（<code>MAI-1</code> 证明了交替 Dense 层就能平替它，且纯每层 MoE 依赖 Shared Expert 往往源于早期路由或通信尚未收敛到位）；而在基础设施成熟后，靠微批重叠（Micro-Batch Overlap）吃掉 All-to-All 延迟，把参数和组合名额全让给纯路由（如 <code>top-7</code> / <code>top-8</code>）才是表达力上限更高的方向。当然，如果你面向小集群、或者看重小规模下游微调的抗崩溃下限，保留 1–2 个共享专家依然是最便宜的保险。</p>
+
+<h3 id="zh-s2-2">2.2 前置 Dense 层调度（<code>0 / 2 / 3 / 12</code> 层）与热身反转<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>为什么不同模型的前置 Dense 层数从 <code>0</code> 一路跨越到 <code>12</code> 层？看清四个实证坐标就能把握规律：</p>
+
+<ul>
+  <li><strong><code>0</code> 层（全 MoE）</strong>：<code>MAI-Base-2</code> 与早期 <code>Qwen3-MoE</code> 全程不设前置 Dense 层，依靠强通信底座与 Aux-Loss / 稳定器硬扛。</li>
+  <li><strong><code>2–3</code> 层前置 Dense</strong>：在 <code>30B-A3B</code> 语言模型消融中，首尾各留约 <code>2</code> 层 Dense（或前 <code>2</code> 层 Dense）效果最好；<code>DeepSeek-V3</code> 保留前 <code>3</code> 层为 Dense；而在 <code>64:1</code> 极端稀疏的 <code>Arcee Trinity</code>（256 选 4，<a href="https://arxiv.org/abs/2602.17004" target="_blank" rel="noopener">arXiv:2602.17004</a>）上，团队在实践中明确把前置 Dense 层从 <code>3</code> 层翻倍到 <code>6</code> 层才稳住路由不坍缩。</li>
+  <li><strong><code>12 / 24</code> 层前置 Dense（多模态 / 视频 DiT）</strong>：在 24 层单流 Video DiT MoE（<code>64 选 8 + 1 共享</code>）消融中，“前 12 层 Dense + 后 12 层 MoE”大幅胜出；全层 MoE 甚至被按 $\sqrt{N_{\text{act}} N_{\text{tot}}}$ 换算的同算力 Dense 碾压。</li>
+</ul>
+
+<p>背后的机理在多模态路由深度探测中得到直接印证：浅层（前几层）主要充当类似 detokenizer 的局部通用编码器，不同模态或不同上下文特征刚进网络时方差极高，学习型路由器在浅层极难收敛出稳定边界；越往深层走，表征趋于抽象语义汇聚，路由器才真正发挥作用。这也解释了工程上常见的<strong>热身与收敛反转（Warmup-vs-Convergence Reversal）</strong>：如果只看前几千步的初期损失，全 MoE 或浅层 MoE 有时靠更大参数量看似略快，但若没配好前置 Dense 保护或强负载均衡，中后期路由震荡会让全 MoE 在最终收敛质量上被带前置 Dense 的架构反超。</p>
+
+<h3 id="zh-s2-3">2.3 <code>tid2eid</code> 静态哈希路由 vs. 数据依赖路由<a class="heading-anchor" href="#zh-s2-3" aria-label="复制小节链接">#</a></h3>
+
+<p>为了既不放弃浅层的稀疏参数量、又避开浅层动态路由收敛慢的毛病，<strong>DeepSeek-V4</strong> 把前三层改成了基于词元 ID 静态映射的 <strong><code>tid2eid</code> Hash Routing</strong>（按 n-gram / token ID 查表固定分配到专家），第四层起才恢复常规的可学习数据依赖路由。</p>
+
+<p>这一设计切中了一个常被混淆的问题：<strong>静态 Hash 路由能不能一路替换掉深层的数据依赖路由？答案是不能。</strong> 一线消融实测显示，在深层用纯 <code>Hash</code> 或基于 <code>k-means</code> 聚类的静态选路替代可学习 Router，语言建模损失会明显恶化约 <code>5e-2</code>。原因很简单：浅层 <code>tid2eid</code> 把稀疏 FFN 直接当成了上下文无关的词元级特征扩展表（“一分参数一分收获”）；而深层可学习路由的价值，是把<strong>跨上下文语义共现</strong>的 token 聚拢到同一批专家里协同特化，脱离输入隐状态的数据无关哈希表根本无法完成这种动态语义聚合。</p>
+
+<hr>
+
+<h2 id="zh-s3">3. 重复数据坍缩（Jha et al.）、小 MoE 微调与路由精度卫生<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s3-1">3.1 Jha et al.（<code>arXiv:2609.11917</code>）：为什么稀疏 MoE 在重复语料上先崩<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<p>当高质量新鲜语料耗尽、预训练不得不进入多 Epoch 重复阶段时，MoE 会暴露出比 Dense 严重得多的记忆化脆弱性。Jha 等人（2026，<a href="https://arxiv.org/abs/2609.11917" target="_blank" rel="noopener">arXiv:2609.11917</a>）在 <code>80M–1B</code> 激活参数（<code>8.5B</code> 总参）上系统对比了同激活算力的 <code>Dense (1×1)</code> 与 <code>MoE (64×1/4)</code> 在 <code>1×</code> 到 <code>64×</code> 数据重复率下的 Common Crawl 交叉熵曲线（见<strong>图 2</strong>）：</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-architecture-field-guide-dense-shared-sft/jha2026-moe-repetition-dropout.png" alt="原论文图（Jha et al., 2026, Fig. 9）：重复数据下 MoE（64×1/4）比 Dense（1×1）退化更快（MoE 4× 重复即受损、Dense 8× 仍稳，32× 后 MoE 反被 Dense 反超）；而开启强 Dropout 或 Final Output Masking 后，MoE 在 64× 重复下仍可重新反超 Dense（arXiv:2609.11917）。" width="1192" height="1087" style="aspect-ratio: 1192 / 1087;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：重复数据下 MoE（64×1/4）比 Dense（1×1）退化更快（MoE 4× 重复即受损、Dense 8× 仍稳，32× 后 MoE 反被 Dense 反超）；而开启强 Dropout 或 Final Output Masking 后，MoE 在 64× 重复下仍可重新反超 Dense（<a href="https://arxiv.org/abs/2609.11917" target="_blank" rel="noopener">arXiv:2609.11917</a>）。（原论文 Jha et al., 2026, Fig. 9）</figcaption>
+</figure>
+
+<p>观察<strong>图 2</strong> 左右对照，三条量化边界很清晰：</p>
+
+<ol>
+  <li><strong>无强正则时 MoE 提前一倍崩坏</strong>：<code>Dense (1×1)</code> 在 <code>8×</code> 重复时交叉熵几乎没有抬升（注：无退化）；而 <code>MoE (64×1/4)</code> 在 <strong><code>4×</code></strong> 重复便开始明显抬升，到了 <strong><code>32×</code></strong> 重复时直接恶化到 <code>~6.0</code> 左右，在全新数据评测上<strong>反被 <code>Dense</code> 彻底反超</strong>（<code>64×</code> 时更飙近 <code>~9.8</code>）。</li>
+  <li><strong>每专家独立样本压力公式</strong>：设总训练词元为 $D_{\text{tot}}$、重复轮数为 $R$、每层 $E$ 个专家激活 $K$ 个，则单个专家参数对应的唯一新样本比率为：</li>
+</ol>
+
+<p>$$\frac{N_{\text{exp}}}{D_{\text{unique, exp}}} = \frac{N_{\text{act}} / K}{(D_{\text{tot}} / R) \cdot (K / E)} = \frac{R \cdot N_{\text{tot}}}{K \cdot D_{\text{tot}}}$$</p>
+
+<p>由于 MoE 路由在训练很早期就会把相似前缀锁死到固定专家路径上，在总参数膨胀 <code>16×</code> 的 <code>MoE (64×1/4)</code> 里，每个专家的<strong>参数—独特样本比仍是同激活 Dense 的 <code>4.0×</code></strong>（若不切细而用粗粒度 <code>16×1</code>，该压力更会达到 <code>16.0×</code>）。固定样本反复撞进同一条静态路由链，自然触发机械记忆式过拟合。</p>
+
+<ol start="3">
+  <li><strong>Dropout 与 Final Output Masking（FOM）救援</strong>：只要开启 <strong>Dropout（<code>0.1–0.4</code>）</strong> 或 <strong>Final Output Masking（FOM，<code>0.1–0.4</code>）</strong> 强行打断“固定路由路径 × 重复样本”的共适应记忆，MoE 的过拟合尖峰就被压住，在 <strong><code>64×</code></strong> 极限重复下仍能重新领先 Dense（如 <code>FOM=0.4</code> 稳在 <code>~5.9</code> 附近）。同理，在非因果扩散语言模型（<code>OpenMoE-2</code>）中由于输入带随机掩码天然注入了强正则，极端重复下也能维持 <code>1B Dense &lt; 8B-A1B MoE &lt; 8B Dense</code> 的正常序关系。</li>
+</ol>
+
+<h3 id="zh-s3-2">3.2 小尺寸 MoE 的 SFT 崩溃模式与 <code>0.1</code> Expert Dropout<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
+
+<p>窄 MoE 在预训练阶段已经脆弱，后训练 SFT 更容易直接把它压崩。像 <code>Qwen3-30B-A3B</code>、<code>Ling-mini-2.0 (16×3.8B)</code> 这类小激活 MoE，常被一线调侃成“Router 容量只有蜂鸟脖子那么细”：</p>
+
+<ul>
+  <li><strong>为什么调小学习率或冻结 Router 都救不了</strong>：同数据与同超参下，无共享专家、无前置 Dense 保护的古法小 MoE（如 <code>Qwen3-30B-MoE</code>）微调 OOD 崩溃率数倍于 <code>Moonlight-16B-MoE</code>，一上业务样本就“炸格式”。原因在于 SFT 数据分布与预训练相差悬殊：<strong>冻结 Router</strong> 会让少量高频格式词把局部专家打爆并失去负载均衡，<strong>放开 Router</strong> 又会瞬间改写脆弱的边界、把训练时从未联合优化过的专家组合拼在一起；此外，预训练依赖 <code>aux-loss</code> 的模型一旦在 SFT 撤掉辅助损失、或者硬把训练时的 <code>n 选 k</code> 在推理期改成 <code>n 选 k+1</code>，表现都会断崖下跌。</li>
+  <li><strong>真正有效的结构与正则救法（图 1(c)）</strong>：第一，结构上保留前置 Dense 层和/或共享专家做底盘；第二，后训练微调阶段直接施加 <strong><code>0.1</code> 的随机 Expert Dropout</strong>，一线实测可将 OOD 复读率压低约 <strong><code>40%</code></strong>（相对无 dropout 基线 <code>1.00× -&gt; 0.60×</code>）；第三，当显存或样本量极小时，常规 LoRA（配合充足的训练 batch）比折腾脆弱的单专家微调稳健得多。</li>
+</ul>
+
+<h3 id="zh-s3-3">3.3 Router 数值精度、优化器与激活梯度底线<a class="heading-anchor" href="#zh-s3-3" aria-label="复制小节链接">#</a></h3>
+
+<ol>
+  <li><strong>禁止 <code>bf16</code> 直接输出路由 logits</strong>：<code>bfloat16</code> 只有 7 位尾数（1 ULP 为 $2^{-7} \approx 0.78\%$，最大 RTNE 半步长舍入误差为 <code>±0.39%</code>）。当 $E=256\sim 896$ 时，候选专家分数差常小于 <code>0.78%</code>，如果 GEMM 直接输出 <code>bf16</code> 再转 <code>FP32</code> 做 Softmax，大量 token 的 <code>top1</code> 与 <code>top2</code> 分数会发生离散撞车，彻底破坏负载均衡。规范做法是 <strong><code>bf16 in -&gt; FP32 acc -&gt; FP32 out</code></strong> 并把 <code>GEMM + FP32 Softmax/Sigmoid + TopK</code> 融进 epilogue，上线前以 CPU FP32 为黄金基准验收 <code>rel_avg &lt; 0.01%</code> 并监控 <code>top1/top2 logit same ratio</code>。</li>
+  <li><strong>Router 优化器选型</strong>：在学习率热身阶段或采用强负载均衡偏置时，<strong>把 Router 锁死在 AdamW</strong>（<code>Qwen3.8-Flash-Next</code> 等消融证明热身期用 Muon 极易炸路由，哪怕热身后再切回也没额外收益）；仅当 $d_{\text{hidden}} \gg E$ 且稳定期需要列正交化时才审慎评估矩阵正交更新。</li>
+  <li><strong>死专家衰减与门控防爆</strong>：冷门专家长期收不到梯度时，解耦权重衰减会按 $W_t \propto (1-\eta\lambda)^t$ 将整行权重压至零（触发死专家）；反过来若忘加 WD 或 <code>SwiGLU</code> 缺乏 <code>swiglu_limit</code> 钳位（例如推理框架复用的 <code>DeepseekV2MLP</code> 漏传钳位参数给共享专家），激活值就会在长程输出里捅出乱码。涉及连续非负门控时，用导数在零点有限的 <code>sqrt(softplus(x))</code> 替代零点奇异的 <code>sqrt(ReLU(x))</code>。</li>
+</ol>
+
+<hr>
+
+<h2 id="zh-s4">4. Python 定量核对与“何时不要上 MoE”选型清单<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s4-1">4.1 可运行 Python 核对脚本<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
+
+<p>下面这段脚本直接验证两件事：第一，7 个代表性开源 MoE 模型的等效稠密规模 $N_{\text{eq}}$ 与稀疏度 $S$；第二，在相同总算力和 <code>16×</code> 总参数膨胀下，<code>Dense (1×1)</code>、<code>MoE (64×1/4)</code> 与粗粒度 <code>MoE (16×1)</code> 在 <code>4× / 8×</code> 数据重复时的每专家参数—独特词元压力比（对应<strong>图 2</strong> 的退化拐点顺序）：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
+
+<span class="tok-com"># 1. N_eq = sqrt(N_act * N_tot) &amp; Sparsity S = 1 - N_act / N_tot</span>
+models = [
+    (<span class="tok-str">&quot;LFM2.5-8B-A1B&quot;</span>, <span class="tok-num">1.0</span>, <span class="tok-num">8.0</span>),
+    (<span class="tok-str">&quot;Loopie-20B-A2B&quot;</span>, <span class="tok-num">2.0</span>, <span class="tok-num">20.0</span>),
+    (<span class="tok-str">&quot;Qwen3-30B-A3B&quot;</span>, <span class="tok-num">3.0</span>, <span class="tok-num">30.0</span>),
+    (<span class="tok-str">&quot;Qwen4-35B-A3B&quot;</span>, <span class="tok-num">3.0</span>, <span class="tok-num">35.0</span>),
+    (<span class="tok-str">&quot;Qwen3-Next-80B-A3B&quot;</span>, <span class="tok-num">3.0</span>, <span class="tok-num">80.0</span>),
+    (<span class="tok-str">&quot;IQuest-Q1-320B-A15B&quot;</span>, <span class="tok-num">15.0</span>, <span class="tok-num">320.0</span>),
+    (<span class="tok-str">&quot;DeepSeek-V3-671B-A37B&quot;</span>, <span class="tok-num">37.0</span>, <span class="tok-num">671.0</span>),
+]
+<span class="tok-kw">for</span> name, n_act, n_tot <span class="tok-kw">in</span> models:
+    n_eq = <span class="tok-bi">math</span>.sqrt(n_act * n_tot)
+    sparsity = <span class="tok-num">1.0</span> - n_act / n_tot
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{name:22s}: N_eq={n_eq:6.2f}B, S={sparsity:5.1%}&quot;</span>)
+
+<span class="tok-com"># 2. Per-expert memorization pressure: N_exp / D_unique_exp</span>
+<span class="tok-com"># Equal active FFN (1B) &amp; 16x total FFN: K=1 (16x1) vs K=4 (64x1/4)</span>
+d_tot, n_act_ffn = <span class="tok-num">100e9</span>, <span class="tok-num">1e9</span>
+<span class="tok-kw">for</span> label, e, k <span class="tok-kw">in</span> [(<span class="tok-str">&quot;Dense 1x1&quot;</span>, <span class="tok-num">1</span>, <span class="tok-num">1</span>),
+                    (<span class="tok-str">&quot;MoE 64x1/4&quot;</span>, <span class="tok-num">64</span>, <span class="tok-num">4</span>),
+                    (<span class="tok-str">&quot;MoE 16x1&quot;</span>, <span class="tok-num">16</span>, <span class="tok-num">1</span>)]:
+    n_exp = n_act_ffn / k
+    <span class="tok-kw">for</span> r <span class="tok-kw">in</span> (<span class="tok-num">4</span>, <span class="tok-num">8</span>):
+        d_uniq_exp = (d_tot / r) * (k / e)
+        pressure = n_exp / d_uniq_exp
+        <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{label:10s} R={r}x: params/uniq_tok={pressure:.4f}&quot;</span>)</code></pre>
+</div>
+
+<h3 id="zh-s4-2">4.2 什么时候绝对不要自己造 MoE（决策清单）<a class="heading-anchor" href="#zh-s4-2" aria-label="复制小节链接">#</a></h3>
+
+<p>对多数中小团队，默认选项就是<strong>别从头自研 MoE</strong>：只有当你同时具备 <code>20B</code> 以上的激活规模、低重复率的新鲜预训练语料，以及跑顺了的 EP 通信重叠算子，稀疏化才不会把收益全吐回给路由损耗与微调崩坏。</p>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">边界注意</span>
+  <p><strong>边界注意</strong></p>
+  <ul>
+    <li><strong>低于 <code>20B</code> 激活/等效规模且不缺端侧延迟指标时，不上 MoE</strong>：如果目标是通用推理或复杂工具调用，<code>8B–27B</code> Dense 在最坏情况稳定性、窄域 SFT 抗崩溃和消费级/高带宽内存利用率上全面更省心。</li>
+    <li><strong>独特高质量语料不足以覆盖多轮稀释时，不上高稀疏 MoE</strong>：一旦数据重复超过 <code>4×</code> 且没有强 Dropout / FOM 正则，高稀疏 MoE 会比 Dense 更早陷入记忆化退化，到 <code>32×</code> 时在新鲜评测上反被 Dense 反超。</li>
+    <li><strong>没有成熟 EP 重叠算子时，别盲目照搬 <code>0</code> 前置 Dense + 无共享专家</strong>：<code>MAI-Base-2</code> 敢全部砍掉，是因为 16k GB200 集群把通信重叠做到了位；中小集群强抄全 MoE，稳妥做法仍是留出 <strong>2–3 层前置 Dense（极端 64:1 留 6 层）</strong> 并配 1 个共享专家或深层切细 $K \ge 8$。</li>
+    <li><strong>切忌把 <code>tid2eid</code> 静态路由推到深层，也别在 <code>bf16</code> 输出路由 logits</strong>：浅层静态映射只适合接管前 2–3 层的局部特征；深层必须留给 FP32 输出的可学习路由（热身期锁死 AdamW），小模型微调务必测试 <code>0.1</code> expert dropout。</li>
+  </ul>
+</div>
+
+<hr>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 276" role="img" aria-label="左：MoE 规模下界、前置 Dense 与稀疏上限；右：重复过拟合与 Dropout 反转">
+      <defs>
+      <marker id="i13f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i13f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i13f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i13f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i13f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="252" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">左：MoE 规模下界、前置 Dense 与稀疏上限；右：重复过拟合与 Dropout 反转</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="204" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. MoE 立项四象限边界 (N_eq = √(N_act · N_tot))</text>
+
+      <rect class="tz-node" x="36" y="84" width="344" height="36" rx="6"/>
+      <text class="tz-label" x="48" y="106" font-size="9.2" font-weight="600">&lt;20B 总参区间:</text>
+      <text class="tz-sub" x="172" y="106" font-size="9.2">优先 Dense (30B 以上再考虑稀疏)</text>
+
+      <rect class="tz-warn" x="36" y="128" width="344" height="36" rx="6"/>
+      <text class="tz-warn-text" x="48" y="150" font-size="9.2" font-weight="600">>90% 稀疏度区间:</text>
+      <text class="tz-sub" x="172" y="150" font-size="9.2">端侧推理受限 · 高级推理易掉点</text>
+
+      <rect class="tz-op" x="36" y="172" width="344" height="36" rx="6"/>
+      <text class="tz-op-text" x="48" y="194" font-size="9.2" font-weight="600">前置 Dense 层 &amp; Shared:</text>
+      <text class="tz-sub" x="172" y="194" font-size="9.2">0/2/3/12 层 · MAI-2 删共享专家</text>
+
+      <text class="tz-sub" x="208" y="232" text-anchor="middle" font-size="9.2">Router 底线: bf16→FP32 累计 · AdamW 稳过 warmup</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="204" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. Jha et al. (2026): 重复语料下的反转曲线</text>
+
+      <rect class="tz-warn" x="418" y="86" width="344" height="38" rx="6"/>
+      <text class="tz-warn-text" x="590" y="109" text-anchor="middle" font-size="9.2" font-weight="600">纯 MoE (64×1/4): 4× 损伤 → 32× 落后 Dense</text>
+
+      <rect class="tz-node" x="418" y="134" width="344" height="38" rx="6"/>
+      <text class="tz-label" x="590" y="157" text-anchor="middle" font-size="9.2" font-weight="600">Dense 基线: 8× 仍稳 · 32× 后稳压纯 MoE</text>
+
+      <rect class="tz-op" x="418" y="182" width="344" height="44" rx="6"/>
+      <text class="tz-op-text" x="590" y="208" text-anchor="middle" font-size="9.2" font-weight="600">加 0.1 Expert Dropout / Mask: 64× 仍反超 + 降 40% OOD 复读</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 3</strong>：MoE 实战四象限边界（<20B Dense 下界、>90% 稀疏度上限、前置 Dense 与 MAI-2 删 Shared Expert）及 Jha 等人（2026）4×/32× 重复过拟合与 0.1 Expert Dropout / Masking 反转。</figcaption>
+</figure>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Rishi Jha, et al., <em>Data Scarcity and Model Sparsity: Mixtures-of-Experts Overfit More to Repeated Data</em>, <a href="https://arxiv.org/abs/2609.11917" target="_blank" rel="noopener">arXiv:2609.11917</a> (2026).</li>
+  <li>DeepSeek-AI, <em>DeepSeek-V3 Technical Report</em>, <a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a> (2024); and DeepSeek-V4 Architecture &amp; Hash Routing Notes (<code>tid2eid</code>, 2026).</li>
+  <li>Microsoft AI, <em>MAI-Base-1 Technical Report</em> &amp; <em>Frontier Pre-training at Microsoft AI (<code>MAI-Base-2</code>)</em> (2026).</li>
+  <li>Arcee AI, <em>Arcee Trinity Large Technical Report</em>, <a href="https://arxiv.org/abs/2602.17004" target="_blank" rel="noopener">arXiv:2602.17004</a> (2026); and Zitian Gao et al., <em>Loop the Loopies!</em>, <a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a> (2026).</li>
+  <li>William Fedus, Barret Zoph, Noam Shazeer, <em>Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity</em>, <a href="https://arxiv.org/abs/2101.03961" target="_blank" rel="noopener">arXiv:2101.03961</a> (2021); and Yi Tay et al., <em>Scaling Laws vs Model Architectures: How does Inductive Bias Influence Scaling?</em> (<a href="https://arxiv.org/abs/2207.10551" target="_blank" rel="noopener">arXiv:2207.10551</a>, 2022).</li>
+  <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh">MoE 负载均衡为什么总把模型训坏：从 Aux-Loss、Loss-Free 到分位数均衡与固定 Top-K</a> (2026).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>On a slide deck, Mixture-of-Experts (MoE) looks like a free lunch: scale total parameters to 80B or 1T while activating only 3B or 37B per token. In real pretraining and post-training pipelines, three realities hit teams back to back: an <code>80B-A3B</code> sparse model behaves like a <code>15B–20B</code> dense model on broad reasoning benchmarks; under repeated pretraining data, a <code>64×1/4</code> sparse MoE degrades at <code>4×</code> repetition and trails a <code>1×1</code> dense baseline by <code>32×</code>; and narrow-domain SFT on <code>30B-A3B</code> models frequently breaks formatting and loops on out-of-distribution (OOD) prompts.</p>
+
+<p>Load-balancing algorithms and why frontier models retain Fixed Top-K are covered in <a href="../moe-routing-load-balancing-and-fp32-hygiene/">MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and Fixed Top-K</a>. This guide tackles the upstream architectural decisions: <strong>when to pick Dense instead of MoE, whether Shared Experts and front Dense layers pay off, how data repetition breaks sparsity, and how to stop small-MoE SFT collapse.</strong></p>
+
+<hr>
+
+<h2 id="en-s1">1. Equivalent Scale, Benchmark Traps, and the <code>&lt;20B</code> / <code>&gt;90%</code> Boundaries<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s1-1">1.1 Deriving $N_{\text{eq}} = \sqrt{N_{\text{act}} \cdot N_{\text{tot}}}$ and Avoiding Comparison Traps<a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p>Judging MoE capacity by total parameter count is misleading. Let per-token active parameters be $N_{\text{act}}$ and total parameters be $N_{\text{tot}}$ ($0 &lt; N_{\text{act}} \le N_{\text{tot}}$).</p>
+
+<p>Any sensible dense-equivalent metric $N_{\text{eq}}$ must satisfy three axioms: scale homogeneity (scaling both arguments by $\lambda$ scales $N_{\text{eq}}$ by $\lambda$), zero-activation collapse ($N_{\text{act}} \to 0 \implies N_{\text{eq}} \to 0$, ruling out arithmetic averages), and dense consistency ($N_{\text{act}} = N_{\text{tot}} \implies N_{\text{eq}} = N_{\text{tot}}$). The simplest form satisfying all three is the geometric mean:</p>
+
+<p>$$N_{\text{eq}} = \sqrt{N_{\text{act}} \cdot N_{\text{tot}}}, \qquad S = 1 - \frac{N_{\text{act}}}{N_{\text{tot}}}$$</p>
+
+<p>Evaluating representative open models makes their real capability tier obvious:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Model</th><th>Total $N_{\text{tot}}$</th><th>Active $N_{\text{act}}$</th><th>Sparsity $S$</th><th>Dense-Eq $N_{\text{eq}}$</th><th>Practical Regime</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>LFM2.5-8B-A1B</code></strong></td><td><code>8B</code></td><td><code>1B</code></td><td><code>87.5%</code></td><td><code>2.83B</code></td><td>Inside <code>&lt;20B</code> floor; edge latency target</td></tr>
+      <tr><td><strong><code>Loopie-20B-A2B</code></strong></td><td><code>20B</code></td><td><code>2B</code></td><td><code>90.0%</code></td><td><code>6.32B</code></td><td>Inside <code>&lt;20B</code> floor; looped depth recovery</td></tr>
+      <tr><td><strong><code>Qwen3-30B-A3B</code></strong></td><td><code>30B</code></td><td><code>3B</code></td><td><code>90.0%</code></td><td><code>9.49B</code></td><td>Popular edge MoE; fragile under narrow SFT</td></tr>
+      <tr><td><strong><code>Qwen4-35B-A3B</code></strong></td><td><code>35B</code></td><td><code>3B</code></td><td><code>91.4%</code></td><td><code>10.25B</code></td><td>Past 90% sparsity; pairs 20B n-gram table</td></tr>
+      <tr><td><strong><code>Qwen3-Next-80B-A3B</code></strong></td><td><code>80B</code></td><td><code>3B</code></td><td><code>96.2%</code></td><td><code>15.49B</code></td><td>Empirical MMLU/evals track <code>15B–20B</code> Dense</td></tr>
+      <tr><td><strong><code>IQuest-Q1</code> (<code>320B-A15B</code>)</strong></td><td><code>320B</code></td><td><code>15B</code></td><td><code>95.3%</code></td><td><code>69.28B</code></td><td>High-sparsity tier above <code>&lt;20B</code> floor</td></tr>
+      <tr><td><strong><code>DeepSeek-V3</code> (<code>671B-A37B</code>)</strong></td><td><code>671B</code></td><td><code>37B</code></td><td><code>94.5%</code></td><td><code>157.57B</code></td><td>Large active base balancing capacity &amp; stability</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Before interpreting any MoE-vs-Dense paper, check which of three incompatible axes is held fixed:</p>
+
+<ol>
+  <li><strong><code>iso-FLOP</code> (equal active compute and data)</strong>: MoE's home turf. Across roughly 200 controlled <code>2B</code> runs and 50+ <code>7B</code> runs under equal total compute and data budgets, optimal-sparsity MoE consistently outperforms Dense—behaving like dynamic fast weights tapping a much larger parameter bank at fixed forward FLOPs.</li>
+  <li><strong><code>iso-Param</code> (equal total parameters)</strong>: Flipping the constraint reverses the ranking. Because individual MoE experts are narrower and pay routing overhead, forcing all experts active—or comparing equal total parameter budgets—rarely beats a tall, dense model.</li>
+  <li><strong><code>iso-GPU-hour</code> (wall-clock cluster cost)</strong>: When plots use wall-clock GPU-hours, All-to-All communication stalls and straggling experts erode MFU so severely that small Dense models often match or beat small MoEs. Many claims that "Dense scales better at small size" trace back to immature EP communication rather than architecture.</li>
+</ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-architecture-field-guide-dense-shared-sft/moe-dense-equivalent-and-sft-boundaries.png" alt="Dense-vs-MoE architectural boundaries and SFT stability: (a) N_eq = sqrt(N_act · N_tot) contours highlighting the &lt;20B Dense floor, the &gt;90% sparsity reasoning ceiling, and representative open models; (b) front-layer Dense schedules (0/2/3/12 layers, MAI-1→MAI-2 all-MoE reversal without shared experts) vs. tid2eid routing; (c) adding 0.1 expert dropout during small-MoE SFT reduces OOD repetition by ~40%." width="1400" height="642" style="aspect-ratio: 1400 / 642;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Dense-vs-MoE architectural boundaries and SFT stability: (a) N_eq = sqrt(N_act · N_tot) contours highlighting the &lt;20B Dense floor, the &gt;90% sparsity reasoning ceiling, and representative open models; (b) front-layer Dense schedules (0/2/3/12 layers, MAI-1→MAI-2 all-MoE reversal without shared experts) vs. tid2eid routing; (c) adding 0.1 expert dropout during small-MoE SFT reduces OOD repetition by ~40%.</figcaption>
+</figure>
+
+<h3 id="en-s1-2">1.2 The <code>&lt;20B</code> Dense Floor and the <code>&gt;90%</code> Sparsity Reasoning Ceiling<a class="heading-anchor" href="#en-s1-2" aria-label="Copy section link">#</a></h3>
+
+<p>Overlaying the two shaded regions in <strong>Figure 1(a)</strong> narrows the sweet spot where MoE truly pays off:</p>
+
+<ul>
+  <li><strong>The <code>&lt;20B</code> Dense floor</strong>: Below <code>~10B–20B</code> active (or equivalent) scale, routing overhead, expert fragmentation, and SFT fragility eat away sparsity gains. On agentic worst-case tails, large-total/small-active models (such as <code>397B-A17B</code>) can underperform a solid <code>17B</code> Dense model. Worse, emerging <strong>3D DRAM</strong> inference accelerators ("bandwidth cheap, capacity expensive," e.g., <code>30 GB</code> capacity at <code>50 TB/s</code>) favor quantized Dense (<code>27B A4W4</code>) with zero PCIe/SSD offload tax. Unless your hard requirement is ultra-low edge decode FLOPs (<code>A1B–A3B</code>) backed by disciplined post-training, stay Dense below <code>20B</code>.</li>
+  <li><strong>The <code>&gt;90%</code> sparsity reasoning ceiling</strong>: Controlled sparsity sweeps show that pushing sparsity past <strong><code>90%</code></strong> (and especially toward extreme ratios like <code>Switch-C-2048</code>, whose nominal <code>N_eq = 50.6B</code> badly overpredicts actual capability) inflicts irreversible reasoning degradation that <strong>neither post-training RL nor test-time compute can repair</strong>. The physical intuition is straightforward: under <code>ReLU²</code>, a standard Dense FFN already exhibits roughly <code>95%</code> unstructured activation sparsity. An MoE router tries to predict that <code>5%</code> active slice <em>before</em> computing the FFN. Once $E$ grows too large, early routers cannot accurately predict sparse subsets, capacity saturates, and extra total parameters mainly boost rote factual recall rather than code or in-context reasoning.</li>
+</ul>
+
+<hr>
+
+<h2 id="en-s2">2. Shared Experts, Front-Layer Dense Schedules, and <code>tid2eid</code> Routing<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s2-1">2.1 The Shared-Expert Jury Verdict: <code>MAI-1</code> to <code>MAI-2</code><a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>After DeepSeekMoE popularized combining routed experts with always-on shared experts, frontier teams split sharply on whether shared experts are essential (<strong>Figure 1(b)</strong>):</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Design Choice</th><th>Representative Models</th><th>Primary Advantage</th><th>Hidden Cost / Empirical Reversal</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Keep Shared Experts</strong></td><td><code>DeepSeek-V3</code>, <code>Qwen3.5</code> (re-added)</td><td>In small intra-node EP (NVLink), local shared GEMMs overlap All-to-All communication for free; provides a safety floor during SFT</td><td><code>top6+2</code> has much smaller combinatorial capacity than <code>top8</code>; in large inter-node EP (IB), one shared expert cannot hide network latency</td></tr>
+      <tr><td><strong>Interleaved Dense+MoE (no shared)</strong></td><td><code>MAI-Base-1</code></td><td>Alternating Dense layers act as cross-layer shared experts while halving MoE layers and EP traffic; adding shared experts yielded zero extra gain</td><td>Gives up sparse capacity on half the layers; primarily a workaround for slow EP collectives</td></tr>
+      <tr><td><strong>All-MoE (0 dense, no shared)</strong></td><td><code>MAI-Base-2</code>, <code>Qwen3</code> (no front dense)</td><td>Once EP overlap matured on <code>16k GB200</code> (<code>38 days</code>, <code>50T</code> tokens), <code>MAI-Base-2</code> dropped interleaving and shared experts for <code>Top-7</code> LatentMoE (<code>2</code> global KV heads)</td><td>Demands rock-solid micro-batch comm/compute overlap; small clusters suffer routing variance</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>The <strong><code>MAI-Base-1 -&gt; MAI-Base-2</code> reversal</strong> resolves the theoretical debate: shared experts are not irreplaceable representation primitives (<code>MAI-1</code> showed interleaved Dense layers substitute for them, and heavy reliance on shared experts in all-MoE runs often signals under-trained routers). When cluster infra hides EP latency via micro-batch overlap, handing every active slot to routed experts (<code>top-7</code> / <code>top-8</code>) yields a higher ceiling. Conversely, on smaller clusters or tight SFT budgets, keeping 1–2 shared experts remains cheap insurance.</p>
+
+<h3 id="en-s2-2">2.2 Front-Layer Dense Schedules (<code>0 / 2 / 3 / 12</code>) and Warmup Reversal<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Why do front-layer Dense schedules span <code>0</code> to <code>12</code> layers? Four empirical data points map the rule:</p>
+
+<ul>
+  <li><strong><code>0</code> front dense</strong>: <code>MAI-Base-2</code> and <code>Qwen3-MoE</code> run MoE from Layer 0, relying on mature infra and loss balancing.</li>
+  <li><strong><code>2–3</code> front dense</strong>: <code>30B-A3B</code> ablations find <code>~2</code> front/edge dense layers optimal; <code>DeepSeek-V3</code> keeps <code>3</code> front dense layers; under <code>64:1</code> extreme sparsity (<code>256</code> experts, <code>K=4</code>), <code>Arcee Trinity</code> (<a href="https://arxiv.org/abs/2602.17004" target="_blank" rel="noopener">arXiv:2602.17004</a>) explicitly doubled front dense layers from <code>3</code> to <code>6</code> to stop early routing collapse.</li>
+  <li><strong><code>12 / 24</code> front dense (multimodal / video DiT)</strong>: In a 24-layer single-stream Video DiT MoE (<code>64</code> choose <code>8 + 1</code> shared), keeping the <strong>first 12 layers Dense and last 12 layers MoE</strong> won decisively—whereas an all-MoE variant lost to a $\sqrt{N_{\text{act}} N_{\text{tot}}}$ Dense baseline.</li>
+</ul>
+
+<p>Multimodal routing probes confirm why: shallow layers act as high-variance local detokenizers where learned routers struggle to form stable boundaries, whereas deeper layers converge semantically. That drives a classic <strong>warmup-vs-convergence reversal</strong>: early in training, an all-MoE layout can look slightly ahead on raw parameter count, only to fall behind a front-dense-protected schedule once mid-run routing noise accumulates.</p>
+
+<h3 id="en-s2-3">2.3 <code>tid2eid</code> Static Hash Routing vs. Data-Dependent Routing<a class="heading-anchor" href="#en-s2-3" aria-label="Copy section link">#</a></h3>
+
+<p>To mount sparse capacity in shallow layers without unstable learned routers, <strong>DeepSeek-V4</strong> replaced the first three layers with deterministic token-ID <strong><code>tid2eid</code> Hash Routing</strong> (n-gram / token-ID lookup into experts) before switching to learned routing at Layer 4.</p>
+
+<p>Static hashing <strong>cannot</strong>, however, replace data-dependent routing in deep layers. Controlled ablations replacing deep learned routers with static <code>Hash</code> or <code>k-means</code> clustering degrade language-modeling loss by <strong><code>~5e-2</code></strong>. Shallow <code>tid2eid</code> works because early layers behave like context-free token feature expansion; deep layers rely on learned routers to cluster semantically co-occurring tokens across rich context, which static token IDs cannot see.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Data Repetition Collapse (<code>Jha et al.</code>), Narrow-MoE SFT, and Router Hygiene<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s3-1">3.1 Jha et al. (<code>arXiv:2609.11917</code>): Why Sparse MoEs Overfit Repeated Data Sooner<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<p>When fresh unique tokens run out and pretraining enters multi-epoch repetition, sparse MoEs memorize far faster than Dense models. Jha et al. (2026, <a href="https://arxiv.org/abs/2609.11917" target="_blank" rel="noopener">arXiv:2609.11917</a>) swept <code>1×</code> to <code>64×</code> corpus repetition at <code>80M–1B</code> active (<code>8.5B</code> total) scale, comparing <code>Dense (1×1)</code> against <code>MoE (64×1/4)</code> (<strong>Figure 2</strong>):</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-architecture-field-guide-dense-shared-sft/jha2026-moe-repetition-dropout.png" alt="Original paper figure (Jha et al., 2026, Fig. 9): under repeated pretraining data, sparse MoE (64×1/4) degrades earlier than Dense (1×1) (4× vs. 8× threshold, trailing Dense by 32×), whereas strong dropout or final output masking restores MoE ahead of Dense up to 64× repetition (arXiv:2609.11917)." width="1192" height="1087" style="aspect-ratio: 1192 / 1087;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: under repeated pretraining data, sparse MoE (64×1/4) degrades earlier than Dense (1×1) (4× vs. 8× threshold, trailing Dense by 32×), whereas strong dropout or final output masking restores MoE ahead of Dense up to 64× repetition (<a href="https://arxiv.org/abs/2609.11917" target="_blank" rel="noopener">arXiv:2609.11917</a>). (Source: Jha et al., 2026, Fig. 9)</figcaption>
+</figure>
+
+<p>Three quantitative thresholds jump off <strong>Figure 2</strong>:</p>
+
+<ol>
+  <li><strong>Half the repetition tolerance without strong masking</strong>: <code>Dense (1×1)</code> remains nearly flat up to <code>8×</code> repetition. Without regularization, <code>MoE (64×1/4)</code> begins degrading at <strong><code>4×</code></strong>, surges past <code>6.0</code> CE by <strong><code>32×</code></strong> (falling behind Dense on fresh evaluation), and spikes near <code>~9.8</code> at <strong><code>64×</code></strong>.</li>
+  <li><strong>Per-expert memorization pressure</strong>: Given $D_{\text{tot}}$ total training tokens, $R$ repetition epochs, $E$ experts, and $K$ active experts, the parameter-to-unique-token ratio per expert scales as:</li>
+</ol>
+
+<p>$$\frac{N_{\text{exp}}}{D_{\text{unique, exp}}} = \frac{N_{\text{act}} / K}{(D_{\text{tot}} / R) \cdot (K / E)} = \frac{R \cdot N_{\text{tot}}}{K \cdot D_{\text{tot}}}$$</p>
+
+<p>Because routing stabilizes early in training, the <code>16×</code> total-parameter expansion in <code>MoE (64×1/4)</code> leaves each expert facing <strong><code>4.0×</code></strong> higher parameter-to-unique-token pressure than equal-active Dense (and a coarser <code>16×1</code> MoE faces <strong><code>16.0×</code></strong> higher pressure!). Repeated samples hammer fixed routing paths until experts memorize verbatim.</p>
+
+<ol start="3">
+  <li><strong>Dropout &amp; Final Output Masking (FOM) rescue</strong>: Turning on <strong>Dropout (<code>0.1–0.4</code>)</strong> or <strong>Final Output Masking (<code>0.1–0.4</code>)</strong> disrupts co-adaptation between fixed routes and repeated tokens, keeping MoE ahead of Dense all the way through <strong><code>64×</code></strong> repetition (e.g., <code>FOM=0.4</code> stays near <code>~5.9</code>). Similarly, bidirectional diffusion MoEs (<code>OpenMoE-2</code>) naturally inject masking noise, restoring the healthy <code>1B Dense &lt; 8B-A1B MoE &lt; 8B Dense</code> order even under extreme repetition.</li>
+</ol>
+
+<h3 id="en-s3-2">3.2 Narrow-MoE SFT Failure Modes and <code>0.1</code> Expert Dropout<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<p>Small-active MoEs (<code>Qwen3-30B-A3B</code>, <code>Ling-mini-2.0</code> <code>16×3.8B</code>) often fail hardest during narrow-domain SFT—where router capacity behaves like a "hummingbird neck":</p>
+
+<ul>
+  <li><strong>Why freezing or lowering LR fails</strong>: Under identical SFT data, unshielded <code>Qwen3-30B-MoE</code> (no front dense, no shared expert) suffers multiples higher OOD collapse rates than <code>Moonlight-16B-MoE</code>, breaking structured output formats immediately. Freezing the router locks imbalanced domain tokens onto overloaded experts; unfreezing it warps fragile OOD boundaries; dropping pretraining <code>aux-loss</code> shifts routing; and altering <code>k -&gt; k+1</code> at inference without training-time $k$-randomization drops accuracy.</li>
+  <li><strong>What actually rescues SFT (Figure 1(c))</strong>: Structurally, front Dense layers and shared experts absorb distribution shock. During post-training SFT, applying <strong><code>0.1</code> random expert dropout</strong> cuts OOD repetition rates by <strong><code>~40%</code></strong> (<code>1.00× -&gt; 0.60×</code>). When data or VRAM is tight, standard LoRA with large batch sizes beats brittle expert-only tuning.</li>
+</ul>
+
+<h3 id="en-s3-3">3.3 Router Precision and Gradient Hygiene<a class="heading-anchor" href="#en-s3-3" aria-label="Copy section link">#</a></h3>
+
+<ol>
+  <li><strong>Never emit <code>bf16</code> router logits</strong>: With only 7 mantissa bits (1 ULP $= 2^{-7} \approx 0.78\%$, max RTNE half-ULP rounding error <code>±0.39%</code>), <code>bf16</code> logits collide across <code>256–896</code> experts, breaking <code>top1/top2</code> discrimination and load balance. Run <strong><code>bf16 in -&gt; FP32 acc -&gt; FP32 out</code></strong> fused with FP32 Softmax/Sigmoid + TopK, validate against CPU FP32 (<code>rel_avg &lt; 0.01%</code>), and monitor <code>top1/top2 logit same ratio</code>.</li>
+  <li><strong>Keep routers on AdamW during warmup</strong>: Ablations confirm Muon on MoE routers destabilizes LR warmup and adds zero benefit even if switched post-warmup; lock routers to AdamW (only testing orthogonal updates at steady state when $d_{\text{hidden}} \gg E$).</li>
+  <li><strong>Guard dead experts and unbounded gates</strong>: Unused experts shrink exponentially under weight decay ($W_t \propto (1-\eta\lambda)^t \to 0$), whereas missing <code>swiglu_limit</code> clamps on shared experts (as caught in <code>sglang</code> <code>DeepseekV2MLP</code> integration) leak garbage tokens. For non-negative continuous gates, replace zero-singular <code>sqrt(ReLU(x))</code> with smooth <code>sqrt(softplus(x))</code>.</li>
+</ol>
+
+<hr>
+
+<h2 id="en-s4">4. Python Verification and When NOT to Build MoE<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s4-1">4.1 Runnable Python Verification Script<a class="heading-anchor" href="#en-s4-1" aria-label="Copy section link">#</a></h3>
+
+<p>This standalone script computes $N_{\text{eq}}$ and sparsity $S$ across seven open models, then verifies why <code>MoE (64×1/4)</code> experiences <code>4×</code> higher per-expert memorization pressure than <code>Dense (1×1)</code>—and <code>4×</code> lower pressure than coarse <code>MoE (16×1)</code>—under equal active FFN size and repetition rate $R$:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
+
+<span class="tok-com"># 1. N_eq = sqrt(N_act * N_tot) &amp; Sparsity S = 1 - N_act / N_tot</span>
+models = [
+    (<span class="tok-str">&quot;LFM2.5-8B-A1B&quot;</span>, <span class="tok-num">1.0</span>, <span class="tok-num">8.0</span>),
+    (<span class="tok-str">&quot;Loopie-20B-A2B&quot;</span>, <span class="tok-num">2.0</span>, <span class="tok-num">20.0</span>),
+    (<span class="tok-str">&quot;Qwen3-30B-A3B&quot;</span>, <span class="tok-num">3.0</span>, <span class="tok-num">30.0</span>),
+    (<span class="tok-str">&quot;Qwen4-35B-A3B&quot;</span>, <span class="tok-num">3.0</span>, <span class="tok-num">35.0</span>),
+    (<span class="tok-str">&quot;Qwen3-Next-80B-A3B&quot;</span>, <span class="tok-num">3.0</span>, <span class="tok-num">80.0</span>),
+    (<span class="tok-str">&quot;IQuest-Q1-320B-A15B&quot;</span>, <span class="tok-num">15.0</span>, <span class="tok-num">320.0</span>),
+    (<span class="tok-str">&quot;DeepSeek-V3-671B-A37B&quot;</span>, <span class="tok-num">37.0</span>, <span class="tok-num">671.0</span>),
+]
+<span class="tok-kw">for</span> name, n_act, n_tot <span class="tok-kw">in</span> models:
+    n_eq = <span class="tok-bi">math</span>.sqrt(n_act * n_tot)
+    sparsity = <span class="tok-num">1.0</span> - n_act / n_tot
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{name:22s}: N_eq={n_eq:6.2f}B, S={sparsity:5.1%}&quot;</span>)
+
+<span class="tok-com"># 2. Per-expert memorization pressure: N_exp / D_unique_exp</span>
+<span class="tok-com"># Equal active FFN (1B) &amp; 16x total FFN: K=1 (16x1) vs K=4 (64x1/4)</span>
+d_tot, n_act_ffn = <span class="tok-num">100e9</span>, <span class="tok-num">1e9</span>
+<span class="tok-kw">for</span> label, e, k <span class="tok-kw">in</span> [(<span class="tok-str">&quot;Dense 1x1&quot;</span>, <span class="tok-num">1</span>, <span class="tok-num">1</span>),
+                    (<span class="tok-str">&quot;MoE 64x1/4&quot;</span>, <span class="tok-num">64</span>, <span class="tok-num">4</span>),
+                    (<span class="tok-str">&quot;MoE 16x1&quot;</span>, <span class="tok-num">16</span>, <span class="tok-num">1</span>)]:
+    n_exp = n_act_ffn / k
+    <span class="tok-kw">for</span> r <span class="tok-kw">in</span> (<span class="tok-num">4</span>, <span class="tok-num">8</span>):
+        d_uniq_exp = (d_tot / r) * (k / e)
+        pressure = n_exp / d_uniq_exp
+        <span class="tok-bi">print</span>(f<span class="tok-str">&quot;{label:10s} R={r}x: params/uniq_tok={pressure:.4f}&quot;</span>)</code></pre>
+</div>
+
+<h3 id="en-s4-2">4.2 Practitioner Decision Checklist: When NOT to Build MoE<a class="heading-anchor" href="#en-s4-2" aria-label="Copy section link">#</a></h3>
+
+<p>For most teams, the default answer is simple: <strong>do not build a custom MoE from scratch</strong>. Sparse capacity only pays back once active scale clears <code>~20B</code>, unique pretraining tokens keep repetition low, and your cluster has matured EP communication overlap—otherwise routing overhead and SFT fragility eat the paper FLOP savings.</p>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">Caveat</span>
+  <p><strong>Caveat</strong></p>
+  <ul>
+    <li><strong>Do NOT build MoE below <code>20B</code> active/equivalent scale unless edge FLOPs dominate</strong>: For general reasoning, tool-use agents, or consumer high-bandwidth serving, <code>8B–27B</code> Dense gives superior worst-case predictability, simpler kernels, and steadier SFT.</li>
+    <li><strong>Do NOT run high-sparsity MoE on heavily repeated corpora without masking</strong>: Past <code>4×</code> repetition without strong Dropout or Final Output Masking, sparse experts memorize faster than Dense and lose their fresh-eval lead by <code>32×</code>.</li>
+    <li><strong>Do NOT copy <code>0</code> front-dense + zero shared experts without mature EP overlap</strong>: <code>MAI-Base-2</code> dropped them only after perfecting micro-batch overlap on <code>16k GB200</code> GPUs; on smaller clusters, keep <strong>2–3 front dense layers (6 at 64:1)</strong> and pair with <code>K &gt;= 8</code> or a shared-expert safety net.</li>
+    <li><strong>Do NOT push <code>tid2eid</code> hashing into deep layers or output <code>bf16</code> router logits</strong>: Keep static hashing strictly in Layers 0–2, preserve FP32 router outputs on AdamW during warmup, and enable <code>0.1</code> expert dropout when SFTing small MoEs.</li>
+  </ul>
+</div>
+
+<hr>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 276" role="img" aria-label="Left: MoE Floors, Front-Dense &amp; Sparsity Bounds; Right: Repetition &amp; Dropout">
+      <defs>
+      <marker id="i13f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i13f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i13f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i13f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i13f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="252" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">Left: MoE Floors, Front-Dense &amp; Sparsity Bounds; Right: Repetition &amp; Dropout</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="204" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. Four Field-Guide Bounds (N_eq = sqrt(N_act * N_tot))</text>
+
+      <rect class="tz-node" x="36" y="84" width="344" height="36" rx="6"/>
+      <text class="tz-label" x="48" y="106" font-size="9.2" font-weight="600">Below ~20B Total:</text>
+      <text class="tz-sub" x="172" y="106" font-size="9.2">Prefer Dense (MoE shines >=30B)</text>
+
+      <rect class="tz-warn" x="36" y="128" width="344" height="36" rx="6"/>
+      <text class="tz-warn-text" x="48" y="150" font-size="9.2" font-weight="600">>90% Sparsity Ceiling:</text>
+      <text class="tz-sub" x="172" y="150" font-size="9.2">VRAM bandwidth win but reasoning drops</text>
+
+      <rect class="tz-op" x="36" y="172" width="344" height="36" rx="6"/>
+      <text class="tz-op-text" x="48" y="194" font-size="9.2" font-weight="600">Front-Dense &amp; Shared:</text>
+      <text class="tz-sub" x="172" y="194" font-size="9.2">0/2/3/12 layers; MAI-2 drops shared</text>
+
+      <text class="tz-sub" x="208" y="232" text-anchor="middle" font-size="9.2">Router hygiene: FP32 accum + AdamW during warmup + dead-exp WD</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="204" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. Jha et al. (2026) Repetition Collapse &amp; Rescue</text>
+
+      <rect class="tz-warn" x="418" y="86" width="344" height="38" rx="6"/>
+      <text class="tz-warn-text" x="590" y="109" text-anchor="middle" font-size="9.2" font-weight="600">MoE (64x1/4): hurts at 4x -> trails Dense at 32x</text>
+
+      <rect class="tz-node" x="418" y="134" width="344" height="38" rx="6"/>
+      <text class="tz-label" x="590" y="157" text-anchor="middle" font-size="9.2" font-weight="600">Dense (1x1): holds to 8x -> beats naive MoE past 32x</text>
+
+      <rect class="tz-op" x="418" y="182" width="344" height="44" rx="6"/>
+      <text class="tz-op-text" x="590" y="208" text-anchor="middle" font-size="9.2" font-weight="600">+0.1 Expert Dropout / Mask: rescues 64x &amp; cuts OOD rep 40%</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 3</strong>: MoE architectural boundaries (<20B Dense floor, >90% sparsity ceiling, front-Dense & MAI-2 dropping Shared Experts) alongside Jha et al. (2026) repetition overfitting at 4×/32× and 0.1 expert dropout / output masking recovery.</figcaption>
+</figure>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Rishi Jha, et al., <em>Data Scarcity and Model Sparsity: Mixtures-of-Experts Overfit More to Repeated Data</em>, <a href="https://arxiv.org/abs/2609.11917" target="_blank" rel="noopener">arXiv:2609.11917</a> (2026).</li>
+  <li>DeepSeek-AI, <em>DeepSeek-V3 Technical Report</em>, <a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a> (2024); and DeepSeek-V4 Architecture &amp; Hash Routing Notes (<code>tid2eid</code>, 2026).</li>
+  <li>Microsoft AI, <em>MAI-Base-1 Technical Report</em> &amp; <em>Frontier Pre-training at Microsoft AI (<code>MAI-Base-2</code>)</em> (2026).</li>
+  <li>Arcee AI, <em>Arcee Trinity Large Technical Report</em>, <a href="https://arxiv.org/abs/2602.17004" target="_blank" rel="noopener">arXiv:2602.17004</a> (2026); and Zitian Gao et al., <em>Loop the Loopies!</em>, <a href="https://arxiv.org/abs/2607.16051" target="_blank" rel="noopener">arXiv:2607.16051</a> (2026).</li>
+  <li>William Fedus, Barret Zoph, Noam Shazeer, <em>Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity</em>, <a href="https://arxiv.org/abs/2101.03961" target="_blank" rel="noopener">arXiv:2101.03961</a> (2021); and Yi Tay et al., <em>Scaling Laws vs Model Architectures: How does Inductive Bias Influence Scaling?</em> (<a href="https://arxiv.org/abs/2207.10551" target="_blank" rel="noopener">arXiv:2207.10551</a>, 2022).</li>
+  <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/">MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and Fixed Top-K</a> (2026).</li>
+</ol>
+  </article>
+
+  
+  
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026moearchitecturefie,
+  title  = {{MoE Architecture Field Guide: Dense Floors, Shared Experts, Repetition Overfitting, and Narrow-MoE SFT}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/moe-architecture-field-guide-dense-shared-sft/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: 'MoE 架构实战选型：Dense 下界、Shared Expert 存废、重复数据过拟合与小 MoE 微调', en: 'MoE Architecture Field Guide: Dense Floors, Shared Experts, Repetition Overfitting, and Narrow-MoE SFT' };
+    var pills = { zh: 'MoE 与路由', en: 'MoE & Routing' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=MoE%20%26%20Routing&lang=zh', en: '../../?cat=llm-arch&topic=MoE%20%26%20Routing' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

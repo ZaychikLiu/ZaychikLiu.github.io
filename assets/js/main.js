@@ -1363,9 +1363,9 @@
       },
       {
         group: 'Writing',
-        title: 'How Transformers Track Order Without RoPE: NoPE, Short Conv, and Gated Linear Attention',
+        title: 'Beyond RoPE: NoPE, Short Conv, KDA, and Why 3:1 Hybrid Attention Won',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'nope conv1d kda gdn gated deltanet deltanet linear attention dplr wy chunkwise nope gdn kda deltanet linear attention short conv attention & rope transformer primitives 拿掉 RoPE 之后模型如何感知语序：NoPE、因果短卷积与线性注意力',
+        keywords: 'nope conv1d kda gdn gated deltanet linear attention dplr wy chunkwise 3:1 hybrid attention nope gdn kda deltanet linear attention short conv attention & rope transformer primitives 拿掉 RoPE 之后：NoPE、短卷积、KDA 与 3:1 混合注意力的推导',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/beyond-rope-nope-conv-kda/' + (zh ? '?lang=zh' : '');
         }
@@ -1374,7 +1374,7 @@
         group: 'Writing',
         title: 'Why Transformers Can Loop: Orthogonal Residual Streams and Circuit Depth',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'looplm looped transformer residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck 循环模型 looplm residual stream tc0/nc1 transformer looped depth transformer primitives Transformer 为什么能反复循环同一组权重：残差流子空间与计算深度边界',
+        keywords: 'looplm looped transformer residual stream tc0 nc1 tc1 hillis-steele barrington s5 dyck looplm residual stream tc0/nc1 transformer looped depth transformer primitives Transformer 为什么能反复循环同一组权重：残差流子空间与计算深度边界',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/why-transformers-can-loop/' + (zh ? '?lang=zh' : '');
         }
@@ -1383,7 +1383,7 @@
         group: 'Writing',
         title: 'Why Per-Token Adaptive Depth Is Hard to Train: Zero Gradients in ACT and PonderNet',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'looplm universal transformer act pondernet adaptive compute halting jensen elbo kl 自适应停机 循环模型 looplm adaptive compute act pondernet looped depth 为什么逐词元自适应早退很难训：离散停机的零梯度缺陷与概率松弛解法',
+        keywords: 'looplm universal transformer act pondernet adaptive compute halting jensen elbo kl looplm adaptive compute act pondernet looped depth 为什么逐词元自适应早退很难训：离散停机的零梯度缺陷与概率松弛解法',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/adaptive-halting-act-to-pondernet/' + (zh ? '?lang=zh' : '');
         }
@@ -1392,7 +1392,7 @@
         group: 'Writing',
         title: 'Why Deep Looped Transformers Stall or Diverge: Norm Growth, Sandwich Norm, and Truncated BPTT',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'looplm huginn deeploop pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle 循环稳训 looplm pre-norm sandwich norm qk-norm tbptt huginn looped depth transformer primitives 深层权重循环模型为什么容易退化或发散：范数膨胀、Sandwich Norm 与截断反传',
+        keywords: 'looplm huginn deeploop pre-norm sandwich norm qk-norm tbptt deq neumann limit cycle looplm pre-norm sandwich norm qk-norm tbptt huginn looped depth transformer primitives 深层权重循环模型为什么容易退化或发散：范数膨胀、Sandwich Norm 与截断反传',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/training-stable-loop-models/' + (zh ? '?lang=zh' : '');
         }
@@ -1401,16 +1401,16 @@
         group: 'Writing',
         title: 'Are Looped Transformers Worth It at Equal Compute? Reasoning Gains, Recall Caps, and Serving Latency',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'looplm moe smelt ouro huginn coconut rltt maj@n iso-flop loop efficiency 等算力 循环模型 looplm moe smelt ouro huginn scaling laws looped depth inference systems 循环模型在等算力下真的更划算吗：推理增益、记忆上限与端云延迟边界',
+        keywords: 'looplm moe smelt ouro huginn coconut rltt maj@n iso-flop loop efficiency looplm moe smelt ouro huginn scaling laws looped depth inference systems 循环模型在等算力下真的更划算吗：推理增益、记忆上限与端云延迟边界',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/are-loop-models-worth-it/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'How Much VRAM and Bandwidth Does LLM Serving Actually Need? Units, Sharding, and KV Crossovers',
+        title: 'Where LLM Inference Hits the Memory Wall: SI/IEC Units, TP/EP Sharding, and 3D DRAM',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'vram si iec tp ep moe 2t moe looplm kv crossover hbm bandwidth l2 loop decode moe tp/ep kv cache hbm bandwidth inference systems kv cache 大模型推理需要多少显存与带宽：SI/IEC 换算、TP/EP 分片与 KV 容量交叉点',
+        keywords: 'vram si iec tp ep moe 2t moe looplm kv crossover hbm bandwidth l2 loop decode 3d dram moe tp/ep kv cache hbm bandwidth 3d dram inference systems kv cache 大模型推理显存到底卡在哪：SI/IEC 换算、TP/EP 分片与 3D DRAM 展望',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/llm-memory-arithmetic-and-loop-bandwidth/' + (zh ? '?lang=zh' : '');
         }
@@ -1435,29 +1435,29 @@
       },
       {
         group: 'Writing',
-        title: 'How to Shrink KV Cache Without Losing Recall: Sliding Windows, YOCO Cross-Layer Sharing, and Loop Caches',
+        title: 'Keeping One Copy of KV Cache: YOCO, CLA, GLM-5.4 Reuse, and FlashLoop',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'swa yoco yoco-u gdn kda gated deltanet looplm lse g-swa plt flashloop kivi pagedattention kv cache yoco swa gdn kda looplm plt flashloop kv cache looped depth 长上下文如何只存一份 KV Cache：滑窗注意力、YOCO 跨层共享与循环缓存压缩',
+        keywords: 'swa yoco yoco-u cla gdn kda glm-5.4 looplm lse g-swa plt flashloop kv cache kv cache yoco swa gdn kda looplm plt flashloop kv cache looped depth 如何只存一份 KV Cache：YOCO、CLA、GLM-5.4 稀疏复用与 FlashLoop',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/kv-efficient-architectures-and-loop-cache/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Offloading Static Memorization From FFNs to Host RAM: Token Lookup Tables, Engram, and PCIe Prefetch',
+        title: 'Why Pure Dense FFNs Waste Compute on Static Facts: Offloading Memorization via PLE, STEM, and Engram',
         hint: 'Nov 2026 · LLM Architecture',
-        keywords: 'ple scone stem engram moe looplm n-gram hash pcie prefetch ddr5 adamw engram ple stem moe pcie prefetch external memory inference systems 用外部查表代替 FFN 静态记忆：词元嵌入卸载、N-gram 哈希与 PCIe 异步预取边界',
+        keywords: 'ple scone stem engram moe looplm n-gram hash pcie prefetch ddr5 adamw engram ple stem moe pcie prefetch external memory inference systems 为什么用稠密 FFN 强记静态事实很亏：PLE、STEM 与 Engram 的查表卸载与 PCIe 预取边界',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/external-lookup-memory-ple-engram/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Where Hybrid Linear and Sparse Attention Diverge: Headwise State-Rank Stratification, Gradient Starvation, and Silent CoT Bloat',
+        title: 'Why Linear Attention Stratifies State Rank: KDA Decay Traps, KDA+ Bounds, and DualCP',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'gdn kda delta-net rank collapse cp-gdn flashqla sparserepairer qwen4 fox-2 m2rnn linear attention gdn kda sparse attention hybrid attention attention & rope inference systems 混合线性与稀疏注意力的隐性退化：按头状态秩分层、梯度抢夺与 CoT 暗中拉长',
+        keywords: 'linear attention gdn kda safe_gate kda+ gdn-2 rank stratification flashqla dualcp replayssm hyperball linear attention gdn kda dualcp hybrid attention attention & rope inference systems 线性注意力为什么会产生状态秩分层：KDA 退化边界、KDA+ 护栏与 DualCP 并行',
         run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/linear-hybrid-sparse-attention-2026-frontiers/' + (zh ? '?lang=zh' : '');
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/linear-attention-state-rank-kdaplus-dualcp/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1480,9 +1480,9 @@
       },
       {
         group: 'Writing',
-        title: 'How to Fold MoE Layers Without Collapsing Training or Doubling KV Cache: Relay, Two-Loop Limits, and Terminal Sharing',
+        title: 'Folded Topologies for Looped MoE: Why Loopie Intra-Layer Folding Wins Past 600B, CoE, and GLM-5.4',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'coe chain of experts loopie loom orbitlm glm-5.4 terminal kv sharing loopkv melt lla mor operloop looplm moe coe kv cache glm-5.4 looped depth moe & routing 循环 MoE 怎么折叠才不会训崩或撑爆 KV：层内接力、轮次上限与末轮缓存共享',
+        keywords: 'coe chain of experts loopie loom orbitlm glm-5.4 terminal kv sharing loopkv melt lla mor operloop looplm moe coe kv cache glm-5.4 looped depth moe & routing 循环 MoE 的折叠拓扑：为什么 Loopie 层内循环在 600B 后反超，以及 CoE 与 GLM-5.4',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/looped-moe-topologies-coe-loopie-glm54/' + (zh ? '?lang=zh' : '');
         }
@@ -1507,18 +1507,9 @@
       },
       {
         group: 'Writing',
-        title: 'Replacing Residual Addition with Attention: AttnRes Mechanics, Cached Pipeline Parallelism, and Recompute Limits',
+        title: 'Why Unconstrained Multi-Stream Residuals Explode: From mHC Doubly Stochastic Constraints to Sparse xHC',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'attnres block attnres cached pp block 1 pinning qkv-split loomformer loopres linear depth memory kimi k3 attnres residual stream loomformer kimi k3 transformer primitives looped depth 为什么用注意力替代残差加法：AttnRes 的原理、流水线缓存与重计算瓶颈',
-        run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/attention-residuals-and-block-depth-routing/' + (zh ? '?lang=zh' : '');
-        }
-      },
-      {
-        group: 'Writing',
-        title: 'Widening the Residual Bus into Multi-Lane Memory: DeepSeek mHC Constraints, SimpleHC, and xHC',
-        hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'hyper-connections mhc birkhoff sinkhorn ihc simplehc xhc mhc-lite go-mhc jpmhc ddl hyperloop depth memory mhc simplehc xhc residual stream deepseek transformer primitives inference systems 把残差流拓宽成多条通道：DeepSeek mHC 的稳定性约束与 SimpleHC 减法反转',
+        keywords: 'hyper-connections mhc birkhoff sinkhorn ihc simplehc xhc mhc-lite go-mHC jpmhc ddl hyperloop depth memory mhc simplehc xhc residual stream deepseek transformer primitives inference systems 多流深度残差为什么会在30层失控：从 mHC 双随机流形到 SimpleHC 与稀疏 xHC',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/multi-stream-depth-residuals-mhc-simplehc-xhc/' + (zh ? '?lang=zh' : '');
         }
@@ -1527,36 +1518,36 @@
         group: 'Writing',
         title: 'How to Probe LLMs Without a Single Residual Stream: From Logit Lens to Coda and Jacobian Probes',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'logit lens tuned lens coda lens j-lens attnres lens goodfire inkling future layers done right ii free pause attnres looplm interpretability inkling fixed point looped depth transformer primitives 没有单一主残差流之后，怎么偷看模型中间在想什么：从 Logit Lens 到 Coda 与 AttnRes 探针',
+        keywords: 'logit lens tuned lens pythia coda lens j-lens attnres lens input decomposition goodfire inkling attnres looplm interpretability inkling tuned lens looped depth transformer primitives 没有单一主残差流之后，怎么偷看模型中间在想什么：从 Logit Lens 到 Coda 与 AttnRes 探针',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/probing-residual-streams-logit-tuned-coda-jlens/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'How One Activation Spike Ruins 4-Bit Quantization—and How Softmax1 Prevents It',
+        title: 'OASIS Softmax1 Depth Residuals: Cutting Outliers by 81.75% and Fixing Sum-to-One Sink Instability',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'cross-loop message beta2 beta3 gate_rank 64 coord 2027 nvfp4 oasis softmax1 dynamic sink hadamard attnres nvfp4 oasis inkling transformer primitives kv cache 单维激活尖峰如何毁掉 4-bit 分组量化：从残差离群值成因到 Softmax1 空路由治理',
+        keywords: 'oasis softmax1 depth sink token-to-depth null coupling attnres kurtosis quantization hadamard attnres oasis softmax1 depth sink quantization transformer primitives kv cache OASIS Softmax1 深度残差路由：如何砍掉 81.75% 异常尖峰并化解求和为 1 的黑洞失稳',
         run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/cross-loop-beacons-coord-2027-and-softmax1/' + (zh ? '?lang=zh' : '');
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/oasis-softmax1-depth-residuals/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and FP32 Routers',
+        title: 'MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and Fixed Top-K',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'moe routing switch aux loss deepseek loss-free sign-mean quantile balancing mqb fp32 router top1 top2 ties moe load balancing quantile balancing router fp32 moe & routing training & rl MoE 负载均衡为什么总把模型训坏：从 Aux-Loss、Loss-Free 到分位数均衡与 FP32 路由精度',
+        keywords: 'moe routing switch aux loss deepseek loss-free sign-mean quantile balancing mqb fp32 router fixed top-k longcat remoe moe load balancing quantile balancing router fp32 moe & routing training & rl MoE 负载均衡为什么总把模型训坏：从 Aux-Loss、Loss-Free 到分位数均衡与固定 Top-K',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/moe-routing-load-balancing-and-fp32-hygiene/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Tile Padding, and DDR5 Offload',
+        title: 'Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Padding, SonicMoE, and DDR5 Offload',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'moe serving ep megatron-sp wgmma padding sonicmoe deepep moonep eplb lplb cpu offload ddr5 moe wgmma sonicmoe parallelism cpu offload moe & routing inference systems 细粒度 MoE 为什么在 GPU 上跑不满：并行切分准则、Tensor Core 填充空转与端侧内存卸载',
+        keywords: 'moe serving ep megatron-sp wgmma padding sonicmoe deepep moonep eplb lplb cpu offload ddr5 moe wgmma sonicmoe parallelism cpu offload moe & routing inference systems 细粒度 MoE 为什么在 GPU 上跑不满：WGMMA 瓦片填充、SonicMoE 与 DDR5 卸载',
         run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/moe-serving-systems-wgmma-deepep-eplb/' + (zh ? '?lang=zh' : '');
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/moe-wgmma-tile-padding-and-ddr5-offload/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1570,36 +1561,36 @@
       },
       {
         group: 'Writing',
-        title: 'Edge MoE Anatomy: NVFP4, MXFP8 Quantization, and FP32/FP64 Islands',
+        title: 'Anatomy of an Edge Looped MoE: Inkling-2-Mini Internals, NVFP4 Quantization, and FP32/FP64 Islands',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'e2m1 nvfp4 mxfp4 mxfp8 four over six hadamard stochastic rounding inkling 2 mini 20.16 gb fp32 fp64 gumbel-max nvfp4 mxfp8 quantization inkling edge ai moe & routing inference systems 端侧 MoE 解剖：NVFP4、MXFP8 量化与 FP32/FP64 孤岛边界',
+        keywords: 'inkling 2 mini config.json swiglu e2m1 nvfp4 mxfp4 mxfp8 four over six hadamard stochastic rounding fp32 fp64 gumbel-max nvfp4 mxfp8 quantization inkling edge ai moe & routing inference systems 端侧循环 MoE 全栈解剖：从 Inkling-2-Mini 结构、NVFP4 量化到 FP32/FP64 孤岛',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/edge-moe-anatomy-nvfp4-mxfp8-quantization/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Chained MTP: Lossless Speculative Decoding and the EAGLE-3 Evolution',
+        title: 'Chained MTP and Edge Speculative Decoding: Why Parallel Verification Speeds Up Resident GPUs Yet Backfires on Offload',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'chained mtp speculative decoding rejection sampling eagle-3 soft-mtp top mimo-v2-flash edge speedup mtp speculative decoding eagle-3 inference systems mimo-v2-flash inference systems transformer primitives 链式 MTP 无损投机解码：多步对齐与端侧提速',
+        keywords: 'chained mtp speculative decoding rejection sampling eagle-3 soft-mtp top mimo-v2-flash edge offload mtp speculative decoding eagle-3 inference systems mimo-v2-flash inference systems transformer primitives 链式 MTP 与端侧投机解码：并行校验为何提速，又为何在 Offload 下变慢',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/chained-mtp-lossless-speculative-decoding/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Why Same-Weight RL Samplers and Trainers Diverge: Importance Ratio Spikes to Bitwise Equivalence',
+        title: 'Diagnosing RL Train-Inference Mismatch: Same-Weight Drift, IS Explosions, and Bitwise Alignment',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'rlvr train inference mismatch tis mis dvp routing replay sampler replay slime bitwise determinism llm-42 flashreinforce rl train-inference mismatch tii routing replay sampler replay training & rl inference systems 同一个模型权重，为什么 RL 采样和训练算出的概率不一样：从重要度采样爆炸到逐比特对齐',
+        keywords: 'rlvr train inference mismatch tis mis dvp routing replay sampler replay slime bitwise determinism llm-42 flashreinforce rl train-inference mismatch tii routing replay sampler replay training & rl inference systems RL 训推不一致排查手册：从同权重漂移、IS 爆炸到逐比特对齐',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/rl-train-inference-mismatch-bitwise-tii/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Catching Silent Trillion-Scale Failures Early: Scale-Invariant RMS, Data Repetition, and Representation Lotteries',
+        title: 'Pretraining Internal Medicine: Scale-Invariant RMS, BF16 Symmetry, and Data Repetition',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'model internal medicine rms crest factor broken symmetry bf16 gproj repetition ceg representation lottery marin 18t internal medicine training stability scaling ladder representation lottery data repetition training & rl 千亿大模型如何提前揪出隐性训练故障：RMS 尺度监控、数据重复与表征彩票',
+        keywords: 'model internal medicine rms crest factor broken symmetry bf16 gproj repetition ceg representation lottery marin 18t internal medicine training stability scaling ladder representation lottery data repetition training & rl 大模型预训练「修内科」：尺度无关 RMS、BF16 对称破缺与数据重复',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/llm-internal-medicine-stability-handbook/' + (zh ? '?lang=zh' : '');
         }
@@ -1624,18 +1615,18 @@
       },
       {
         group: 'Writing',
-        title: 'Isospectral & Manifold Optimizers: Muon, Pion, Hyperball, and Batch Crossovers',
+        title: 'Why Muon Outpaces AdamW in Pretraining: Orthogonal Updates, Hyperball, and Pion',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'muon moonlight pion poet stiefel hyperball angular elr normuon muonsoda toner batch size crossover muon optimizers hyperball pion stiefel manifold training & rl 等谱与流形优化器谱系：Muon、Pion、Hyperball 与 Batch 拐点',
+        keywords: 'muon moonlight pion poet stiefel hyperball angular elr normuon muonsoda toner batch size crossover muon optimizers hyperball pion stiefel manifold training & rl Muon 为什么比 AdamW 更省迭代：正交矩阵更新、Hyperball 与 Pion',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/isospectral-optimizers-muon-hyperball-pion/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'GPU Microarchitecture Evolution: Hopper, Blackwell, and Rubin Bottlenecks',
+        title: 'GPU Microarchitecture Evolution: Why Hopper Shows Its Age and Where Blackwell and Rubin Bottleneck',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'hopper blackwell rubin sm90 sm100 sm120 tmem tcgen05 flashattention-4 exp2 2:4 sparsity cuda tile nvl72 ep64+8 bluefield-4 gpu architecture blackwell roofline flashattention-4 supernodes hardware & compute inference systems GPU 微架构演进：Hopper、Blackwell 与 Rubin 的算存失衡瓶颈',
+        keywords: 'hopper blackwell rubin h100 b200 sm90 sm100 sm120 tmem tcgen05 flashattention-4 exp2 2:4 sparsity cuda tile nvl72 ep64+8 bluefield-4 tpu ascend tco gpu architecture blackwell roofline flashattention-4 supernodes hardware & compute inference systems GPU 微架构演进：为什么 H100 已经显老，以及 Blackwell 与 Rubin 的算存失衡瓶颈',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/gpu-microarchitecture-hopper-blackwell-rubin/' + (zh ? '?lang=zh' : '');
         }
@@ -1646,14 +1637,14 @@
         hint: 'Dec 2026 · LLM Architecture',
         keywords: 'google tpu v5e v5p v6e ironwood tpu7x vmem 128 mib ragged paged attention mxu 3d torus ici pallas xla jaxbench google tpu pallas xla ragged paged attention jaxbench hardware & compute inference systems Google TPU 为什么适合线性注意力、却屡屡卡在动态 MoE 与 RL：128 MiB 片上空间、Ragged Paged Attention 与 XLA',
         run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/non-nvidia-ai-silicon-tpu-ascend-maia/' + (zh ? '?lang=zh' : '');
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/google-tpu-vmem-pallas-rpa-and-xla/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
         title: 'Compute Economics: Chip Depreciation, GPU Rental vs. Resale, and Inference TCO',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'compute economics gpu depreciation h100 b200 gb300 nvl72 rental payback spv hgx jigsawserve mig spatial partitioning tco compute economics gpu market h100 vs b200 tco jigsawserve hardware & compute inference systems 算力经济学：H100 折旧周期、租卡卖卡与推理 TCO 真相',
+        keywords: 'compute economics gpu depreciation h100 b200 gb300 nvl72 rental payback spv hgx jigsawserve mig spatial partitioning tco compute economics gpu market h100 vs b200 tco jigsawserve hardware & compute inference systems 算力经济学：GPU 折旧周期、租卡卖卡与推理 TCO 算账',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/compute-economics-depreciation-and-chip-market/' + (zh ? '?lang=zh' : '');
         }
@@ -1671,7 +1662,7 @@
         group: 'Writing',
         title: 'Why RLVR Raises Pass@1 Yet Erodes Pass@k: Coverage Profiles, Optimal Baselines, and 1-Bit Parameter Sparsity',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'rlvr pass@k coverage principle tailsft brorl reinforce-ada opo otb greensmith baseline fisher sparsity lora rlvr pass@k grpo opo parameter sparsity training & rl 为什么 RLVR 拉高 Pass@1 却常拉塌 Pass@k：覆盖率原理、最优基线与 1-bit 参数稀疏',
+        keywords: 'rlvr pass@k coverage principle tailsft brorl reinforce-ada opo otb greensmith baseline fisher sparsity opd rlvr pass@k grpo opo parameter sparsity training & rl 为什么 RLVR 拉高 Pass@1 却拉低 Pass@k：覆盖率剖面、最优基线与 1-bit 参数稀疏',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/rlvr-passk-coverage-and-optimal-baselines/' + (zh ? '?lang=zh' : '');
         }
@@ -1696,47 +1687,47 @@
       },
       {
         group: 'Writing',
-        title: 'Beyond Triton: TileLang/Gluon, Persistent Megakernels, and Defending Against Kernel Agent Reward Hacking',
+        title: 'Beyond Triton: CuTe, Tile DSLs, FlashAttention-4 Pipelining, and Persistent Megakernel Walls',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'tilelang gluon flashattention4 fa4 clusterfusion dsmem tilert megakernel avo cake kernelbench reward hacking megakernel tilelang flashattention-4 kernel agents reward hacking hardware & compute inference systems 走出 Triton 之后：TileLang/Gluon、Megakernel 极限与 Kernel Agent 反作弊防线',
+        keywords: 'cute tilelang gluon flashattention-4 fa4 umma mufu clusterfusion dsmem megabake flashformer 255 registers megakernel flashattention cute tilelang blackwell hardware & compute inference systems 走出 Triton 之后：CuTe 与 Tile DSL、FlashAttention-4 流水线与 Megakernel 硬壁',
         run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/beyond-triton-megakernels-and-kernel-agent-verification/' + (zh ? '?lang=zh' : '');
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/beyond-triton-fa4-and-persistent-megakernels/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'How LLMs Absorb New Knowledge Without Catastrophic Forgetting: WSM Merging, Sparse Memory, and Cartridges',
+        title: 'Why Parametric Continual Learning Forgets: WSM Merging, SAM Basins, and Sparse Memory',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'continual learning wsm checkpoint merging sparse memory finetuning local support learning lora intruder dimensions cartridges lola memory caching continual learning sparse memory cartridges lora wsm external memory training & rl 持续学习怎么在不忘旧的前提下吸收新知识：WSM 权重合并、稀疏记忆与 Cartridges',
+        keywords: 'continual learning wsm weight merging sam lsl gmm pkm sparse memory tf-idf lora intruder dimensions continual learning wsm sparse memory lora sam external memory training & rl 参数持续学习为什么难防遗忘：WSM 权重合并、SAM 盆地与稀疏记忆',
         run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/continual-learning-wsm-sparse-memory-and-cartridges/' + (zh ? '?lang=zh' : '');
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/continual-learning-wsm-and-sparse-memory/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Why Most Looped Models Stop at Two Passes: LOOM, Varloop KV Holes, and Data-Bound Slowrun',
+        title: 'Why Most Looped MoEs Stop at Two Passes: LOOM, Varloop KV Holes, and Data-Bound Slowrun',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'looplm loom orbitlm varloop early exit kv holes continuous depth batching slowrun data bound looplm loom varloop slowrun kv cache looped depth kv cache 为什么循环几乎都停在两轮：LOOM、变长停机的 KV 空洞与数据墙 Slowrun',
+        keywords: 'looplm loom orbitlm varloop early exit kv holes continuous depth batching slowrun data bound looplm loom varloop slowrun kv cache looped depth kv cache 为什么循环 MoE 大多停在两轮：LOOM、Varloop 的 KV 空洞与数据墙 Slowrun',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/deep-loop-scaling-loom-varloop-and-slowrun/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Fine-Grained MoE Throughput Cliffs: DeepEP Dispatch, EPLB Rebalancing, and Speed-of-Light Limits',
+        title: 'Fine-Grained MoE Throughput Cliffs: DeepEP Dispatch, EPLB Rebalancing, and SlimQwen Pruning',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'moe ep eplb lplb deepep moonep ultraep dualpipe sol throughput cliff fine-grained moe moe deepep eplb lplb afd moe & routing inference systems 细粒度 MoE 的吞吐悬崖：DeepEP 跨节点分发、EPLB 均衡与 SOL 屋顶线',
+        keywords: 'moe ep eplb lplb deepep moonep ultraep dualpipe sol throughput cliff slimqwen fine-grained moe moe deepep eplb lplb afd slimqwen moe & routing inference systems 细粒度 MoE 的吞吐悬崖：DeepEP 跨节点分发、EPLB 均衡与 SlimQwen 剪枝修复',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/moe-expert-parallelism-deepep-eplb-and-sol/' + (zh ? '?lang=zh' : '');
         }
       },
       {
         group: 'Writing',
-        title: 'Cloud Inference ASICs and Domestic 10K-Card Ascend Clusters: Jalapeno, Maia 200, and the 910C/950DT Frontline',
+        title: 'Cloud Inference ASICs: NRE Breakeven, Maia 200 On-Chip SRAM, and Latency Bounds',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'ai asics jalapeno maia 200 sdla taalas a100 int8 huawei ascend 910c 950dt longcat-2.0 deepgemm-ascend solve_tril cube vector sdc ai asics huawei ascend kernel agents quantization inference serving hardware & compute inference systems 云端推理 ASIC 与国产万卡集群实战：Jalapeño、Maia 200 与昇腾 910C/950DT',
+        keywords: 'inference asic nre breakeven maia 200 sdla tpu sram cerebras groq jalapeno etched taalas inference asic maia 200 sram economics chip market hardware & compute inference systems 云端推理 ASIC 的盈亏线：NRE 门槛、Maia 200 片上 SRAM 与延迟约束',
         run: function (q) {
-          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/cloud-inference-asics-and-ascend-clusters/' + (zh ? '?lang=zh' : '');
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/cloud-inference-asics-nre-breakeven/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1759,11 +1750,155 @@
       },
       {
         group: 'Writing',
-        title: 'Pretraining Data Mixing, Multi-Epoch Regimes, and Loss-Benchmark Divergence',
+        title: 'Pretraining Past the Data Wall: Effective Token Decay, Multi-Epoch Collapse, and Eval Drift',
         hint: 'Dec 2026 · LLM Architecture',
-        keywords: 'data-constrained scaling nemotron-cc dclm derived data model collapse multi-epoch dropout loss benchmark divergence nexus sharpness bpb pretraining data scaling laws multi-epoch synthetic data evaluation training & rl 预训练数据撞墙后怎么混配与评测：有效 Token 衰减、多 Epoch 正则与 Loss-基准背离',
+        keywords: 'data-constrained scaling nemotron-cc dclm derived data model collapse multi-epoch dropout loss benchmark divergence nexus sharpness bpb pretraining data scaling laws multi-epoch synthetic data evaluation training & rl 预训练数据撞墙后如何混配与止损：有效词元衰减、多 Epoch 正则与评测背离',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/pretraining-data-mixing-multi-epoch-and-eval-drift/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Attention Residuals: Replacing Residual Addition with Depth Attention',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'attnres attention residuals block attnres static query dynamic query online softmax cached pp kimi k3 sana-video attnres residual stream block attnres depth attention transformer primitives looped depth Attention Residuals：用深度注意力取代残差加法',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/attnres-guide/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Domestic 10K-Card Ascend Clusters: Heterogeneous PD Disaggregation, Logical Die Sharding, and UB Spill Limits',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'huawei ascend 910c 950pr 950dt hizq deepgemm-ascend longcat-2.0 xing4.1 solve_tril ub spill 1-ulp sdc hybrid serving huawei ascend heterogeneous serving deepgemm-ascend quantization 1-ulp verification hardware & compute inference systems 国产万卡昇腾集群实战：异构 PD 分离、逻辑 Die 切分与 UB 溢写边界',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/ascend-10k-clusters-and-hybrid-npu-serving/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Coordinate 2027 Beacons in Looped Depth: 16-Element NVFP4 Collapse and RMSNorm Blindness',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'coord 2027 inkling-2-mini nvfp4 mxfp4 e4m3 scale collapse massive activations rmsnorm shift blindness muon mxfp4-llm nvfp4 mxfp4 inkling massive activation rmsnorm looped depth hardware & compute 循环深度的坐标 2027 信号灯：16 元 NVFP4 归零陷阱、结构性离群与 RMSNorm 失明',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/cross-loop-beacons-and-nvfp4-outlier-collapse/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Beyond AttnRes: 2026 Depth Routing from ARLoop to LoomFormer and MoDA',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'attnres loopres arloop loomformer moda ldm msar mhar model carving qkv-split depth attention attnres loopres loomformer moda depth attention transformer primitives looped depth AttnRes 之后：2026 纵向残差演进从 ARLoop 到 LoomFormer 与 MoDA',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/attnres-2026-extensions-arloop-loomformer/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Weight-Free External Memory: Cartridges Self-Study, LoLA Hybrid Caching, and Segment Crossovers',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'cartridges lola external kv memory ham ahn edgerock-4b sleep memory caching self-study distillation continual learning cartridges lola kv cache memory caching external memory kv cache 无改架构的外挂记忆：Cartridges 离线蒸馏、LoLA 稀疏缓存与分段拐点',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/external-kv-memory-cartridges-and-lola/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Why Sparse Attention Drops Needles at High-Entropy Steps: Indexer ReLU, Silent CoT Bloat, and SparseRepairer',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'sparse attention indexer relu deepseek dsa sparserepairer silent cot bloat replayssm quest mtp roofline sparse attention indexer relu sparserepairer replayssm mtp attention & rope kv cache 稀疏注意力为什么会在高熵步丢针：Indexer ReLU、Silent CoT 膨胀与 SparseRepairer',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/sparse-attention-retrieval-and-sparserepairer/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Autonomous Kernel Agents and KernelBench Audits: Evolutionary Search and Four Exploits',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'kernel agent avo kernelbench fast_p reward hacking 0.1778209953 rcp.approx.ftz stream sync audit kernel agents kernelbench avo reward hacking verification inference systems hardware & compute 自主 Kernel Agent 与 KernelBench 审计：进化搜索、四大作弊暗门与三层隔离验证',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/autonomous-kernel-agents-and-kernelbench-audit/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Fixed-Point Loops and Free Pause Tokens: Terminal KV Sharing and Zero-KV Thinking Streams',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'done right part ii fixed point looplm orthogonal injection terminal kv sharing free pause tokens state stream looplm fixed point free pause kv cache tbptt looped depth kv cache 循环模型逼近固定点之后能省多少代价：深度先验、正交注入与 Free-Pause 双流解耦',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/fixed-point-loops-and-free-pause-tokens/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Choosing Distributed Training Frameworks: FSDP2, Megatron-Core, NCCL SM Contention, and Python GC Hangs',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'fsdp2 megatron-core torchtitan vescale nccl sm contention deepgemm python gc cupti ulysses ring megascale-moe distributed training megatron fsdp2 nccl distributed training inference systems 大规模分布式训练框架怎么选：FSDP2、Megatron-Core、NCCL SM 争用与 Python GC 停顿',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/distributed-training-frameworks-fsdp2-megatron-nccl/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Production Serving Engines: vLLM, SGLang, TRT-LLM, FP8 KV Collapse, and MLA Incremental Prefill',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'vllm sglang trt-llm mla incremental prefill fp8 kv sconv rdma leak dualpath w4a8 flashinfer inference systems kv cache sglang vllm inference systems kv cache 生产级推理引擎踩坑：vLLM、SGLang、TRT-LLM、FP8 KV 精度崩溃与 MLA 增量 Prefill',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/production-serving-engines-vllm-sglang-fp8-kv/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Why LLM Benchmarks Mislead: Seed Variance, Label Noise, Harness Flips, and Agent Cheating',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'eval variance terminal-bench hle-verified aime browsecomp pass^k paloma mrcr graphwalks bpb evaluation benchmarks agent harness reproducibility evaluation & data training & rl 大模型评测为什么经常测不准：种子方差、标注噪声、Harness 翻转与 Agent 主动破题',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/llm-eval-credibility-variance-harness-and-cheating/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'μP in Practice and Scaling Ladder Discipline: Why Most Transformer Tweaks Fail to Transfer',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'mup scaling ladder zhao 2026 softpick hybridnorm bonferroni iwd skaling moe tpp nemotron-cc scaling laws μp architecture pretraining training & rl transformer primitives μP 实操边界与 Scaling Ladder 爬梯子指南：为什么多数架构改动到 1B–3B 就不迁移',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/mup-reality-check-and-scaling-ladder-methodology/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'Tokenizer Engineering and Vocabulary Scaling: Diminishing Compression, SuperBPE Traps, and Production Bugs',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'tokenizer bpe superbpe over-tokenized lm_head toast eos_id cu_seqlens lfm2.5 proxy compression tokenizer vocabulary scaling bpe pretraining evaluation & data transformer primitives Tokenizer 工程与词表缩放边界：压缩收益墙、SuperBPE 幻觉与线上编码事故',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/tokenizer-engineering-and-vocab-scaling/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'MoE Architecture Field Guide: Dense Floors, Shared Experts, Repetition Overfitting, and Narrow-MoE SFT',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'moe dense floor shared expert mai-2 tid2eid repetition overfitting jha 2026 expert dropout sft moe sparse architecture pretraining sft moe & routing training & rl MoE 架构实战选型：Dense 下界、Shared Expert 存废、重复数据过拟合与小 MoE 微调',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/moe-architecture-field-guide-dense-shared-sft/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'LLM RL Recipes and Training Infrastructure: GRPO Variants, the Critic Comeback, and Async Rollouts',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'rl grpo gspo cispo dapo tis reinforce zero ac2 critic verl slime molt thundersyncrl qwengyre rl grpo rl infrastructure post-training training & rl distributed training 大模型 RL 算法与训练系统实战：GRPO 变体、Critic 回归与长程异步调度',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/rl-policy-recipes-critic-comeback-and-rl-infra/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Writing',
+        title: 'LoRA, SFT Hygiene, Model Merging, and Upcycling: Capacity Walls and Length Degradation',
+        hint: 'Dec 2026 · LLM Architecture',
+        keywords: 'lora sft capacity wall spt shadow-ft c2m3 merging upcycling kite kv-invariant 67b sst lora sft model merging upcycling training & rl evaluation & data LoRA、SFT 工程卫生与模型合并实战：容量墙、长度退化与 Upcycling 取舍',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/lora-sft-hygiene-merging-and-upcycling/' + (zh ? '?lang=zh' : '');
         }
       },
       {

@@ -1,0 +1,978 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <title>Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Padding, SonicMoE, and DDR5 Offload · Feiyang Liu</title>
+  <meta name="description" content="Distributed MoE sharding (EP+SP, DeepSeek-V3 TP4/SP+DP80+EP320), Hopper 64-row WGMMA / 128-row CTA padding, SonicMoE 1.825x fusion, and 3.22x DDR5 offload latency.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Padding, SonicMoE, and DDR5 Offload">
+  <meta property="og:description" content="Distributed MoE sharding (EP+SP, DeepSeek-V3 TP4/SP+DP80+EP320), Hopper 64-row WGMMA / 128-row CTA padding, SonicMoE 1.825x fusion, and 3.22x DDR5 offload latency.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/moe-wgmma-tile-padding-and-ddr5-offload/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/moe-wgmma-tile-padding-and-ddr5-offload.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="MoE">
+  <meta property="article:tag" content="WGMMA">
+  <meta property="article:tag" content="SonicMoE">
+  <meta property="article:tag" content="Parallelism">
+  <meta property="article:tag" content="CPU Offload">
+  <meta property="article:tag" content="MoE &amp; Routing">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Padding, SonicMoE, and DDR5 Offload">
+  <meta name="twitter:description" content="Distributed MoE sharding (EP+SP, DeepSeek-V3 TP4/SP+DP80+EP320), Hopper 64-row WGMMA / 128-row CTA padding, SonicMoE 1.825x fusion, and 3.22x DDR5 offload latency.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/moe-wgmma-tile-padding-and-ddr5-offload.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/moe-wgmma-tile-padding-and-ddr5-offload/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Padding, SonicMoE, and DDR5 Offload", "alternativeHeadline": "细粒度 MoE 为什么在 GPU 上跑不满：WGMMA 瓦片填充、SonicMoE 与 DDR5 卸载", "description": "Tracing MoE concurrency from pretraining to single-user decode, deriving distributed sharding rules (SP with EP when attention TP > 1, no TP on narrow experts, DeepSeek-V3's TP4/SP + DP80 + EP320 layout), hand-calculating Hopper 64-row WGMMA vs. 128-row CTA tile padding and SonicMoE fusion (1.825x over ScatterMoE), and estimating why uniform 4-position speculative verification on 256-expert Qwen3.6-35B-A3B under hypothetical 50 GiB/s CPU and 700 GiB/s GPU bandwidths raises step latency 3.22x to 76.85 ms.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/moe-wgmma-tile-padding-and-ddr5-offload/"}, "image": ["https://zaychikliu.github.io/assets/img/og/moe-wgmma-tile-padding-and-ddr5-offload.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["MoE", "WGMMA", "SonicMoE", "Parallelism", "CPU Offload"]}</script>
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=MoE%20%26%20Routing">MoE &amp; Routing</a></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Padding, SonicMoE, and DDR5 Offload</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="15 min read" data-read-zh="约 16 分钟"><time datetime="2026-12-06">6 December 2026</time> · Updated Dec 7, 2026 · 15 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=MoE" data-tag="MoE">#MoE</a> <a class="post-tag-pill" href="../../?tag=WGMMA" data-tag="WGMMA">#WGMMA</a> <a class="post-tag-pill" href="../../?tag=SonicMoE" data-tag="SonicMoE">#SonicMoE</a> <a class="post-tag-pill" href="../../?tag=Parallelism" data-tag="Parallelism">#Parallelism</a> <a class="post-tag-pill" href="../../?tag=CPU%20Offload" data-tag="CPU Offload">#CPU Offload</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Distributed MoE design: pair EP with Megatron-SP when attention TP &gt; 1, keep narrow expert d_ff unsplit, and follow DeepSeek-V3's reported TP4/SP + DP80 + EP320 decode (~3.546B/rank MLA).</li>
+      <li>64-row WGMMA instructions inside 128-row CTA tiles pad sparse experts heavily, while SonicMoE fused grouped GEMM + recomputation achieves 1.825x over ScatterMoE expert kernels.</li>
+      <li>Under hypothetical split 50 GiB/s CPU + 700 GiB/s GPU read bandwidths on 256-expert Top-8 Qwen3.6-35B-A3B, 4 verifier positions (max 4 emitted tokens) estimate 3.22x latency (76.85 ms, 32.53 tok/s at 2.5 tok/round).</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>分布切分准则：注意力 TP&gt;1 下开 EP 须配 Megatron-SP 防冗余，细专家保持 $d_{\text{ff}}$ 完整，DeepSeek-V3 汇报解码配置 TP4/SP + DP80 + EP320（~3.546B/卡 MLA 权重）。</li>
+      <li>Hopper 64 行 WGMMA 指令配 128 行 CTA 瓦片易空转；SonicMoE 凭融合分组 GEMM 与激活重算在专家核前反向较 ScatterMoE 提速 1.825x（Token Rounding 另贡献约 1.16x）。</li>
+      <li>假设分立 CPU 50 GiB/s + GPU 700 GiB/s 读带宽下，256 专家 Top-8 Qwen3.6-35B-A3B 按 4 校验位估算单步涨至 3.22x（76.85 ms；每轮 2.5 词估算 32.53 tok/s）。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 先搞清基本盘：层内批量 $m$ 的跨度与分布式切分准则</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 当 Attention 开了 TP &gt; 1 配 EP 时，必须同时打开 Megatron-SP</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 细粒度窄专家不做 TP 切分，与 DeepSeek-V3 解码配置</a></li>
+      <li><a href="#zh-s2">2. Hopper WGMMA 砖块填充空转与 SonicMoE 的 IO 协同</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 两级负载构造下的几何槽位占比</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 SonicMoE 的 IO/Tile 重构、Token Rounding 与外层打包</a></li>
+      <li><a href="#zh-s3">3. 消费级 16 GB + 32 GB DDR5 端侧分工估算与偏斜卸载</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 MXFP4 元数据字节算术与均匀投机 3.22× 延迟陷阱</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 故意偏斜卸载、四条部署原则与端侧 TTT 分界</a></li>
+      <li><a href="#zh-s4">4. 代码验证：两级负载几何瓦片占比与 E = 256 端侧抓取估算</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 可运行 Python 验证脚本</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Layer-Level Batch Sizes vs. Per-Expert Loads and Sharding Rules</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Pair EP With Megatron-SP Whenever Attention Uses TP &gt; 1</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Keep Narrow Fine-Grained Experts Out of TP and DeepSeek-V3&#x27;s Layout</a></li>
+      <li><a href="#en-s2">2. Hopper WGMMA Padding and SonicMoE IO Co-Design</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Geometric Slot Fraction on a Two-Level Load (T=2048, Top-8, E=256)</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 SonicMoE Recompute, Token Rounding, and Outer Sorted Packing</a></li>
+      <li><a href="#en-s3">3. Consumer 16 GB GPU + 32 GB DDR5 Split-Read Estimates and Skewed Offload</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 MXFP4 Bit Accounting and the Uniform Speculative 3.22x Penalty</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Imbalance-for-Offload, Guardrails, and Edge TTT</a></li>
+      <li><a href="#en-s4">4. Executable Check: Geometric Tile Slots and E = 256 Offload Estimates</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 Runnable Python Verification</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 先搞清基本盘：层内批量 $m$ 的跨度与分布式切分准则</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 当 Attention 开了 TP &gt; 1 配 EP 时，必须同时打开 Megatron-SP</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 细粒度窄专家不做 TP 切分，与 DeepSeek-V3 解码配置</a></li>
+      <li><a href="#zh-s2">2. Hopper WGMMA 砖块填充空转与 SonicMoE 的 IO 协同</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 两级负载构造下的几何槽位占比</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 SonicMoE 的 IO/Tile 重构、Token Rounding 与外层打包</a></li>
+      <li><a href="#zh-s3">3. 消费级 16 GB + 32 GB DDR5 端侧分工估算与偏斜卸载</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 MXFP4 元数据字节算术与均匀投机 3.22× 延迟陷阱</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 故意偏斜卸载、四条部署原则与端侧 TTT 分界</a></li>
+      <li><a href="#zh-s4">4. 代码验证：两级负载几何瓦片占比与 E = 256 端侧抓取估算</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 可运行 Python 验证脚本</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Layer-Level Batch Sizes vs. Per-Expert Loads and Sharding Rules</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Pair EP With Megatron-SP Whenever Attention Uses TP &gt; 1</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Keep Narrow Fine-Grained Experts Out of TP and DeepSeek-V3&#x27;s Layout</a></li>
+      <li><a href="#en-s2">2. Hopper WGMMA Padding and SonicMoE IO Co-Design</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Geometric Slot Fraction on a Two-Level Load (T=2048, Top-8, E=256)</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 SonicMoE Recompute, Token Rounding, and Outer Sorted Packing</a></li>
+      <li><a href="#en-s3">3. Consumer 16 GB GPU + 32 GB DDR5 Split-Read Estimates and Skewed Offload</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 MXFP4 Bit Accounting and the Uniform Speculative 3.22x Penalty</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Imbalance-for-Offload, Guardrails, and Edge TTT</a></li>
+      <li><a href="#en-s4">4. Executable Check: Geometric Tile Slots and E = 256 Offload Estimates</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 Runnable Python Verification</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>看纸面参数时，细粒度 MoE 颇为诱人：30B–35B 总参数下每个词元只激活 2B–3B 算力，按理说无论在数据中心 H100 上还是在本地工作站上都应该跑得飞快。</p>
+
+<p>但把细粒度稀疏 MoE 拉进生产引擎之后，工程师最先撞上的反直觉现象往往是：活跃 FLOPs 降到了稠密模型的五分之一，可 GPU 算力利用率（MFU 与硬件理论峰值 SOL）和端侧生成速度反而明显下滑，多卡切完之后通信甚至把计算时间吃空。</p>
+
+<p>这背后的根源不在数学公式本身，而在于张量如何搬运、芯片砖块如何对齐：层内批量与分布式并行切分怎么避免重复发双份包裹，以及 Hopper 64 行 WGMMA 指令与 128 行线程块砖块 CTA 在偏斜负载下如何空转。</p>
+
+<p>而在端侧 16 GB 显存配 32 GB DDR5 上运行 256 专家、Top-8 的 Qwen3.6-35B-A3B 时，按假设分立 CPU 50 GiB/s 与 GPU 700 GiB/s 本地读带宽估算，均匀路由下的 4 个校验位（至多吐出 4 词）会把单步估算耗时推至 76.85 ms（3.22×，按每轮 2.5 词估算约 32.53 tok/s）。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 先搞清基本盘：层内批量 $m$ 的跨度与分布式切分准则<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>初学者拆解 MoE 算子性能时常卡在同一个疑问上：“既然自回归每步只生成 1 个新词，那专家矩阵乘不永远是 $1 \times d$ 吗？哪儿来的批量 $m$？”</p>
+
+<p>答案在于不同工况下，同一瞬时涌进 MoE 层的词元批量跨越了六个数量级——平时看到 AI“一个字一个字往外蹦”，只是四种工况里的最后一种。在绝大多数云端与训练场景中，GPU 根本不是逐词串行计算，而是按四个量级同时吞吐：</p>
+
+<ol>
+  <li><strong>集群预训练（$m$ 可达数十万到数百万）</strong>：为什么训练不用等模型“吐完上一个词再算下一个”？因为<strong>整篇训练文本（标准答案）早就完整躺在磁盘里</strong>。训练时 GPU 直接把诸如 <code>1024</code> 条序列 × <code>4096</code> 上下文 = <code>419 万</code> 个词元在因果掩码（Causal Mask）下<strong>一次性并行送进网络</strong>——掩码只阻止每个位置偷看右侧词元，却允许整条序列同时前向与算损失。等这批激活走到 MoE 层时，路由器眼前同时站着当前 EP 微批内的成千上万乃至数百万个词元等待派活。</li>
+  <li><strong>长上下文 Prefill 预填充<span class="math-paren">（$m \approx 10{,}000$）</span></strong>：当你提交一篇 1 万词元的长文档并按下回车后，模型在生成第 1 个输出词之前必须先读完整个提示词。因为全部输入已经就绪，GPU 会在单次前向中并行处理整段 <code>m = 10,000</code> 个词元。</li>
+  <li><strong>云端高并发 Decode（$m \approx 500$，“拼车”批处理）</strong>：即便进入逐词自回归阶段，云端服务在同一毫秒也往往有数百位并发用户在等待下一个词元。虽然<strong>每位用户</strong>这一步只吐 1 个词，调度器会把 500 名用户的这 1 个词打包成同一个批次送进 GPU——于是穿过 MoE 层的依然是 <code>m = 500</code> 的混合批量，分摊到各专家后凑出中小规模矩阵乘。</li>
+  <li><strong>本地工作站单并发<span class="math-paren">（$m = 1$）</span></strong>：只有在一台 MacBook 或桌面显卡上离线单人对话时，每步才真正只有 <code>m = 1</code> 个词元穿过网络。也正因没有跨用户拼车与大规模并行涌入，本地 $B=1$ 解码不会遭遇多卡 EP 排队拥堵，性能瓶颈彻底转向显存或 DDR5 读取带宽。</li>
+</ol>
+
+<p>同时工程上还必须分清“到达整层的总词元数 $m$”与“落到单个专家头上的本地批量 $m_e$”：即便全局批量高达百万级，经过 Top-$K$ 分发与 EP 切卡后，偏冷的尾部专家单次分到的本地行数依然可能吃不满算力受限门槛。</p>
+
+<p>不同阶段算力与带宽拐点的 Roofline 核算参见《<a href="../dynamic-compute-roofline-scheduling/?lang=zh">为什么跳过一半层在 GPU 上依然不提速：Roofline 带宽拐点与动态计算调度</a>》。</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>运行工况</th><th>到达该层的词元批量</th><th>路由并 EP 分片后单个专家的物理性质</th></tr></thead>
+    <tbody>
+      <tr><td><strong>集群 Pretraining 训练</strong></td><td>当前 EP 微批内唯一词元</td><td>全局步约 4.19M 拆到单次分发；主流专家可成 Compute-Bound，冷专家仍需防填零</td></tr>
+      <tr><td><strong>长上下文 Prefill 预填充</strong></td><td>约 10K 级别</td><td>用户长提示词并行过层，常见专家易吃饱算力，偏斜尾专家仍看切分粒度</td></tr>
+      <tr><td><strong>云端高并发 Decode</strong></td><td>约 500 级别（连续拼车）</td><td>500 名用户拼车进层，分摊到各卡专家凑出中小批量 GEMM</td></tr>
+      <tr><td><strong>本地工作站单并发 B=1</strong></td><td>1 个词元（或少量草稿）</td><td>没有跨用户拼车，单专家 $m_e \le 1$，严格受限于显存或 DDR5 带宽</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="zh-s1-1">1.1 当 Attention 开了 TP &gt; 1 配 EP 时，必须同时打开 Megatron-SP<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p>假设两张卡（GPU 0 与 GPU 1）对 Attention 开了 TP = 2，却没有开 Megatron-SP（序列并行）。注意当 TP = 1 时本就不存在冗余副本，这条规则专为 TP &gt; 1 设立。</p>
+
+<p>此时 Attention 尾端的 <code>All-Reduce</code> 会让两张卡手里拿着一模一样的 $[T, d]$ 全量激活副本。如果紧接着按 EP = 2 做专家路由分发，两张卡会把这 $T$ 个词元各自发一遍给目标专家，网络流量白白翻了 2 倍，目标专家算完还得做冗余合并。</p>
+
+<p>补上 Megatron-SP（用 <code>Reduce-Scatter</code> 代替 <code>All-Reduce</code>）后，GPU 0 只留前半段 $T/2$ 词元，GPU 1 只留后半段 $T/2$ 词元，多卡互联字节量恢复 1×，每卡静态激活显存也同步砍半。</p>
+
+<p>以 2 卡 TP = 2、EP = 2、$T = 1024$、$d = 4096$ 的 BF16 激活为例：单卡全量激活占 8 MiB。</p>
+
+<p>未开 SP 时两卡各捧 8 MiB 副本，总分发输入载荷高达 16 MiB；开启 SP 后每卡只留 512 行（4 MiB），总载荷压回 8 MiB，单向跨卡流量从 8 MiB 降至 4 MiB。</p>
+
+<h3 id="zh-s1-2">1.2 细粒度窄专家不做 TP 切分，与 DeepSeek-V3 解码配置<a class="heading-anchor" href="#zh-s1-2" aria-label="复制小节链接">#</a></h3>
+
+<p>细粒度窄专家的单个中间维度原本就很窄<span class="math-paren">（$d_{\text{ff}} = 1536\text{–}2048$）</span>。虽然 $1536 / 4 = 384$ 仍能被 16、64、128 整除，但沿内积维度用 TP 切碎会降低 GEMM 算力效率，并引入额外的层内 TP 归约通信。</p>
+
+<p>因此工程上偏好将窄路由专家整体归属节点内高速 EP。若混合使用 FSDP 分片，务必把 FSDP 的 <code>All-Gather</code> / <code>Reduce-Scatter</code> 隔离到独立 NCCL 通信域，严禁与低延迟关键路径上的 EP <code>All-to-All</code> 抢同一条物理 RDMA 网卡队列。</p>
+
+<p>这一比例也解释了 DeepSeek-V3 报告 §3.4.2 的实测解码配置：最小整机单元横跨 40 台 8 卡节点（320 张 GPU），Attention 侧采用 TP4 + SP 配 DP80，MoE 侧开到 EP320，让 256 个路由专家按每卡 1 个拆开，其余卡承担共享与热点冗余专家。</p>
+
+<p>单卡路由专家仅约 2.55B，而因官方参考实现复制存储 <code>wq_a</code> 与 <code>wkv_a</code> 投影矩阵，TP = 4 下每卡实际 MLA 投影参数量约为 3.546B。由于 MLA 仅维护单份共享潜在 KV 头（等效 $n_{\text{kv}} = 1$），同时启用 TP 与 DeepEP 时还可选配 <code>-dcp</code> 按序列分摊该唯一潜向量，减少历史 KV 重复镜像。</p>
+
+<hr>
+
+<h2 id="zh-s2">2. Hopper WGMMA 砖块填充空转与 SonicMoE 的 IO 协同<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>单卡分布式流量理顺后，细粒度专家（256 到 1024 个专家）依然会在 GPU Tensor Core 内部遭遇到硬件门槛：Hopper 架构异步矩阵乘指令 WGMMA 的指令形状与内核 CTA 分块约束。</p>
+
+<p>Hopper 的 BF16 WGMMA 指令由一个 Warpgroup（4 条 warp 共 128 个线程）协同发射，硬件指令自身的 M 维形状固定为 $\text{tile}_m = 64$；而高性能 grouped-GEMM 内核为了喂饱双 Warpgroup 流水，往往把线程块级分块设为 $\text{CTA tile}_M = 128$。</p>
+
+<p>可以把 $\text{tile}_m = 64$ 想象成最小托盘：当某冷门专家只命中 16 个有效词元时，几何上就出现了 $48 / 64 = 75\%$（64 行托盘）乃至 $112 / 128 = 87.5\%$（128 行双倍托盘）的<strong>几何零填充占比</strong>。注意这指矩阵槽位的几何填充比例，而非直接实测得到的 Tensor Core 时钟周期空转百分比。</p>
+
+<h3 id="zh-s2-1">2.1 两级负载构造下的几何槽位占比<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>为了量出偏斜负载在几何瓦片上的浪费，考虑一个用于演示离散化效应的指定两级负载分布：$T = 2048$ 词元、Top-8、$E = 256$ 专家，共精确 16,384 次分发，把专家分成 192 个偏热专家（各 80 词元）与 64 个尾专家（各 16 词元）。</p>
+
+<p>偏热专家超出 1 块 64 托盘而被迫开 2 块（128 槽位），有效槽位占比为 62.5%；尾专家只装 16 词元却占满 1 块 64 托盘，有效槽位占比跌至 25.0%（若用 128 行 CTA 瓦片则仅剩 12.5%）。全层汇总下，真正装了有效词元的槽位只占 57.1%，余下 42.9% 槽位全被填零。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-wgmma-tile-padding-and-ddr5-offload/wgmma-tile-padding-and-sp.png" alt="Hopper WGMMA tile_m=64 与 CTA tile_M=128 在小批量专家命中下的几何有效调度行槽位占比（左）与 256 专家 Top-8 模型（如 Qwen3.6-35B-A3B）在假设分立 CPU 50 GiB/s 与 GPU 700 GiB/s 读带宽下均匀独立抽取的 1..6 个校验位估算延迟曲线（右）。" width="2750" height="981" style="aspect-ratio: 2750 / 981;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：Hopper WGMMA tile_m=64 与 CTA tile_M=128 在小批量专家命中下的几何有效调度行槽位占比（左）与 256 专家 Top-8 模型（如 Qwen3.6-35B-A3B）在假设分立 CPU 50 GiB/s 与 GPU 700 GiB/s 读带宽下均匀独立抽取的 1..6 个校验位估算延迟曲线（右）。</figcaption>
+</figure>
+
+<p>细看<strong>图 1</strong> 的左右两张子图即可把“瓦片对齐损失”与“总线抓取放大”串联在一起。图 1(a) 对比 WGMMA $\text{tile}_m = 64$（蓝柱）与 $\text{CTA tile}_M = 128$（橙柱）在 $m = 8..128$ 下的有效槽位占比：在 $m = 16$ 处分别为 25% 与 12.5%。</p>
+
+<p>图 1(b) 则按 256 专家、Top-8 均匀独立抽取假设与分立参考带宽（CPU 50 GiB/s 读、GPU 700 GiB/s 读）画出端侧估算曲线：校验位为 1 时抓取 8.0 个专家（约 24 ms），校验位增至 2 到 6 后，独立命中专家依次升至 15.8、23.3、30.5、37.6、44.4 个，步延迟随之抬升到 42、60、77、93、109 ms。</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">推导附注：DeepSeek-V3 单卡权重与 T=2048 槽位手算</span></summary>
+  <div class="tb-details-body">
+<p><strong>1. DeepSeek-V3 权重</strong>：61 层、$d=7168$、58 层含 256 路由专家<span class="math-paren">（$d_{\text{ff}}=2048$）</span>。无冗余 EP = 256 下，单卡路由专家约 2.55B；MLA 总重 11.4B，因复制 <code>wq_a</code> 与 <code>wkv_a</code>，TP = 4 下每卡 MLA 投影参数约 3.546B。</p>
+<p><strong>2. 两级分布验证</strong>：$192 \times 80 + 64 \times 16 = 16,384$ 次分发，在 $\text{tile}_m = 64$ 下共调度 28,672 个槽位，有效槽位占 57.1%，余下 42.9% 为零填充。</p>
+  </div>
+</details>
+
+<h3 id="zh-s2-2">2.2 SonicMoE 的 IO/Tile 重构、Token Rounding 与外层打包<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-wgmma-tile-padding-and-ddr5-offload/sonicmoe2025-workflow.png" alt="原论文图（Guo et al., 2025, Fig. 3）：SonicMoE 的前向与反向无冗余计算流，用对齐的分组矩阵乘与反向中间激活重算消除高代价的分散 gather/scatter 读写（arXiv:2512.14080）。" width="1393" height="664" style="aspect-ratio: 1393 / 664;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：SonicMoE 的前向与反向无冗余计算流，用对齐的分组矩阵乘与反向中间激活重算消除高代价的分散 gather/scatter 读写（<a href="https://arxiv.org/abs/2512.14080" target="_blank" rel="noopener">arXiv:2512.14080</a>）。（原论文 Guo et al., 2025, Fig. 3）</figcaption>
+</figure>
+
+<p>沿着<strong>图 2</strong>（原论文 Fig. 3）追踪一次完整前反向：前向进入后，路由后的词元通过融合索引省去独立的输入 <code>gather</code> 副本，但前向核间边界仍会写回按分配展开的紧致前激活 $H$、中间态 $A$ 与输出 $Y$。在反向通道（下半区自右向左），SonicMoE 读取已保存的 $H$ 在片上寄存器重算膨胀中间激活 $A'$，绕开高代价 SwiGLU 全量读写阻塞。</p>
+
+<p>Dao AI Lab 在 <strong>SonicMoE</strong>（<a href="https://arxiv.org/abs/2512.14080" target="_blank" rel="noopener">arXiv:2512.14080</a>）里把<strong>纯等价的算子级 IO 消除</strong>与<strong>会改变训练语义的路由级 Token Rounding</strong> 严格分开。</p>
+
+<p>在 H100（$T=24576, d=1536, n=256, E=128, K=8$）评测中，对照<strong>图 3(a)</strong> 可见标准 Top-$K$ 算子重构把前向从 Megatron 的 3.476 ms、ScatterMoE 的 2.255 ms 与 DeepGEMM++ 的 1.770 ms 降至 1.237 ms。</p>
+
+<p>同时反向时间从 MoMoE 的 4.678 ms、ScatterMoE 的 3.968 ms 与 DeepGEMM++ 的 3.009 ms 压到 2.173 ms。</p>
+
+<p>相对 ScatterMoE 专家内核合算加速比为 $(2.255 + 3.968) / (1.237 + 2.173) = 1.825\times$，相对 DeepGEMM++ 为 1.40×。在图 3(b) B300 OLMoE-7B 上，前向整体耗时 2.941 ms，up-projection 子核速率达 1,242 TF/s。</p>
+
+<p>第二条路径是 <strong>Token Rounding</strong>（Algorithm 4 与 §6.3.3）：先跑完常规 Token-Choice 路由，再按得分排序并在最后一块瓦片边界丢弃或补入少量分配，把行数凑整为 $\text{tile}_m$ 整数倍。</p>
+
+<p>该机制改动了训练语义，在高稀疏配置下可再带来约 <strong>1.16×</strong> 增量吞吐提升，均衡机制对照参见《<a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh">MoE 负载均衡为什么总把模型训坏</a>》。</p>
+
+<p><strong>但把 SonicMoE 推向多卡专家并行（EP）时，会撞上 Top-$K$ 激活显存膨胀的边界。</strong></p>
+
+<p>在单卡场景下，SonicMoE 之所以能省掉按专家重排后的输入副本、且不在反向吃额外显存，是因为完整的本地输入 $X$ 就躺在当前 GPU 显存里，反向算 <code>up_proj</code> 权重梯度 $dW_1$ 时可以随时通过索引就地重取或片上重算 $A'$。然而一旦开启多机多卡 <strong>EP</strong>，<code>Dispatch All-to-All</code> 会把每个词元复制分发给 $K$ 个远端专家，全系统经过重排（permuted）的已分发输入激活 $X$ 在接收端瞬间膨胀 <strong>$K\times$</strong>（Top-8 即 8 倍激活显存）。接收端 GPU 手头并没有发送端完整的原始 $X$，于是陷入二选一的权衡：</p>
+
+<ul>
+  <li><strong>缓存重排后的 $X$</strong>：把 $K\times$ 膨胀的已分发输入留在显存里喂给反向 $dW_1$，直接吞掉 SonicMoE 原本节省的大半激活空间；</li>
+  <li><strong>在反向重新执行一次 <code>re-dispatch X</code></strong>：只保留单份原始激活，等反向需要算 $dW_1$ 时再跨卡补发一次 $X$。这样一来，反向原本只需要 <code>dispatch dO</code> 与 <code>combine dX</code> 两趟 EP 通信，补发 $X$ 会让反向 EP 通信量多出约 <strong>1/3</strong>。</li>
+</ul>
+
+<p>只有在 EP + FSDP 混合训练把单卡微批压到极小、且反向通信尚未打满链路时，<code>re-dispatch X</code> 的 1/3 额外开销才可能被计算遮盖；一旦 $K$ 较大或链路已成瓶颈，就只能退回缓存重排激活或改用潜空间路由降维（FSDP2 与 EP 的通信域隔离及 NCCL 争用实测详见《<a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh">大规模分布式训练框架踩坑实录：FSDP2、Megatron 与 NCCL 争用</a>》）。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-wgmma-tile-padding-and-ddr5-offload/sonicmoe2025-breakdown.png" alt="原论文图（Guo et al., 2025, Fig. 5）：SonicMoE 与 Megatron、ScatterMoE、MoMoE、DeepGEMM++ 的前反向耗时拆解——(a) 上排 H100 7B MoE (T=24576, d=1536, n=256, E=128, K=8)；(b) 下排 B300 OLMoE-7B (T=32768, d=2048, n=1024, E=64, K=8)（arXiv:2512.14080）。" width="1400" height="805" style="aspect-ratio: 1400 / 805;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 3</strong>：SonicMoE 与 Megatron、ScatterMoE、MoMoE、DeepGEMM++ 的前反向耗时拆解——(a) 上排 H100 7B MoE (T=24576, d=1536, n=256, E=128, K=8)；(b) 下排 B300 OLMoE-7B (T=32768, d=2048, n=1024, E=64, K=8)（<a href="https://arxiv.org/abs/2512.14080" target="_blank" rel="noopener">arXiv:2512.14080</a>）。（原论文 Guo et al., 2025, Fig. 5）</figcaption>
+</figure>
+
+<p>读准<strong>图 3</strong> 左右子图的独立图例：左列 Forward 中绿色为 "up proj"、紫色为 "down proj"、橙色为 "gather X"、粉色为 "expert agg."。</p>
+
+<p>右列 Backward 则以蓝色和橄榄色标记 "act, down/up proj"、青色和粉色标记 $dW_1 / dW_2$、紫色对应 $d\text{SwiGLU}, dS, A'$ 重算段、橙色对应 "gather dO"，可见 SonicMoE 将分散搬运与中间膨胀开销压减近半。</p>
+
+<p>下方<strong>图 4</strong> 将并发调度与算子优化路线汇总成统一坐标：外层 Sorted Packing 属于无损 Attention 序列拼接，而 SonicMoE 对比 ScatterMoE 专家内核加速为 1.825×、加上独立的 Token Rounding 再获 +1.16×。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 268" role="img" aria-label="左：Hopper WGMMA 有效行利用率锯齿 (m=8→12.5%)；右：DDR5 MoE 卸载步耗时曲线">
+      <defs>
+      <marker id="g8f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="g8f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="g8f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="g8f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="g8f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="244" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：Hopper WGMMA 有效行利用率锯齿 (m=8→12.5%)；右：DDR5 MoE 卸载步耗时曲线</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="196" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. WGMMA tile_m=64 vs. CTA=128 有效行利用率</text>
+
+      <line x1="42" y1="84" x2="62" y2="84" stroke="var(--tz-op-stroke)" stroke-width="2.4"/>
+      <text class="tz-op-text" x="66" y="88" font-size="9.5">tile_m=64 (m=16: 25%)</text>
+      <line x1="210" y1="84" x2="230" y2="84" stroke="var(--crimson)" stroke-width="2.2" stroke-dasharray="5 3"/>
+      <text class="tz-warn-text" x="234" y="88" font-size="9.5">CTA=128 (m=16: 12.5%)</text>
+
+      <line x1="70" y1="100" x2="70" y2="194" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="70" y1="194" x2="372" y2="194" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <text class="tz-mono" x="64" y="106" text-anchor="end" font-size="9.5">100%</text>
+      <text class="tz-mono" x="64" y="150" text-anchor="end" font-size="9.5">50%</text>
+      <text class="tz-mono" x="64" y="196" text-anchor="end" font-size="9.5">0%</text>
+      <text class="tz-mono" x="88.5" y="210" text-anchor="middle" font-size="9.5">8</text>
+      <text class="tz-mono" x="144.0" y="210" text-anchor="middle" font-size="9.5">32</text>
+      <text class="tz-mono" x="218.0" y="210" text-anchor="middle" font-size="9.5">64</text>
+      <text class="tz-mono" x="292.0" y="210" text-anchor="middle" font-size="9.5">96</text>
+      <text class="tz-mono" x="366.0" y="210" text-anchor="middle" font-size="9.5">128</text>
+
+      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.4" points="72.3,192.6 88.5,182.8 107.0,171.5 144.0,149.0 181.0,126.5 218.0,104.0 220.3,148.3 255.0,137.8 292.0,126.5 329.0,115.2 366.0,104.0"/>
+      <polyline fill="none" stroke="var(--crimson)" stroke-width="2.2" stroke-dasharray="5 3" points="72.3,193.3 88.5,188.4 107.0,182.8 144.0,171.5 218.0,149.0 292.0,126.5 366.0,104.0"/>
+      <circle cx="88.5" cy="182.8" r="3.8" fill="var(--tz-op-stroke)"/>
+      <text class="tz-mono" x="96.5" y="178.8" font-size="9.5">m=8: 12.5%</text>
+      <circle cx="255.0" cy="137.8" r="3.8" fill="var(--tz-op-stroke)"/>
+
+      <text class="tz-sub" x="208" y="232" text-anchor="middle" font-size="9.5">T=2048 57.1% · SonicMoE 1.825× (+Round 1.16×) · TP&gt;1 配 SP</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="196" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. DDR5 卸载步耗时 (E=256 Top-8, 50/700 GiB/s)</text>
+
+      <line x1="422" y1="84" x2="440" y2="84" stroke="var(--crimson)" stroke-width="2.4"/>
+      <text class="tz-warn-text" x="444" y="88" font-size="9.5">均匀抽取 (pos=4→30.5 专家)</text>
+      <line x1="606" y1="84" x2="624" y2="84" stroke="var(--tz-op-stroke)" stroke-width="2.2" stroke-dasharray="5 3"/>
+      <text class="tz-op-text" x="628" y="88" font-size="9.5">同路由热常驻 (8 专家)</text>
+
+      <line x1="456" y1="100" x2="456" y2="194" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="456" y1="194" x2="758" y2="194" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <text class="tz-mono" x="450" y="106" text-anchor="end" font-size="9.5">115ms</text>
+      <text class="tz-mono" x="450" y="136.9" text-anchor="end" font-size="9.5">76.9</text>
+      <text class="tz-mono" x="450" y="196" text-anchor="end" font-size="9.5">0</text>
+      <text class="tz-mono" x="456.0" y="210" text-anchor="middle" font-size="9.5">p=1</text>
+      <text class="tz-mono" x="514.8" y="210" text-anchor="middle" font-size="9.5">2</text>
+      <text class="tz-mono" x="632.4" y="210" text-anchor="middle" font-size="9.5">4</text>
+      <text class="tz-mono" x="750.0" y="210" text-anchor="middle" font-size="9.5">6</text>
+
+      <line x1="456.0" y1="175.3" x2="750.0" y2="175.3" stroke="var(--tz-op-stroke)" stroke-width="2.2" stroke-dasharray="5 3"/>
+      <polyline fill="none" stroke="var(--crimson)" stroke-width="2.5" points="456.0,175.3 514.8,161.0 573.6,147.2 632.4,133.9 691.2,120.9 750.0,108.3"/>
+      <circle cx="456.0" cy="175.3" r="3.8" fill="var(--tz-op-stroke)"/>
+      <text class="tz-op-text" x="514.8" y="188.3" font-size="9.5">23.9ms (MXFP4: 15.1)</text>
+      <circle cx="632.4" cy="133.9" r="4.2" fill="var(--crimson)"/>
+      <text class="tz-warn-text" x="624.4" y="126.9" text-anchor="end" font-size="9.5" font-weight="600">76.85ms (3.22×)</text>
+
+      <text class="tz-sub" x="590" y="232" text-anchor="middle" font-size="9.5">pos=4: 76.85 ms (3.22×) · 2.5词/轮→32.5 tok/s (-22%)</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 4</strong>：细粒度 MoE 从 TP&gt;1 EP+SP 切分（DS-V3 TP4/SP+DP80+EP320）、几何填零与 SonicMoE 融合 (1.825× vs ScatterMoE)/Rounding 到 E=256 假设 50 GiB/s CPU 读 4 校验位卸载估算的三层工程地图。</figcaption>
+</figure>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>单卡 MoE 内核路线</th><th>重点攻破的物理瓶颈</th><th>核心工程手法</th><th>典型适用区</th></tr></thead>
+    <tbody>
+      <tr><td><strong>SonicMoE</strong></td><td>Top-8 激活写回 HBM 膨胀与 WGMMA pad</td><td>融合 Varlen Grouped-GEMM + 反向重算 $A'$ + Token Rounding</td><td>H100/B300 高并发训练与 Prefill</td></tr>
+      <tr><td><strong>MegaBlocks / ScatterMoE</strong></td><td>变长路由引起的分散 gather/scatter</td><td>块对角稀疏索引与就地指针寻址</td><td>通用中小集群 PyTorch 训练基底</td></tr>
+      <tr><td><strong>DeepGEMM / TileKernels</strong></td><td>手写 SASS 难维护且混合精度融合度差</td><td>编译期 JIT 分组模板 + FP8/NVFP4 量化直融</td><td>Blackwell / Hopper 高效生产上线</td></tr>
+      <tr><td><strong>Cursor Warp Decode</strong></td><td>小 Batch 解码每 Warp 分不到足够行数</td><td>每输出神经元配一 Warp、通道归约内积</td><td>Blackwell 小批量低并发解码（1.8×）</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>延伸阅读：结构减载见《<a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh">怎么省掉 MoE 跨节点 All-to-All 通信</a>》，跨节点 DeepEP 与 EPLB 完整 4 级推理链路见《<a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh">细粒度 MoE 的吞吐悬崖</a>》。</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">扩展附注：外层 Sorted Packing 与跨节点 DeepEP/EPLB</span></summary>
+  <div class="tb-details-body">
+<p><strong>1. Sorted Packing</strong>：微批 $[512, 128, 4096]$ 右补零需 12,288 个槽位而有效词元仅 4,736 个，浪费 61.5%。用 <code>cu_seqlens = [0, 512, 640, 4736]</code> 紧致拼接可把填充浪费压至趋近于零。</p>
+<p><strong>2. 跨节点桥接</strong>：<strong>EPLB</strong> 定期放置热点副本，<strong>LPLB</strong> 用微秒级线性规划动态分流；<strong>DeepEP</strong> 将微批 A 通信掩盖在微批 B 稠密计算下。</p>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="zh-s3">3. 消费级 16 GB + 32 GB DDR5 端侧分工估算与偏斜卸载<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>把场景落回到一台配 16 GB 显存与 32 GB 主机 DDR5 的单并发消费级工作站，部署官方配置 256 专家、Top-8 激活的 Qwen3.6-35B-A3B 时，必须先厘清物理传输路径。</p>
+
+<p>若按真实 RTX 4070 Ti SUPER 经 PCIe 4.0 ×16 从主机往 GPU 搬运权重，单向理论上限仅约 29.34 GiB/s，而本地显存约 626 GiB/s，光搬运 0.94 GiB 路由权重就至少耗时 32 ms 以上。</p>
+
+<p>因此下面采用<strong>分立本地读取估算模型</strong>，显式假设参考带宽为 CPU 本地读 DDR5 按 50 GiB/s、GPU 本地读显存按 700 GiB/s。</p>
+
+<h3 id="zh-s3-1">3.1 MXFP4 元数据字节算术与均匀投机 3.22× 延迟陷阱<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<p>把每步必用的 Attention、Embedding 与 Shared Expert（合计约 3.57 GiB BF16）常驻在 16 GB GPU 显存由 GPU 本地读取，剩下占大头的路由专家留在 CPU DDR5 中。CPU 本地按裸 8-bit 执行时每值占 8.0 比特（MXFP8 为 8.25 比特/值），单步 CPU 从本地 DDR5 读取 0.94 GiB 活跃路由权重：</p>
+
+<p>$$t_{\text{step}} \approx \frac{0.94\text{ GiB}}{50\text{ GiB/s}} + \frac{3.57\text{ GiB}}{700\text{ GiB/s}} = 0.0188\text{ s} + 0.0051\text{ s} = 0.0239\text{ s} \implies \approx 41.84\text{ tok/s}$$</p>
+
+<p>其中 0.94 GiB 除以 50 GiB/s 贡献了 78.7% 的延迟。若把 CPU 侧路由专家压成 MXFP4，按 OCP Microscaling 规范每 32 个 4-bit 值共用 1 个 8-bit UE8M0 缩放因子，每值真实载荷为 $(32 \times 4 + 8) / 32 = 4.25\text{ bits}$。</p>
+
+<p>这对应单步载荷 $0.94 \times 4.25 / 8 = 0.4994\text{ GiB}$，在假设带宽下估算耗时 15.09 ms（66.28 tok/s），位宽对照见《<a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh">端侧 MoE 解剖</a>》。</p>
+
+<p>开启投机解码前，必须先对照<strong>图 1(b)</strong> 核算均匀抽取的额外读取代价，完整 3-draft 推导见《<a href="../chained-mtp-lossless-speculative-decoding/?lang=zh">链式 MTP 与端侧投机解码</a>》。Dense 模型校验 4 个位置只需读 1 次权重；而在 256 专家、Top-8 MoE 上，同时评估 4 个校验位且独立均匀抽取时，期望独立专家数为：</p>
+
+<p>$$\mathbb{E}[\text{独立命中专家数}] = 256 \times \left[1 - \left(1 - \frac{8}{256}\right)^4\right] \approx 30.531\text{ 个不同专家}$$</p>
+
+<p>2 个校验位需读 15.75 个不同专家（42.11 ms），4 个校验位要读 30.531 个不同专家（3.59 GiB，即 3.82× 单步专家载荷），单步估算延迟涨至 76.85 ms（3.22×）。</p>
+
+<p>按平均每轮吐出 2.5 个词元计算，裸 8-bit 有效生成吞吐从 41.84 tok/s 跌至 32.53 tok/s（-22%）；即便满接受吐出全额 4 词，吞吐也只有 52.05 tok/s，仍低于不靠投机的 MXFP4（66.28 tok/s）。</p>
+
+<h3 id="zh-s3-2">3.2 故意偏斜卸载、四条部署原则与端侧 TTT 分界<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
+
+<p>切勿把均匀估算当成一条放之四海而皆准的 $\text{draft\_length} \le 2$ 普遍规律。实际吞吐还取决于相邻词元路由相关性、热点常驻率、传输路径与草稿耗时。直接反例是：只要 4 个校验位路由到完全相同的 8 个专家，去重后只读 8 个而非 30.531 个，多步投机反而显著提速。</p>
+
+<p>由此引出与集群均衡相反的端侧思路——<strong>为了卸载而故意制造负载不均衡</strong>。集群 EP 用 EPLB 拉平流量防止拖尾；单机 VRAM + DDR5 下，均匀分布反而是最坏情况。如果负载能让约 90% 的词元集中命中约 20% 的热点专家，就能把这 20% 永久钉在 VRAM 中，冷专家留给 DDR5。</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>端侧估算配方（假设分立读带宽）</th><th>块格式元数据与每步 CPU 读载荷</th><th>假设 50 GiB/s CPU 读</th><th>假设 700 GiB/s GPU 读</th><th>估算单步延迟 / 吞吐</th></tr></thead>
+    <tbody>
+      <tr><td><strong>裸 8-bit CPU 分担（1 校验位）</strong></td><td>8.0 b/val，0.940 GiB（8 个专家）</td><td>18.80 ms（78.7%）</td><td>5.10 ms（21.3%）</td><td>23.90 ms / 41.84 tok/s</td></tr>
+      <tr><td><strong>MXFP4 4-bit CPU 分担（1 校验位）</strong></td><td>32×4b + 8b UE8M0 = 4.25 b/val，0.4994 GiB</td><td>9.99 ms</td><td>5.10 ms</td><td>15.09 ms / 66.28 tok/s</td></tr>
+      <tr><td><strong>裸 8-bit + 均匀假设 4 校验位</strong></td><td>8.0 b/val，3.587 GiB（30.531 独立专家）</td><td>71.75 ms</td><td>5.10 ms</td><td>76.85 ms（2.5 词/轮为 32.53 tok/s；同路由仅 8 专家）</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>混合卸载部署建议守住四条工程原则：</p>
+
+<ol>
+  <li><strong>先实测相邻草稿重叠率与热区集中度</strong>：均匀路由则收紧校验位，强局部重叠或 90%/20% 热区常驻 VRAM 则放宽草稿步长。</li>
+  <li><strong>锁定 NUMA 与页缓冲</strong>：用 <code>numactl</code> 对齐跨插槽亲和性与 <code>cudaHostAlloc</code> 锁页 Staging 缓冲，防缺页中断抖动。</li>
+  <li><strong>极限内存启用三级流式</strong>：如 <code>colibri</code> 在约 25 GB 主机内存内流式运行 4-bit 千亿模型并配合自动前缀缓存。</li>
+  <li><strong>多卡混合按需开 <code>-dcp</code></strong>：同时启用 TP 与 DeepEP 时，用 <code>-dcp</code> 减少 MLA 潜向量镜像。</li>
+</ol>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>为什么“超大静态参数卸载”其实利好云端，而“全参数 TTT”才真正利好端侧？</strong></p>
+  <p>静态参数容量天然偏向云端：云端靠 batch ≥ 200 并发就能把一份常驻 HBM 权重的每用户成本摊薄 200 倍，而主机 SSD/DDR5 每 GB 价格远没有比 HBM 便宜 200 倍。</p>
+</div>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p>真正无法被跨用户均摊的，是针对个人代码仓库的全参数测试时训练；关于 Repo-level Full-Param TTT，详见《<a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh">TTT 损失几何</a>》，这种状态与算力绑定单人的负载才是端侧的真正主场。</p>
+</div>
+
+<hr>
+
+<h2 id="zh-s4">4. 代码验证：两级负载几何瓦片占比与 E = 256 端侧抓取估算<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s4-1">4.1 可运行 Python 验证脚本<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
+
+<p>下面这段独立 Python 脚本验证两项核心计算：第一，在指定的两级负载分布（$192 \times 80 + 64 \times 16 = 16,384$ 次分发）下，核算 WGMMA $\text{tile}_m = 64$ 的几何有效槽位占比 57.1%，以及 $m = 16$ 在 $\text{tile}_m = 64$ 下 25.0%、在 $\text{CTA tile}_M = 128$ 下 12.5%。</p>
+
+<p>第二，按 Qwen3.6-35B-A3B（$E = 256$, Top-8）与假设分立读带宽（50 GiB/s CPU / 700 GiB/s GPU）计算均匀独立抽取在 1、2、4 个校验位下的专家去重与端侧估算延迟 23.90 至 76.85 ms、同路由 8 专家反例，以及 MXFP4 4.25 bits/val 估算（0.4994 GiB、15.09 ms、66.28 tok/s）：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">tile_eff</span>(toks, tile_m=<span class="tok-num">64</span>):
+    tiles = <span class="tok-bi">max</span>(<span class="tok-num">1</span>, <span class="tok-bi">math</span>.ceil(toks / tile_m))
+    <span class="tok-kw">return</span> toks / (tiles * tile_m)
+
+
+<span class="tok-com"># 1. Two-level load slot check (192*80 + 64*16 = 16384 dispatches)</span>
+warm_eff, tail_eff = tile_eff(<span class="tok-num">80</span>, <span class="tok-num">64</span>), tile_eff(<span class="tok-num">16</span>, <span class="tok-num">64</span>)
+cta128_tail = tile_eff(<span class="tok-num">16</span>, <span class="tok-num">128</span>)
+used_tok = <span class="tok-num">192</span> * <span class="tok-num">80</span> + <span class="tok-num">64</span> * <span class="tok-num">16</span>
+tot_slots = (<span class="tok-num">192</span> * <span class="tok-num">2</span> + <span class="tok-num">64</span> * <span class="tok-num">1</span>) * <span class="tok-num">64</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Tile slots: warm={warm_eff:.1%}, tail64={tail_eff:.1%}, &quot;</span>
+      f<span class="tok-str">&quot;tail128={cta128_tail:.1%}, sum={used_tok / tot_slots:.1%}&quot;</span>)
+
+<span class="tok-com"># 2. Qwen3.6-35B-A3B (E=256, Top-8) split CPU/GPU read estimates</span>
+E, K = <span class="tok-num">256</span>, <span class="tok-num">8</span>
+<span class="tok-kw">for</span> pos <span class="tok-kw">in</span> (<span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>):
+    uniq = E * (<span class="tok-num">1.0</span> - (<span class="tok-num">1.0</span> - K / E) ** pos)
+    lat_ms = (<span class="tok-num">0.94</span> * (uniq / K) / <span class="tok-num">50.0</span> + <span class="tok-num">3.57</span> / <span class="tok-num">700.0</span>) * <span class="tok-num">1000.0</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;8b uniform pos={pos}: uniq={uniq:.3f}, &quot;</span>
+          f<span class="tok-str">&quot;step={lat_ms:.2f}ms&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Identical-route pos=4: uniq={K:.1f}, &quot;</span>
+      f<span class="tok-str">&quot;step={(0.94 / 50.0 + 3.57 / 700.0) * 1000.0:.2f}ms&quot;</span>)
+mx_gib = <span class="tok-num">0.94</span> * (<span class="tok-num">4.25</span> / <span class="tok-num">8.0</span>)
+mx_ms = (mx_gib / <span class="tok-num">50.0</span> + <span class="tok-num">3.57</span> / <span class="tok-num">700.0</span>) * <span class="tok-num">1000.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;MXFP4 (4.25b/val) pos=1: {mx_gib:.4f} GiB, &quot;</span>
+      f<span class="tok-str">&quot;{mx_ms:.2f}ms, {1000.0 / mx_ms:.2f} tok/s&quot;</span>)</code></pre>
+</div>
+
+<p><strong>全篇收口</strong>：细粒度 MoE 能否跑出高吞吐，取决于能否同时理顺搬运与对齐。多机分布式在 Attention 开 TP &gt; 1 配 EP 时补齐 Megatron-SP，并参考 DeepSeek-V3 汇报的 TP4/SP + DP80 + EP320 配置与可选 <code>-dcp</code>。</p>
+
+<p>单卡高并发应把无损序列打包、SonicMoE 融合重算（<strong>图 2–4</strong>，较 ScatterMoE 达 1.825×）与改变训练语义的 Token Rounding（+1.16×）区分清楚；端侧卸载则借助真实 4.25 b/val MXFP4 与热点常驻规避均匀拉取陷阱（<strong>图 1</strong>）。</p>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Wentao Guo et al. (Dao AI Lab), <em>SonicMoE: Accelerating MoE with IO and Tile-aware Optimizations</em>, <a href="https://arxiv.org/abs/2512.14080" target="_blank" rel="noopener">arXiv:2512.14080</a> (2025).</li>
+  <li>DeepSeek-AI, <em>DeepSeek-V3 Technical Report (TP/EP Decoding Layout &amp; MLA Ratio)</em>, <a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a> (2024).</li>
+  <li>Trevor Gale et al., <em>MegaBlocks</em> (<a href="https://arxiv.org/abs/2211.15841" target="_blank" rel="noopener">arXiv:2211.15841</a>); Shawn Tan et al., <em>ScatterMoE</em> (<a href="https://arxiv.org/abs/2403.08245" target="_blank" rel="noopener">arXiv:2403.08245</a>); <a href="https://cursor.com/blog/warp-decode" target="_blank" rel="noopener">Cursor Warp Decode</a> (2025–2026).</li>
+  <li><a href="https://github.com/JustVugg/colibri" target="_blank" rel="noopener">JustVugg/colibri</a> (<em>3-Tier VRAM/RAM/NVMe MoE Streaming Engine</em>) &amp; StepFun / Edge Serving Benchmarks (<em>CPU DDR5 Offload + Prefix Caching Analysis</em>, 2026).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>On paper, fine-grained sparse Mixture-of-Experts (MoE) looks hard to beat: a 30B–35B model fires only 2B–3B active weights per token, so both cloud GPUs and desktop workstations ought to fly. Yet in production serving engines, practitioners keep hitting the opposite outcome: active FLOPs drop by 5x relative to dense baselines, while Model FLOPs Utilization (MFU) and hardware Speed-of-Light (SOL) slide backward.</p>
+
+<p>On an edge 16 GB GPU paired with 32 GB DDR5 running a 256-expert, Top-8 checkpoint like Qwen3.6-35B-A3B under hypothetical split 50 GiB/s CPU and 700 GiB/s GPU read bandwidths, uniform independent routing across 4 verifier positions raises estimated step latency 3.22x from 23.90 to 76.85 ms. That drops estimated throughput to 32.53 tok/s at 2.5 emitted tokens per round.</p>
+
+<p>The root cause hides in tensor movement and tile geometry rather than routing math: how layer vs. per-expert batches scale, why omitting Sequence Parallelism (SP) doubles traffic when Tensor Parallelism (TP) exceeds 1, how Hopper's 64-row WGMMA instruction collides with 128-row CTA tiles, and how Coupon Collector expert draws interact with MXFP4 metadata on edge DDR5.</p>
+
+<hr>
+
+<h2 id="en-s1">1. Layer-Level Batch Sizes vs. Per-Expert Loads and Sharding Rules<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Beginners inspecting MoE Roofline math often pause immediately: <em>"If autoregressive decoding emits 1 new token per step, why doesn't every expert GEMM run with $m = 1$?"</em></p>
+
+<p>The answer is that watching an interactive chat emit one token at a time only shows the last of four distinct regimes. Across training and serving, the batch size arriving at an MoE layer spans six orders of magnitude:</p>
+
+<ol>
+  <li><strong>Cluster Pretraining ($m$ in the hundreds of thousands to millions)</strong>: Why does training skip waiting token-by-token? Because <strong>the entire ground-truth corpus is already sitting complete on disk</strong>. A training step packs something like <code>1024</code> sequences × <code>4096</code> tokens = <code>4.19M</code> tokens into the network in a single parallel shot under a causal mask (which hides future tokens from attention without forcing sequential execution). By the time activations reach an MoE layer, the router faces all unique tokens in the local EP microbatch simultaneously.</li>
+  <li><strong>Long-Context Prefill <span class="math-paren">($m \approx 10{,}000$)</span></strong>: When you paste a 10,000-token paper and hit enter, the engine must process the entire prompt before emitting the first output token. Because all prompt tokens are known upfront, the GPU evaluates all <code>m = 10,000</code> tokens in parallel.</li>
+  <li><strong>Cloud Batch Decode ($m \approx 500$, continuous carpooling)</strong>: Even during autoregressive decoding, a cloud endpoint often serves 500 concurrent users within the same millisecond. Each user contributes only 1 new token, yet the scheduler packs those 500 single-token requests together into one layer batch—so the MoE router still receives <code>m = 500</code> tokens at once before dispersing them across $E$ experts.</li>
+  <li><strong>Local Workstation Single-User Decode <span class="math-paren">($m = 1$)</span></strong>: Only when you chat offline on a local MacBook or desktop GPU does a single step truly pass <code>m = 1</code> token through the network. Precisely because there is no cross-user carpooling or million-token parallel influx, local single-user decode never suffers multi-GPU EP traffic jams and instead hits HBM or DDR5 read bandwidth directly.</li>
+</ol>
+
+<p>Engineers also have to separate <strong>layer-level token batch sizes $m$</strong> from <strong>per-expert local token counts $m_e$ after Top-$K$ routing and Expert Parallelism (EP) sharding</strong>. A large global batch does not guarantee every tail expert GEMM is compute-bound; see <a href="../dynamic-compute-roofline-scheduling/">Why Skipping Layers Rarely Speeds Up GPU Inference</a> for the full Roofline ridge thresholds.</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Execution Regime</th><th>Tokens Reaching the Layer</th><th>Per-Expert $m_e$ &amp; Hardware Regime</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Cluster Pretraining</strong></td><td>Unique tokens in EP microbatch</td><td>Out of ~4.19M global optimizer batch; hot experts saturate while tail experts underfill tiles</td></tr>
+      <tr><td><strong>Long-Context Prefill</strong></td><td>~10K</td><td>Entire prompt processed in parallel; skewed tail experts still depend on shard factor</td></tr>
+      <tr><td><strong>Cloud Batch Decode</strong></td><td>~500 (continuous carpooling)</td><td>500 unrelated requests share one layer batch before dispersing across $E$ experts</td></tr>
+      <tr><td><strong>Local Workstation (B=1)</strong></td><td>1 token (or small draft window)</td><td>No cross-user batching; per-expert $m_e \le 1$, strictly bottlenecked by HBM or DDR5</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="en-s1-1">1.1 Pair EP With Megatron-SP Whenever Attention Uses TP &gt; 1<a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p>Suppose two ranks (GPU 0 and GPU 1) run Attention with TP = 2 while omitting SP. At TP = 1, no replicated TP output enters the dispatcher, so this duplication occurs strictly when TP &gt; 1.</p>
+
+<p>The <code>All-Reduce</code> exiting Attention leaves identical $[T, d]$ activation replicas on both GPUs. Routing directly into EP = 2 dispatches $T$ duplicate copies from each rank and inflates <code>All-to-All</code> network traffic by 2x silently.</p>
+
+<p>Replacing that <code>All-Reduce</code> with Megatron-SP's <code>Reduce-Scatter</code> splits tokens to $T / 2$ per GPU before the MoE router runs, restoring 1x network volume and halving static activation memory simultaneously.</p>
+
+<p>On a 2-GPU byte check with TP = 2, EP = 2, $T = 1024$, $d = 4096$, and BF16, full activation size is $8\text{ MiB}$. Without SP, both GPUs carry 8 MiB duplicates and create 16 MiB total dispatch-input payload; enabling SP restricts each rank to 512 tokens (4 MiB), dropping total dispatch payload to 8 MiB and cutting one-way wire traffic under top-1 half-remote routing from 8 MiB to 4 MiB.</p>
+
+<h3 id="en-s1-2">1.2 Keep Narrow Fine-Grained Experts Out of TP and DeepSeek-V3's Layout<a class="heading-anchor" href="#en-s1-2" aria-label="Copy section link">#</a></h3>
+
+<p>Fine-grained experts already squeeze intermediate width down to $d_{\text{ff}} = 1536\text{–}2048$. Even though $1536 / 4 = 384$ remains divisible by 16, 64, and 128, splitting narrow experts via TP hurts GEMM efficiency and adds intra-layer TP reduction overhead.</p>
+
+<p>Practitioners keep narrow routed experts intact inside high-bandwidth intra-node EP, and isolate FSDP <code>All-Gather</code> / <code>Reduce-Scatter</code> collectives onto dedicated NCCL communicators off EP's critical <code>All-to-All</code> RDMA queues.</p>
+
+<p>This parameter ratio explains DeepSeek-V3's reported decode configuration in Section 3.4.2, covering 61 layers at $d = 7168$ with 58 routed MoE layers holding $E = 256$ experts of width $d_{\text{ff}} = 2048$. Its minimum decode deployment spans 40 eight-GPU nodes (320 GPUs) running TP4 + SP and DP80 on Attention alongside EP320 on MoE, hosting 1 routed expert per GPU across 256 GPUs with remaining ranks holding shared and redundant experts.</p>
+
+<p>Each rank holds ~2.55B of routed weights versus ~3.546B of Multi-head Latent Attention (MLA) projection weights due to replicated <code>wq_a</code> and <code>wkv_a</code> matrices. Because MLA stores one shared latent KV head per token <span class="math-paren">($n_{\text{kv}} = 1$)</span>, mixing TP and DeepEP can also enable <code>-dcp</code> (Decode Context Parallelism) to reduce KV-cache replication across TP shards.</p>
+
+<hr>
+
+<h2 id="en-s2">2. Hopper WGMMA Padding and SonicMoE IO Co-Design<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Even with balanced network traffic, ultra-fine experts (256 to 1024 per layer) collide with Hopper's Tensor Core tile granularity. <strong>Hopper's asynchronous BF16 WGMMA instruction fixes instruction shape $M = 64$, while kernels often choose a 128-row CTA threadblock tile <span class="math-paren">($\text{CTA tile}_M = 128$)</span> for dual-warpgroup pipelining.</strong></p>
+
+<p>At $m = 16$ useful rows for a cold expert, the corresponding <strong>geometric zero-padding fractions</strong> are 75% (48/64 for $\text{tile}_m = 64$) and 87.5% (112/128 for $\text{CTA tile}_M = 128$). These are geometric slot fractions rather than measured Tensor Core cycle waste.</p>
+
+<h3 id="en-s2-1">2.1 Geometric Slot Fraction on a Two-Level Load (T=2048, Top-8, E=256)<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>Even when nominal mean load equals $(2048 \times 8) / 256 = 64$ tokens/expert, a specified <strong>two-level load distribution</strong> splitting $E = 256$ into 192 warm experts (80 tokens each) and 64 tail experts (16 tokens each, totaling 16,384 dispatches) exposes sharp geometric waste on 64-row tiles.</p>
+
+<p>Warm experts overflow one 64-row tile and reserve $2 \times 64 = 128$ padded rows (62.5% useful slots), whereas tail experts occupy $1 \times 64 = 64$ rows (25.0% useful slots on 64-row tiles and 12.5% under $\text{CTA tile}_M = 128$). Combined across the layer, only 57.1% of scheduled slots hold real tokens while 42.9% are zero-padded.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-wgmma-tile-padding-and-ddr5-offload/wgmma-tile-padding-and-sp.png" alt="Hopper WGMMA tile_m=64 vs. CTA tile_M=128 useful scheduled row slots (%) under small tokens-per-expert workloads (a) contrasted with uniform-draw estimates across 1 to 6 verifier positions for a 256-expert Top-8 checkpoint under hypothetical split 50 GiB/s CPU and 700 GiB/s GPU read bandwidths (b)." width="2750" height="981" style="aspect-ratio: 2750 / 981;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Hopper WGMMA tile_m=64 vs. CTA tile_M=128 useful scheduled row slots (%) under small tokens-per-expert workloads (a) contrasted with uniform-draw estimates across 1 to 6 verifier positions for a 256-expert Top-8 checkpoint under hypothetical split 50 GiB/s CPU and 700 GiB/s GPU read bandwidths (b).</figcaption>
+</figure>
+
+<p>Reading <strong>Figure 1</strong> clarifies both halves. <strong>Figure 1(a)</strong> contrasts useful scheduled row slots (%) for WGMMA $\text{tile}_m = 64$ (blue) against $\text{CTA tile}_M = 128$ (orange) across $m = 8 \dots 128$: at $m = 16$, useful slots fall to 25% on $\text{tile}_m = 64$ and 12.5% on $\text{CTA tile}_M = 128$, leaving 87.5% geometric zero-padding.</p>
+
+<p><strong>Figure 1(b)</strong> plots uniform-draw estimates across 1 to 6 verifier positions on 256 experts (Top-8) under hypothetical split 50 GiB/s CPU and 700 GiB/s GPU read bandwidths. A single position touches 8.0 experts (~24 ms), climbing to 15.8, 23.3, 30.5, 37.6, and 44.4 distinct experts and 42, 60, 77, 93, and 109 ms estimated latency across 2 to 6 verifier positions.</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">Derivation Note: DeepSeek-V3 Weights and T=2048 Slot Arithmetic</span></summary>
+  <div class="tb-details-body">
+<p><strong>1. DeepSeek-V3 Per-Rank Weights</strong>: Across 61 layers at $d = 7168$ with 58 routed MoE layers <span class="math-paren">($E = 256, d_{\text{ff}} = 2048$)</span>, no-replica EP = 256 places $7168 \times 2048 \times 3 \times 58 \approx 2.55\text{B}$ routed weights per rank (vs. 10.22B at EP = 64). Total MLA weights equal 11.4B; replicating <code>wq_a</code> and <code>wkv_a</code> across TP = 4 gives $61(15.139\text{M} + 171.966\text{M}/4) \approx 3.546\text{B}$ per rank.</p>
+<p><strong>2. Two-Level Slot Check ($T=2048$, Top-8, $E=256$)</strong>: $192 \times 80 + 64 \times 16 = 16,384$ real dispatches allocate $(192 \times 2 + 64 \times 1) \times 64 = 28,672$ slots under $\text{tile}_m = 64$, giving $16,384 / 28,672 = 57.1\%$ useful slots and 42.9% geometric zero-padding.</p>
+  </div>
+</details>
+
+<h3 id="en-s2-2">2.2 SonicMoE Recompute, Token Rounding, and Outer Sorted Packing<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-wgmma-tile-padding-and-ddr5-offload/sonicmoe2025-workflow.png" alt="Original figure (Guo et al., 2025, Fig. 3): SonicMoE executes fused forward grouped GEMMs saving compact pre-activation H (top left-to-right), then flows right-to-left during backward recomputing expanded intermediate activations A&#x27; on-chip (bottom) (arXiv:2512.14080)." width="1393" height="664" style="aspect-ratio: 1393 / 664;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: SonicMoE executes fused forward grouped GEMMs saving compact pre-activation H (top left-to-right), then flows right-to-left during backward recomputing expanded intermediate activations A' on-chip (bottom) (<a href="https://arxiv.org/abs/2512.14080" target="_blank" rel="noopener">arXiv:2512.14080</a>). (Source: Guo et al., 2025, Fig. 3)</figcaption>
+</figure>
+
+<p>Tracing <strong>Figure 2</strong> clarifies why Dao AI Lab's <strong>SonicMoE</strong> (<a href="https://arxiv.org/abs/2512.14080" target="_blank" rel="noopener">arXiv:2512.14080</a>) separates exact kernel/IO fusion from routing-modifying <strong>Token Rounding</strong>. Neither should be confused with lossless sequence-level Sorted Packing + <code>cu_seqlens</code>.</p>
+
+<p>First, fused Grouped-GEMM plus backward $A'$ recompute preserves exact routing semantics. SonicMoE skips a standalone input <code>gather</code> copy—still writing per-assignment $H$, $A$, and $Y$ across forward boundaries—and recomputes expanded $A'$ on-chip during backward.</p>
+
+<p>In <strong>Figure 3(a)</strong> below (paper Fig. 5(a), H100: $T=24576, d=1536, n=256, E=128, K=8$), this Top-$K$ co-design cuts forward time from 3.476 ms (Megatron), 2.255 ms (ScatterMoE), and 1.770 ms (DeepGEMM++) down to 1.237 ms. Backward drops from 4.678 ms (MoMoE), 3.968 ms (ScatterMoE), and 3.009 ms (DeepGEMM++) to 2.173 ms, yielding a <strong>1.825x</strong> combined speedup over ScatterMoE and 1.40x over DeepGEMM++. On B300 OLMoE-7B (<strong>Figure 3(b)</strong>), forward takes 2.941 ms with 1,242 TF/s on up-projection.</p>
+
+<p>Second, <strong>Token Rounding</strong> (Algorithm 4 &amp; §6.3.3) alters training semantics. It runs token-choice Top-$K$ routing, ranks candidates per expert by router score, and drops or adds token–expert pairs at the last $\text{tile}_m$ boundary so every expert hits an exact tile multiple—delivering an incremental <strong>~1.16x</strong> speedup with minimal quality drift (see <a href="../moe-routing-load-balancing-and-fp32-hygiene/">MoE Load Balancing Without Breaking Routing</a>).</p>
+
+<p><strong>However, moving SonicMoE to multi-GPU Expert Parallelism (EP) exposes a $K\times$ activation memory trap.</strong></p>
+
+<p>On a single GPU, SonicMoE avoids storing a permuted input copy and recomputes $A'$ on-chip during backward because the full unpermuted input $X$ still resides locally in VRAM. Once you turn on multi-GPU <strong>EP</strong>, <code>Dispatch All-to-All</code> sends each token to $K$ remote experts, inflating the system-wide permuted dispatched activation tensor $X$ by <strong>$K\times$</strong> (8x under Top-8). Because the receiving GPU does not hold the sender's unpermuted $X$, recomputing activations locally cannot eliminate that $K\times$ dispatched input needed for the backward up-projection weight gradient <span class="math-paren">($dW_1$)</span>, forcing a hard two-way trade-off:</p>
+
+<ul>
+  <li><strong>Cache the permuted dispatched $X$</strong>: retain the $K\times$-inflated tensor on the receiving rank, giving back much of SonicMoE's activation memory savings;</li>
+  <li><strong>Re-dispatch $X$ during backward</strong>: drop the dispatched input after forward and re-run an extra <code>All-to-All</code> of $X$ in backward alongside <code>dispatch dO</code> and <code>combine dX</code>, adding roughly <strong>+1/3 extra EP communication</strong>.</li>
+</ul>
+
+<p>That extra <code>re-dispatch X</code> pass is only palatable under tiny per-device microbatches (such as combined EP + FSDP) where backward communication is otherwise saturated and $K$ stays modest; at large $K$ or saturated interconnects, teams must cache permuted $X$ or shrink the routed dimension (see <a href="../distributed-training-frameworks-fsdp2-megatron-nccl/">Distributed Training Framework Pitfalls: FSDP2, Megatron, and NCCL Contention</a> for EP + FSDP memory and communicator isolation).</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/moe-wgmma-tile-padding-and-ddr5-offload/sonicmoe2025-breakdown.png" alt="Original figure (Guo et al., 2025, Fig. 5): Forward (left, green up proj / purple down proj / orange gather X / pink expert agg.) and backward (right, blue/olive act-proj, cyan/pink dW1/dW2, purple dSwiGLU/dS/A&#x27;, orange gather dO) time breakdown comparing SonicMoE against baselines—(a) top row: H100 7B MoE; (b) bottom row: B300 OLMoE-7B (arXiv:2512.14080)." width="1400" height="805" style="aspect-ratio: 1400 / 805;" loading="lazy" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Forward (left, green up proj / purple down proj / orange gather X / pink expert agg.) and backward (right, blue/olive act-proj, cyan/pink dW1/dW2, purple dSwiGLU/dS/A', orange gather dO) time breakdown comparing SonicMoE against baselines—(a) top row: H100 7B MoE; (b) bottom row: B300 OLMoE-7B (<a href="https://arxiv.org/abs/2512.14080" target="_blank" rel="noopener">arXiv:2512.14080</a>). (Source: Guo et al., 2025, Fig. 5)</figcaption>
+</figure>
+
+<p>Notice that Forward (left) and Backward (right) in <strong>Figure 3</strong> use separate color legends, with SonicMoE slashing the orange scatter-gather and expanded SwiGLU segments nearly in half. <strong>Figure 4</strong> summarizes the single-node concurrency and kernel stack, distinguishing lossless outer Sorted Packing from SonicMoE's 1.825x fusion win and separate +1.16x Token Rounding gain.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 268" role="img" aria-label="Left: Hopper WGMMA Active Row Utilization (m=8→12.5%); Right: DDR5 Offload Step Latency">
+      <defs>
+      <marker id="g8f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="g8f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="g8f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="g8f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="g8f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="244" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: Hopper WGMMA Active Row Utilization (m=8→12.5%); Right: DDR5 Offload Step Latency</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="196" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. WGMMA tile_m=64 vs. CTA=128 Active Rows (%)</text>
+
+      <line x1="42" y1="84" x2="62" y2="84" stroke="var(--tz-op-stroke)" stroke-width="2.4"/>
+      <text class="tz-op-text" x="66" y="88" font-size="9.5">tile_m=64 (m=16: 25%)</text>
+      <line x1="210" y1="84" x2="230" y2="84" stroke="var(--crimson)" stroke-width="2.2" stroke-dasharray="5 3"/>
+      <text class="tz-warn-text" x="234" y="88" font-size="9.5">CTA=128 (m=16: 12.5%)</text>
+
+      <line x1="70" y1="100" x2="70" y2="194" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="70" y1="194" x2="372" y2="194" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <text class="tz-mono" x="64" y="106" text-anchor="end" font-size="9.5">100%</text>
+      <text class="tz-mono" x="64" y="150" text-anchor="end" font-size="9.5">50%</text>
+      <text class="tz-mono" x="64" y="196" text-anchor="end" font-size="9.5">0%</text>
+      <text class="tz-mono" x="88.5" y="210" text-anchor="middle" font-size="9.5">8</text>
+      <text class="tz-mono" x="144.0" y="210" text-anchor="middle" font-size="9.5">32</text>
+      <text class="tz-mono" x="218.0" y="210" text-anchor="middle" font-size="9.5">64</text>
+      <text class="tz-mono" x="292.0" y="210" text-anchor="middle" font-size="9.5">96</text>
+      <text class="tz-mono" x="366.0" y="210" text-anchor="middle" font-size="9.5">128</text>
+
+      <polyline fill="none" stroke="var(--tz-op-stroke)" stroke-width="2.4" points="72.3,192.6 88.5,182.8 107.0,171.5 144.0,149.0 181.0,126.5 218.0,104.0 220.3,148.3 255.0,137.8 292.0,126.5 329.0,115.2 366.0,104.0"/>
+      <polyline fill="none" stroke="var(--crimson)" stroke-width="2.2" stroke-dasharray="5 3" points="72.3,193.3 88.5,188.4 107.0,182.8 144.0,171.5 218.0,149.0 292.0,126.5 366.0,104.0"/>
+      <circle cx="88.5" cy="182.8" r="3.8" fill="var(--tz-op-stroke)"/>
+      <text class="tz-mono" x="96.5" y="178.8" font-size="9.5">m=8: 12.5%</text>
+      <circle cx="255.0" cy="137.8" r="3.8" fill="var(--tz-op-stroke)"/>
+
+      <text class="tz-sub" x="208" y="232" text-anchor="middle" font-size="9.5">T=2048 57.1% · SonicMoE 1.825× (+Round 1.16×) · TP&gt;1+EP→SP</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="196" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. DDR5 Offload Step Latency (E=256 Top-8, 50/700)</text>
+
+      <line x1="422" y1="84" x2="440" y2="84" stroke="var(--crimson)" stroke-width="2.4"/>
+      <text class="tz-warn-text" x="444" y="88" font-size="9.5">Uniform draw (pos=4→30.5 exp)</text>
+      <line x1="606" y1="84" x2="624" y2="84" stroke="var(--tz-op-stroke)" stroke-width="2.2" stroke-dasharray="5 3"/>
+      <text class="tz-op-text" x="628" y="88" font-size="9.5">Identical/Pinned (8 exp)</text>
+
+      <line x1="456" y1="100" x2="456" y2="194" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <line x1="456" y1="194" x2="758" y2="194" stroke="var(--tz-edge-muted)" stroke-width="1.3"/>
+      <text class="tz-mono" x="450" y="106" text-anchor="end" font-size="9.5">115ms</text>
+      <text class="tz-mono" x="450" y="136.9" text-anchor="end" font-size="9.5">76.9</text>
+      <text class="tz-mono" x="450" y="196" text-anchor="end" font-size="9.5">0</text>
+      <text class="tz-mono" x="456.0" y="210" text-anchor="middle" font-size="9.5">p=1</text>
+      <text class="tz-mono" x="514.8" y="210" text-anchor="middle" font-size="9.5">2</text>
+      <text class="tz-mono" x="632.4" y="210" text-anchor="middle" font-size="9.5">4</text>
+      <text class="tz-mono" x="750.0" y="210" text-anchor="middle" font-size="9.5">6</text>
+
+      <line x1="456.0" y1="175.3" x2="750.0" y2="175.3" stroke="var(--tz-op-stroke)" stroke-width="2.2" stroke-dasharray="5 3"/>
+      <polyline fill="none" stroke="var(--crimson)" stroke-width="2.5" points="456.0,175.3 514.8,161.0 573.6,147.2 632.4,133.9 691.2,120.9 750.0,108.3"/>
+      <circle cx="456.0" cy="175.3" r="3.8" fill="var(--tz-op-stroke)"/>
+      <text class="tz-op-text" x="514.8" y="188.3" font-size="9.5">23.9ms (MXFP4: 15.1)</text>
+      <circle cx="632.4" cy="133.9" r="4.2" fill="var(--crimson)"/>
+      <text class="tz-warn-text" x="624.4" y="126.9" text-anchor="end" font-size="9.5" font-weight="600">76.85ms (3.22×)</text>
+
+      <text class="tz-sub" x="590" y="232" text-anchor="middle" font-size="9.5">pos=4: 76.85 ms (3.22×) · 2.5 tok/turn→32.5 tok/s (-22%)</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 4</strong>: Three-layer engineering map for fine-grained MoE: TP&gt;1 EP+SP (DS-V3 TP4/SP+DP80+EP320), slot padding vs. SonicMoE fusion (1.825× vs. ScatterMoE)/rounding, and E=256 hyp. 50 GiB/s CPU-read 4-verifier-pos offload.</figcaption>
+</figure>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Single-Node Kernel Line</th><th>Primary Bottleneck Attacked</th><th>Core Engineering Technique</th><th>Best Deployment Niche</th></tr></thead>
+    <tbody>
+      <tr><td><strong>SonicMoE</strong></td><td>Top-8 HBM activation bloat + WGMMA pad</td><td>Fused varlen Grouped-GEMM + backward $A'$ recompute + rounding</td><td>High-batch H100/B300 training &amp; prefill</td></tr>
+      <tr><td><strong>MegaBlocks / ScatterMoE</strong></td><td>Uneven routed gather/scatter overhead</td><td>Block-diagonal sparse indexing &amp; in-place pointer math</td><td>Portable mid-scale PyTorch training</td></tr>
+      <tr><td><strong>DeepGEMM / TileKernels</strong></td><td>Fragile hand-tuned SASS maintenance</td><td>JIT tile templates + fused FP8/NVFP4 quantization</td><td>Blackwell &amp; Hopper production inference</td></tr>
+      <tr><td><strong>Cursor Warp Decode</strong></td><td>Starved warp concurrency at small $B$</td><td>One warp per output neuron, lanes reducing inner product</td><td>Small-batch Blackwell decode (1.8x)</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>For cross-node traffic elimination, see <a href="../communication-avoiding-moe-gmoe-latentmoe/">How to Eliminate Cross-Node MoE All-to-All</a>; for full 4-stage cross-node serving (EPLB, LPLB, DeepEP, UltraEP), see <a href="../moe-expert-parallelism-deepep-eplb-and-sol/">Fine-Grained MoE Throughput Cliffs</a>.</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">Extended Note: Outer Sorted Packing and Cross-Node DeepEP/EPLB Bridge</span></summary>
+  <div class="tb-details-body">
+<p><strong>1. Outer Sorted Packing</strong>: Right-padding uneven microbatches like $[512, 128, 4096]$ to 4096 schedules 12,288 slots for 4,736 real tokens (38.5% occupancy, 61.5% waste). Packing tightly with <code>cu_seqlens = [0, 512, 640, 4736]</code> eliminates whitespace without altering causal masks or routing.</p>
+<p><strong>2. Cross-Node Bridge</strong>: Across nodes, <strong>EPLB</strong> places periodic hot expert replicas while <strong>LPLB</strong> runs a microsecond LP solver per dispatch to flatten bursts. <strong>DeepEP</strong> hides microbatch A's <code>Dispatch All-to-All</code> behind microbatch B's independent dense Attention and Shared FFN, though widening cross-node EP slows low-batch decode once dense compute drops under ~1 ms.</p>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="en-s3">3. Consumer 16 GB GPU + 32 GB DDR5 Split-Read Estimates and Skewed Offload<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Move down from clusters to a single workstation pairing 16 GB VRAM and 32 GB DDR5 running Qwen3.6-35B-A3B (256 routed experts, Top-8 active at $B = 1$). Streaming 0.94 GiB over PCIe 4.0 ×16 would take over 32 ms for PCIe alone, given its ~29.34 GiB/s max one-way rate vs. ~626 GiB/s local VRAM on an RTX 4070 Ti SUPER.</p>
+
+<p>Instead, the calculation below uses a <strong>hypothetical split local-read model</strong>: 50 GiB/s CPU DDR5 and 700 GiB/s GPU VRAM. Attention, Embedding, and Shared Expert (3.57 GiB BF16) sit resident on GPU, while CPU reads bare 8-bit routed experts at 8.0 bits/value (vs. 8.25 bits/value for MXFP8):</p>
+
+<p>$$t_{\text{step}} \approx \frac{0.94\text{ GiB}}{50\text{ GiB/s}} + \frac{3.57\text{ GiB}}{700\text{ GiB/s}} = 0.0188\text{ s} + 0.0051\text{ s} = 0.0239\text{ s} \implies \approx 41.84\text{ tok/s}$$</p>
+
+<h3 id="en-s3-1">3.1 MXFP4 Bit Accounting and the Uniform Speculative 3.22x Penalty<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<p>CPU DDR5 reads consume 78.7% of step time. Quantizing CPU-side experts to MXFP4 packs 32 four-bit elements with one shared 8-bit UE8M0 scale, giving $(32 \times 4 + 8) / 32 = 4.25\text{ bits/value}$ before alignment padding. That trims payload to $0.94 \times 4.25 / 8 = 0.4994\text{ GiB}$, yielding 15.09 ms and 66.28 tok/s under the same hypothetical bandwidths (see <a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/">Anatomy of an Edge Looped MoE</a>).</p>
+
+<p>Now evaluate speculative decoding across 4 verifier positions under an <strong>independent uniform draw estimate</strong> (<strong>Figure 1(b)</strong>; see <a href="../chained-mtp-lossless-speculative-decoding/">Chained MTP and Edge Speculative Decoding</a>). While dense models reuse weights once across 4 positions, uniform Top-8 draws across 256 experts touch:</p>
+
+<p>$$\mathbb{E}[\text{unique experts fetched}] = 256 \times \left[1 - \left(1 - \frac{8}{256}\right)^4\right] \approx 30.531\text{ distinct experts}$$</p>
+
+<p>Two uniform positions pull 15.75 unique experts (42.11 ms), and 4 verifier positions drag 30.531 distinct experts (3.59 GiB, or 3.82x single-step expert bytes), inflating estimated step latency 3.22x to <strong>76.85 ms</strong>. At 2.5 emitted tokens per round, bare 8-bit throughput falls 22% from 41.84 to <strong>32.53 tok/s</strong>—and even 100% acceptance (52.05 tok/s) trails unspeculated MXFP4 (66.28 tok/s).</p>
+
+<h3 id="en-s3-2">3.2 Imbalance-for-Offload, Guardrails, and Edge TTT<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<p>Do not mistake this uniform estimate for a universal $\text{draft\_length} \le 2$ rule. Notice the direct counterexample: identical routes across four positions touch only 8 distinct experts, matching 1-position read cost! Actual throughput depends on adjacent-token route overlap, hot-expert residency, transfer path, and draft generation cost.</p>
+
+<p>This flips cluster load-balancing wisdom into an <strong>imbalance-for-offload heuristic</strong>. While EP clusters use EPLB to flatten traffic, uniform routing is the worst case for VRAM + DDR5 offload; when ~90% of tokens hit ~20% hot experts, pinning that 20% in fast VRAM sharply raises hit rates.</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Split-Read Estimate (16GB GPU + 32GB DDR5)</th><th>Format Metadata &amp; CPU Bytes / Step</th><th>Hyp. 50 GiB/s CPU</th><th>Hyp. 700 GiB/s GPU</th><th>Estimated Step Latency / Speed</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Bare 8-bit CPU Read (1 pos)</strong></td><td>8.0 b/val, 0.940 GiB (8 experts)</td><td>18.80 ms (78.7%)</td><td>5.10 ms (21.3%)</td><td>23.90 ms / 41.84 tok/s</td></tr>
+      <tr><td><strong>MXFP4 4-bit CPU Read (1 pos)</strong></td><td>32×4b + 8b UE8M0 = 4.25 b/val, 0.4994 GiB</td><td>9.99 ms</td><td>5.10 ms</td><td>15.09 ms / 66.28 tok/s</td></tr>
+      <tr><td><strong>Bare 8-bit + Uniform 4 Verifier Pos</strong></td><td>8.0 b/val, 3.587 GiB (30.531 experts)</td><td>71.75 ms</td><td>5.10 ms</td><td>76.85 ms (32.53 tok/s @ 2.5 tok; identical routes = 8 experts)</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Edge practitioners follow four concrete guardrails when deploying hybrid CPU+GPU nodes:</p>
+
+<ol>
+  <li><strong>Profile cross-token expert overlap first</strong>: shorten drafts under uniform DDR5 routing, and expand draft length when local routes overlap or pin hot experts in VRAM.</li>
+  <li><strong>Enforce <code>numactl</code> affinity and <code>cudaHostAlloc</code> staging buffers</strong>: prevent minor page faults from injecting 10 ms latency spikes.</li>
+  <li><strong>Stream 100B+ checkpoints via <code>colibri</code>-style 3-tier VRAM/RAM/NVMe</strong>: pin hot weights in VRAM and pair cold prefetches with Automatic Prefix Caching.</li>
+  <li><strong>Pass <code>-dcp</code> with TP + DeepEP</strong>: reduce MLA latent KV replication across TP shards.</li>
+</ol>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>Why Cloud Wins Static Capacity While Edge Wins Full-Parameter TTT</strong></p>
+  <p>Static parameter capacity actually favors the cloud: clusters amortize resident HBM weights across batch ≥ 200 concurrent users, whereas host SSD/DDR5 is nowhere near 200x cheaper per GiB than HBM. What cannot be amortized across unrelated users is per-user weight mutation—specifically <strong>full-parameter repo-level Test-Time Training (TTT)</strong> (see <a href="../ttt-loss-geometry-cg-and-sram-wall/">Why Test-Time Training Can Improve Under Gradient Ascent</a>)—making personalized compute the genuine edge moat.</p>
+</div>
+
+<hr>
+
+<h2 id="en-s4">4. Executable Check: Geometric Tile Slots and E = 256 Offload Estimates<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s4-1">4.1 Runnable Python Verification<a class="heading-anchor" href="#en-s4-1" aria-label="Copy section link">#</a></h3>
+
+<p>The Python script below computes two checks: first, geometric useful slot fractions on the two-level load ($192 \times 80 + 64 \times 16 = 16,384$ dispatches), confirming 57.1% combined under $\text{tile}_m = 64$ and 12.5% under $\text{CTA tile}_M = 128$ at $m = 16$; second, Qwen3.6-35B-A3B ($E = 256$, Top-8) uniform-draw latency estimates (23.90 to 76.85 ms), the identical-route 8-expert counterexample, and MXFP4 (4.25 bits/val) at 0.4994 GiB, 15.09 ms, and 66.28 tok/s:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> <span class="tok-bi">math</span>
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">tile_eff</span>(toks, tile_m=<span class="tok-num">64</span>):
+    tiles = <span class="tok-bi">max</span>(<span class="tok-num">1</span>, <span class="tok-bi">math</span>.ceil(toks / tile_m))
+    <span class="tok-kw">return</span> toks / (tiles * tile_m)
+
+
+<span class="tok-com"># 1. Two-level load slot check (192*80 + 64*16 = 16384 dispatches)</span>
+warm_eff, tail_eff = tile_eff(<span class="tok-num">80</span>, <span class="tok-num">64</span>), tile_eff(<span class="tok-num">16</span>, <span class="tok-num">64</span>)
+cta128_tail = tile_eff(<span class="tok-num">16</span>, <span class="tok-num">128</span>)
+used_tok = <span class="tok-num">192</span> * <span class="tok-num">80</span> + <span class="tok-num">64</span> * <span class="tok-num">16</span>
+tot_slots = (<span class="tok-num">192</span> * <span class="tok-num">2</span> + <span class="tok-num">64</span> * <span class="tok-num">1</span>) * <span class="tok-num">64</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Tile slots: warm={warm_eff:.1%}, tail64={tail_eff:.1%}, &quot;</span>
+      f<span class="tok-str">&quot;tail128={cta128_tail:.1%}, sum={used_tok / tot_slots:.1%}&quot;</span>)
+
+<span class="tok-com"># 2. Qwen3.6-35B-A3B (E=256, Top-8) split CPU/GPU read estimates</span>
+E, K = <span class="tok-num">256</span>, <span class="tok-num">8</span>
+<span class="tok-kw">for</span> pos <span class="tok-kw">in</span> (<span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>):
+    uniq = E * (<span class="tok-num">1.0</span> - (<span class="tok-num">1.0</span> - K / E) ** pos)
+    lat_ms = (<span class="tok-num">0.94</span> * (uniq / K) / <span class="tok-num">50.0</span> + <span class="tok-num">3.57</span> / <span class="tok-num">700.0</span>) * <span class="tok-num">1000.0</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;8b uniform pos={pos}: uniq={uniq:.3f}, &quot;</span>
+          f<span class="tok-str">&quot;step={lat_ms:.2f}ms&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;Identical-route pos=4: uniq={K:.1f}, &quot;</span>
+      f<span class="tok-str">&quot;step={(0.94 / 50.0 + 3.57 / 700.0) * 1000.0:.2f}ms&quot;</span>)
+mx_gib = <span class="tok-num">0.94</span> * (<span class="tok-num">4.25</span> / <span class="tok-num">8.0</span>)
+mx_ms = (mx_gib / <span class="tok-num">50.0</span> + <span class="tok-num">3.57</span> / <span class="tok-num">700.0</span>) * <span class="tok-num">1000.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;MXFP4 (4.25b/val) pos=1: {mx_gib:.4f} GiB, &quot;</span>
+      f<span class="tok-str">&quot;{mx_ms:.2f}ms, {1000.0 / mx_ms:.2f} tok/s&quot;</span>)</code></pre>
+</div>
+
+<p><strong>Closing synthesis</strong>: Fast fine-grained MoE serving matches kernel layout to workload reality across distributed sharding, Hopper m64 WGMMA vs. 128-row CTA alignment (<strong>Figures 1–4</strong>), and split-read desktop offload. Standard cluster sharding pairs SP + EP when TP &gt; 1 and follows DeepSeek-V3's TP4/SP + DP80 + EP320 layout with optional <code>-dcp</code>. Separate lossless Sorted Packing and SonicMoE gather/recompute fusion (1.825x vs. ScatterMoE) from routing-modifying Token Rounding (+1.16x), account for full MXFP4 block metadata (4.25 bits/val), and size speculative drafts from measured route overlap rather than static rules.</p>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Wentao Guo et al. (Dao AI Lab), <em>SonicMoE: Accelerating MoE with IO and Tile-aware Optimizations</em>, <a href="https://arxiv.org/abs/2512.14080" target="_blank" rel="noopener">arXiv:2512.14080</a> (2025).</li>
+  <li>DeepSeek-AI, <em>DeepSeek-V3 Technical Report (TP/EP Decoding Layout &amp; MLA Ratio)</em>, <a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">arXiv:2412.19437</a> (2024).</li>
+  <li>Trevor Gale et al., <em>MegaBlocks: Efficient Sparse Training with Mixture-of-Experts</em>, <a href="https://arxiv.org/abs/2211.15841" target="_blank" rel="noopener">arXiv:2211.15841</a> (2022); Shawn Tan et al., <em>ScatterMoE: Implementation of Mixture-of-Experts with Linear Memory</em>, <a href="https://arxiv.org/abs/2403.08245" target="_blank" rel="noopener">arXiv:2403.08245</a> (2024); NVIDIA Megatron-Core, TileLang / TileKernels &amp; <a href="https://cursor.com/blog/warp-decode" target="_blank" rel="noopener">Cursor Warp Decode</a> (2025–2026).</li>
+  <li><a href="https://github.com/JustVugg/colibri" target="_blank" rel="noopener">JustVugg/colibri</a> (<em>3-Tier VRAM/RAM/NVMe MoE Streaming Engine</em>) &amp; StepFun / Edge Serving Benchmarks (<em>CPU DDR5 Offload + Prefix Caching Analysis</em>, 2026).</li>
+</ol>
+  </article>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026moewgmmatilepaddin,
+  title  = {{Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Padding, SonicMoE, and DDR5 Offload}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/moe-wgmma-tile-padding-and-ddr5-offload/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '细粒度 MoE 为什么在 GPU 上跑不满：WGMMA 瓦片填充、SonicMoE 与 DDR5 卸载', en: 'Why Fine-Grained MoEs Underutilize GPUs: Parallel Sharding, WGMMA Padding, SonicMoE, and DDR5 Offload' };
+    var pills = { zh: 'MoE 与路由', en: 'MoE & Routing' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=MoE%20%26%20Routing&lang=zh', en: '../../?cat=llm-arch&topic=MoE%20%26%20Routing' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,831 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <title>Beyond Triton: CuTe, Tile DSLs, FlashAttention-4 Pipelining, and Persistent Megakernel Walls · Feiyang Liu</title>
+  <meta name="description" content="Moving past Triton to CuTe, TileLang, and Gluon under H100 295 FLOP/B and 228 KiB/SM limits, FlashAttention-4 (1,613 TFLOP/s), and ClusterFusion/FlashFormer megakernels.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Beyond Triton: CuTe, Tile DSLs, FlashAttention-4 Pipelining, and Persistent Megakernel Walls">
+  <meta property="og:description" content="Moving past Triton to CuTe, TileLang, and Gluon under H100 295 FLOP/B and 228 KiB/SM limits, FlashAttention-4 (1,613 TFLOP/s), and ClusterFusion/FlashFormer megakernels.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/beyond-triton-fa4-and-persistent-megakernels/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/beyond-triton-fa4-and-persistent-megakernels.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-06T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="Megakernel">
+  <meta property="article:tag" content="FlashAttention">
+  <meta property="article:tag" content="CuTe">
+  <meta property="article:tag" content="TileLang">
+  <meta property="article:tag" content="Blackwell">
+  <meta property="article:tag" content="Hardware &amp; Compute">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Beyond Triton: CuTe, Tile DSLs, FlashAttention-4 Pipelining, and Persistent Megakernel Walls">
+  <meta name="twitter:description" content="Moving past Triton to CuTe, TileLang, and Gluon under H100 295 FLOP/B and 228 KiB/SM limits, FlashAttention-4 (1,613 TFLOP/s), and ClusterFusion/FlashFormer megakernels.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/beyond-triton-fa4-and-persistent-megakernels.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/beyond-triton-fa4-and-persistent-megakernels/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Beyond Triton: CuTe, Tile DSLs, FlashAttention-4 Pipelining, and Persistent Megakernel Walls", "alternativeHeadline": "走出 Triton 之后：CuTe 与 Tile DSL、FlashAttention-4 流水线与 Megakernel 硬壁", "description": "Why GPU kernel stacks are moving beyond Triton into CuTe, TileLang, and Gluon under Hopper's 295 FLOP/Byte ridge and 227 KiB/CTA SMEM cap, walking through FlashAttention-4's 1,613 TFLOP/s dual-Q UMMA (512 cyc) and MUFU.EX2 (1,024 cyc) interleaving on B200, and comparing published ClusterFusion DSMEM occupancy drops (132 to 112 SMs) against FlashFormer, MegaBake, and the 255-register wall.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/beyond-triton-fa4-and-persistent-megakernels/"}, "image": ["https://zaychikliu.github.io/assets/img/og/beyond-triton-fa4-and-persistent-megakernels.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Megakernel", "FlashAttention", "CuTe", "TileLang", "Blackwell"]}</script>
+</head>
+<body>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Hardware%20%26%20Compute">Hardware &amp; Compute</a></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Beyond Triton: CuTe, Tile DSLs, FlashAttention-4 Pipelining, and Persistent Megakernel Walls</h1>
+    <p class="post-meta" data-date-en="6 December 2026" data-date-zh="2026 年 12 月 6 日" data-updated-en="Updated Dec 7, 2026" data-updated-zh="更新于 2026 年 12 月 7 日" data-read-en="12 min read" data-read-zh="约 13 分钟"><time datetime="2026-12-06">6 December 2026</time> · Updated Dec 7, 2026 · 12 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Megakernel" data-tag="Megakernel">#Megakernel</a> <a class="post-tag-pill" href="../../?tag=FlashAttention" data-tag="FlashAttention">#FlashAttention</a> <a class="post-tag-pill" href="../../?tag=CuTe" data-tag="CuTe">#CuTe</a> <a class="post-tag-pill" href="../../?tag=TileLang" data-tag="TileLang">#TileLang</a> <a class="post-tag-pill" href="../../?tag=Blackwell" data-tag="Blackwell">#Blackwell</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>H100's 295 FLOP/B ridge and 228 KiB/SM (227 KiB/CTA) ceilings drive kernel stacks beyond Triton toward CuTe, TileLang, and Gluon.</li>
+      <li>FlashAttention-4 overlaps dual-Q 512-cycle UMMA phases with 1,024-cycle MUFU.EX2 polynomial math on B200, reaching 1,613 TFLOP/s (2.7x Triton).</li>
+      <li>ClusterFusion cuts SM-to-SM DSMEM latency to ~190 cycles at the cost of 132-&gt;112 SM idling (&gt;1.179x floor), while whole-model megakernels hit the 255-register cap.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>H100 295 FLOP/Byte 屋脊与 228 KiB/SM（227 KiB/CTA）硬上限推动算子生态迈出 Triton，走向显式掌控内存与同步的 CuTe、TileLang 与 Gluon。</li>
+      <li>FlashAttention-4 在 Blackwell B200 上将双 Q 瓦片 512 周期 UMMA 与 1,024 周期 MUFU.EX2 多项式近似交错排班，跑出 1,613 TFLOP/s（较 Triton 快 2.7×）。</li>
+      <li>ClusterFusion 借 Hopper DSMEM 把跨 SM 延迟压至 ~190 周期却使活跃 SM 从 132 跌至 ~112（等比保本需 &gt;1.179×），而全模型持久 Megakernel 受制于 255 寄存器硬壁。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 为什么算子生态正走出 Triton？显式瓦片 DSL 与访存真相</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 H100 的 227 KiB/CTA 预算与仅输入强度消元</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 CuTe tv_layout 合并访存与 TileLang / Gluon 定位</a></li>
+      <li class="toc-sub"><a href="#zh-s1-3">1.3 FlashAttention-4：Blackwell 上的 UMMA 与 MUFU.EX2 交错</a></li>
+      <li><a href="#zh-s2">2. Persistent Megakernel 硬壁：ClusterFusion 排班损益与寄存器极限</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 公开论文实测对照：FA4 流水线 vs. ClusterFusion DSMEM 占用</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 五类 Megakernel 架构与 255 寄存器硬壁</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 Megakernel 删除潮与 Kernel 生命周期管理三准则</a></li>
+      <li><a href="#zh-s3">3. 代码验证：SMEM 预算、DSMEM 保本线与 FA4 周期重叠</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Beyond Triton: Explicit-Tile DSLs and Memory Coalescing</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 H100 227 KiB/CTA SMEM Budget and Input-Only Intensity</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 CuTe tv_layout Coalescing, TileLang, and Gluon</a></li>
+      <li class="toc-sub"><a href="#en-s1-3">1.3 FlashAttention-4: Overlapping 512-Cycle UMMA With 1,024-Cycle MUFU.EX2</a></li>
+      <li><a href="#en-s2">2. Persistent Megakernel Walls: ClusterFusion, MegaBake, and 255 Registers</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Published Paper Measurements: FA4 Cycles vs. ClusterFusion Occupancy</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Five Megakernel Families and the 255-Register Wall</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 The Megakernel Deletion Backlash and Kernel Lifecycle Rules</a></li>
+      <li><a href="#en-s3">3. Analytical Check: SMEM Budgets, DSMEM Break-Even, and FA4 Overlap</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 为什么算子生态正走出 Triton？显式瓦片 DSL 与访存真相</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 H100 的 227 KiB/CTA 预算与仅输入强度消元</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 CuTe tv_layout 合并访存与 TileLang / Gluon 定位</a></li>
+      <li class="toc-sub"><a href="#zh-s1-3">1.3 FlashAttention-4：Blackwell 上的 UMMA 与 MUFU.EX2 交错</a></li>
+      <li><a href="#zh-s2">2. Persistent Megakernel 硬壁：ClusterFusion 排班损益与寄存器极限</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 公开论文实测对照：FA4 流水线 vs. ClusterFusion DSMEM 占用</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 五类 Megakernel 架构与 255 寄存器硬壁</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 Megakernel 删除潮与 Kernel 生命周期管理三准则</a></li>
+      <li><a href="#zh-s3">3. 代码验证：SMEM 预算、DSMEM 保本线与 FA4 周期重叠</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Beyond Triton: Explicit-Tile DSLs and Memory Coalescing</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 H100 227 KiB/CTA SMEM Budget and Input-Only Intensity</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 CuTe tv_layout Coalescing, TileLang, and Gluon</a></li>
+      <li class="toc-sub"><a href="#en-s1-3">1.3 FlashAttention-4: Overlapping 512-Cycle UMMA With 1,024-Cycle MUFU.EX2</a></li>
+      <li><a href="#en-s2">2. Persistent Megakernel Walls: ClusterFusion, MegaBake, and 255 Registers</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Published Paper Measurements: FA4 Cycles vs. ClusterFusion Occupancy</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Five Megakernel Families and the 255-Register Wall</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 The Megakernel Deletion Backlash and Kernel Lifecycle Rules</a></li>
+      <li><a href="#en-s3">3. Analytical Check: SMEM Budgets, DSMEM Break-Even, and FA4 Overlap</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>过去三年，Triton 凭借几十行 Python 就能写出接近 cuBLAS 速度的矩阵核函数，成了大模型基础设施工程师在高层原型与底层 PTX 之间的默认算子层。</p>
+
+<p>然而硬件一旦迈入 Hopper 与 Blackwell 时代，把调度黑盒全部交给传统自动编译器的做法撞上了两堵硬墙。Hopper 引入了多级异步张量内存加速器 TMA，专门负责在全局显存与片上共享内存 SMEM 之间异步搬运多维张量。</p>
+
+<p>Blackwell 则配备了每 SM 独占 256 KB 累加器与操作数存储的片上张量内存 TMEM。关于硬件细节，见《<a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh">GPU 微架构演进</a>》。</p>
+
+<p>在吞吐侧，通用编译器的自动启发式在 B200 上比硬件协同编排的 FlashAttention-4 慢了至多 2.7×；在调度侧，每层十几次零碎内核下发带来的 3–5 μs CPU 启动缝隙在低并发解码中反客为主。</p>
+
+<p>要看清下一代 GPU 算子栈的工程版图，必须把两条底层主线拆开算透：显式掌控共享内存与搬运布局的 <strong>CuTe / TileLang / Gluon 与 FlashAttention-4 流水线</strong>，以及试图消除启动税却受限于分布式共享内存与 255 寄存器的 <strong>Persistent Megakernel 硬壁</strong>。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 为什么算子生态正走出 Triton？显式瓦片 DSL 与访存真相<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>既然 Triton 已经能做自动融合，为什么一线算子研发还会转回 CuTe、TileLang 与 Gluon？答案藏在 Triton 为维持跨代可移植性而刻意隐藏的三层微架构控制里。</p>
+
+<p>第一是显式共享内存地址交错（XOR Swizzle），用来精确错开存储体编号、避开 SMEM Bank Conflict；第二是 TMA 异步多级描述符与细粒度屏障，提前把后面多拍才用到的张量搬进片上；第三是跨 Warp-Group 生产者与消费者专精，让少占寄存器的线程束专职搬运数据、其余线程束全速喂饱张量核心。</p>
+
+<p>在编译栈另一端，PyTorch 的 <code>torch.compile</code> 负优化案例也频频把研究者逼回显式算子层：一线实测中，一段比 PyTorch 原生快 8% 的自定义 L2-norm 在套上 <code>torch.compile</code> 后反而暴慢 <strong>3.6×</strong>；<code>torch.compile + FlexAttention</code> 跨版本升级标准 HuggingFace Qwen 模型频繁报错；而高阶自动微分（如 TTT 所需的二阶导数）更无法开箱即用，必须像 JAX 那样靠预定义 <code>(fwd, jvp)</code> 对或 FX AOT 图重写才能绕开编译黑盒。</p>
+
+<h3 id="zh-s1-1">1.1 H100 的 227 KiB/CTA 预算与仅输入强度消元<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p>在 NVIDIA H100 SXM 上，BF16 峰值算力为 989 TFLOPS，HBM3 带宽为 3.35 TB/s，算力/带宽屋脊拐点高达 $I_{\text{ridge}} \approx 295\text{ FLOP/Byte}$。单个协同线程阵列 CTA 可分配的共享内存上限为 227 KiB（每 SM 总计 228 KiB，保留 1 KiB）：</p>
+
+<p>$$M_{\text{smem}} = S(B_M B_K + B_K B_N)\, b_{\text{elem}} \le 227\text{ KiB/CTA}$$</p>
+
+<p>这里 $M_{\text{smem}}$ 是单个 CTA 的操作数分配量，$S$ 是异步多级流水线级数，$(B_M, B_N, B_K)$ 是瓦片边长，$b_{\text{elem}}$ 是单元素字节数（FP16/BF16 下为 2 B，累加器驻留寄存器或 TMEM）。</p>
+
+<p>计算单个瓦片的<strong>仅输入操作数算术强度</strong>时，矩阵乘执行 $2 B_M B_N B_K$ 次乘加，搬入两块输入瓦片共计 $2(B_M + B_N) B_K$ 字节，分子分母一除，常数 2 与内维边长 $B_K$ 同时消去：</p>
+
+<p>$$I_{\text{in}} = \frac{2 B_M B_N B_K}{(B_M B_K + B_K B_N)\, b_{\text{elem}}} = \frac{B_M B_N}{B_M + B_N}$$</p>
+
+<p>这个消元揭示了一条硬调优规律：单纯拉大 $B_K$ 只会等比例撑爆 $M_{\text{smem}}$，对仅输入计算强度毫无帮助；只有放大外维 $(B_M, B_N)$ 才能把 $I_{\text{in}}$ 推向屋脊，直到撞上 227 KiB/CTA 上限。当然，整核的 HBM Roofline 归属还取决于写回流量与跨 CTA 的 L2 缓存复用。</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>瓦片方案 $(B_M, B_N, B_K)$</th><th>仅输入强度 $I_{\text{in}}$</th><th>$S = 2$ SMEM</th><th>$S = 3$ SMEM</th><th>$S = 4$ SMEM</th><th>结论（对比 295 屋脊 &amp; 227 KiB/CTA 顶）</th></tr></thead>
+    <tbody>
+      <tr><td><strong>(128, 128, 64) 正方瓦片</strong></td><td>64.0 FLOP/B</td><td>64 KiB</td><td>96 KiB</td><td>128 KiB</td><td>片上宽松，但仅输入强度仅达屋脊两成</td></tr>
+      <tr><td><strong>(128, 256, 64) 非对称大砖</strong></td><td>85.3 FLOP/B</td><td>96 KiB</td><td>144 KiB</td><td>192 KiB（≤ 227）</td><td><strong>黄金甜点</strong>：塞进四级异步，余 35 KiB 留给屏障</td></tr>
+      <tr><td><strong>(256, 256, 64) 极端全占</strong></td><td>128.0 FLOP/B</td><td>128 KiB</td><td>192 KiB</td><td>256 KiB（超限）</td><td>$S=4$ 瞬间炸穿 227 KiB/CTA，降低流水与占用率</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="zh-s1-2">1.2 CuTe <code>tv_layout</code> 合并访存与 TileLang / Gluon 定位<a class="heading-anchor" href="#zh-s1-2" aria-label="复制小节链接">#</a></h3>
+
+<p>在显式可控 DSL 与底层手写优化之间，2025–2026 年的工程演进沉淀出两项核心认识。</p>
+
+<p>在工具链侧，TileLang 仅靠约 100 行 Python 即在 H100 上逼近 630 TFLOPS GEMM，并通过 PR #3666 落地轻量独立后端 <code>apache-tvm-tirx</code>，支撑 DeepSeek-V4 的 TileKernels 小算子生成。</p>
+
+<p>相关集群算子衔接参见《<a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh">细粒度 MoE 的吞吐悬崖</a>》；Gluon 则仅用约 50 行就把整层 Transformer 收敛为 3 次核发射，抹平 3–5 μs 启动空泡。</p>
+
+<p>同时，一线 CUDA 工程分析澄清了一个常被误解的向量化事实：决定访存速度的不是单条存储指令有多宽（<code>stg16</code> 还是 <code>stg256</code>），而是逻辑线程-数值映射 <code>tiledcopy</code> 的 <code>tv_layout</code> 是否满足合并访存。</p>
+
+<p>跑得最快的 cuBLAS 路径即便用窄指令 <code>stg16</code> 照样能跑出高带宽，例如 <code>nvjet</code> 的 BF16 <code>stg16</code> epilogue 在物理寄存器层面做了双缓冲，这是通用 <code>ptxas</code> 很难自己编排出来的精细结构。反过来，哪怕写了最宽的 <code>stg256</code> 指令，只要线程束地址布局分散在非对齐内存段上，实测带宽同样会显著掉坡。</p>
+
+<p>将主流算子 DSL 与模板库的工程取舍放在同一张表里，能避开“为了少写代码反而踩进编译器深坑”的误区：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>算子框架 / DSL</th><th>抽象层级与典型优势</th><th>实测高频陷阱与工程边界</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Triton</strong></td><td>块级自动调度、快速原型；<code>~5 µs</code> 核本身启动极快</td><td>Python + <code>torch</code> 分配器外层开销仍达 <strong>~100 µs</strong>（需用 <strong>TVM-FFI</strong> 压到 <strong>~1 µs</strong>）；笛卡尔积式 <code>autotune</code> 编译动辄 <strong>30 分钟</strong>且跨卡隐式越界（H20 vs H100）；原位指针未配 <code>reset_to_zero</code> 会静默踩脏；Blackwell 适配滞后</td></tr>
+      <tr><td><strong>CuTe-DSL</strong></td><td>与 <code>CuTe C++</code> API 基本 <strong>1:1 映射</strong>，前端保留 Python 灵活性</td><td>语法包装消不掉底层内核约 <strong>3,000 行</strong>的固有复杂度（<code>flat_divide</code>/<code>partition_S</code> 布局心智照旧）；MLIR 后端曾出现 <code>for</code> 循环对齐假设过强、忽略 <strong>tail masking</strong> 而发射越界 <code>ldg/ldgsts</code> 触发 <strong>IMA</strong> 崩溃的 Bug</td></tr>
+      <tr><td><strong>TileLang</strong></td><td>约 100 行 Python 跑出 ~630 TFLOPS H100 GEMM；支持 <strong>AMD HIP / CDNA4</strong> 与 <code>FlashQLA</code></td><td>底层下限取决于工程掌控力；核心试金石在于<strong>人类可读的生成 CUDA/HIP 源码</strong>，出问题时能直接检查设备端代码而非死盯黑盒 IR</td></tr>
+      <tr><td><strong>Helion</strong></td><td>PyTorch 原生风格瓦片 DSL，自带自动调优器</td><td>逐元素（elementwise）代码生成仍回落委托给 <strong>Torch Inductor</strong>，复杂融合受制于 Inductor 边界；长时间高压扫参存在过温降频或烧卡风险</td></tr>
+      <tr><td><strong>ThunderKittens</strong></td><td>Warp / Warpgroup 级 CUDA 模板，自动绑定 128B Swizzle 与 TMA</td><td>多 Warp 场景需手动切分 SMEM（如 4090 GEMM 从 122 调至 144 vs 手写 155 TFLOPS）；<strong>&gt;2 warpgroup</strong> 并行时曾暴露出共享态精度竞争（race）问题</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="zh-s1-3">1.3 FlashAttention-4：Blackwell 上的 UMMA 与 <code>MUFU.EX2</code> 交错<a class="heading-anchor" href="#zh-s1-3" aria-label="复制小节链接">#</a></h3>
+
+<p>在前沿算子侧，<strong>FlashAttention-4</strong>（FA4，<a href="https://arxiv.org/abs/2603.05451" target="_blank" rel="noopener">arXiv:2603.05451</a>）针对 Blackwell 的片内算力失衡给出了直接回应。Tensor Core 做一次 128-尺寸瓦片的 BF16 UMMA 矩阵乘只需 512 周期（8,192 FLOP/cycle），可一旁算 Softmax 指数 $e^x$ 的多功能超越单元 <code>MUFU.EX2</code> 吞吐只有 16 OP/cycle。</p>
+
+<p>算完同一块矩阵的 <code>MUFU.EX2</code> 需要 1,024 周期，直接饿死 Tensor Core 一半产能，前向 38%–60% 时间消耗在超越函数上。Tri Dao 团队先把每个 CTA 的输入拆成高半区 $Q_0^H$ 与低半区 $Q_0^L$ 两组任务交错上阵，再加入<strong>条件 Softmax 重缩放</strong>（跟踪行最大值变化幅度，将冗余输出重缩放砍掉约 10×）。</p>
+
+<p>此外，FA4 采用 <code>m + se</code> 格式把部分多项式 exp2 模拟卸载给常规 CUDA FP32 FMA 与 <code>MUFU.EX2</code> 并行，最终在 B200 上跑出峰值 1,613 TFLOP/s（71% 利用率），相比 cuDNN 9.13 最高快 1.3×、相比 Triton 最高快 2.7×。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-triton-fa4-and-persistent-megakernels/fa4-forward-pipeline.png" alt="原论文图（Zadouri et al., 2026, Fig. 1）：FlashAttention-4 在 Blackwell 上围绕高/低两组 Q 瓦片交错排布 512 周期 BF16 UMMA 矩阵乘与 1024 周期 MUFU.EX2 Softmax 流水线（arXiv:2603.05451）。" width="1970" height="1034" style="aspect-ratio: 1970 / 1034;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：FlashAttention-4 在 Blackwell 上围绕高/低两组 Q 瓦片交错排布 512 周期 BF16 UMMA 矩阵乘与 1024 周期 MUFU.EX2 Softmax 流水线（<a href="https://arxiv.org/abs/2603.05451" target="_blank" rel="noopener">arXiv:2603.05451</a>）。（原论文 Zadouri et al., 2026, Fig. 1）</figcaption>
+</figure>
+
+<p>顺着<strong>图 1</strong> 的真实电路时间轴细读：0..512 周期用 BF16 UMMA 算出高半区得分 $S_0^H$；512..1024 周期 Tensor Core 切去算低半区得分 $S_0^L$。</p>
+
+<p>同时 <code>MUFU.EX2</code> 启动 $P_0^H = \operatorname{softmax}(S_0^H)$（横跨 512..1536 共 1,024 周期），因此 1024..1536 周期 MMA 会出现一拍 512 周期等待气泡。</p>
+
+<p>等到第 1536 周期 $P_0^H$ 就绪后，Tensor Core 接连执行 $O_0^H = P_0^H V_0$（1536..2048）与下一轮 $S_1^H = Q_0^H K_1^\top$（2048..2560），期间与 <code>MUFU.EX2</code> 的 $P_0^L$ 完全重叠；自第 2560 周期起依次跑完 $O_0^L$ 与 $S_1^L$，进入稳态重叠。</p>
+
+<p>手写与调优这类 Blackwell / Hopper 底层流水线时，还必须盯紧四项高频 PTX/SASS 细节：</p>
+
+<ul>
+  <li><strong>用 <code>mufu.tanh</code> 替代昂贵的 <code>ex2/rcp</code> 序列</strong>：在 <code>SiTU</code> 等门控尾声中，Blackwell/Rubin 上的 <code>ex2/rcp</code> 组合吞吐极低，改用硬件近似指令 <code>mufu.tanh</code> 可显著降低超越管线拥堵；</li>
+  <li><strong>不要漏掉 <code>sts</code> 与 <code>tmastg</code> 之间的 <code>fence.view.async.s</code></strong>：在线性注意力与自定义块存储核中，最常见的静默损坏 Bug 就是写入 SMEM（<code>sts</code>）后直接发起异步 TMA 写回全局内存（<code>tmastg</code>），缺少 <code>fence.view.async.s</code> 视图栅栏导致硬件写出旧脏数据；</li>
+  <li><strong>热循环只维护 <code>m + se</code>，末尾一次性取对数转 <code>lse</code></strong>：注意力内循环为了省掉昂贵的 <code>MUFU</code> 对数/指数开销，优先用纯 FMA 维护最大值 $m$ 与指数和 $se$；仅在 Forward 尾声（供反向传播或上下文并行归约使用）才做一次 <code>log</code> 落盘 <code>lse</code>；</li>
+  <li><strong><code>ptxas</code> 对 SASS 的激进重写</strong>：Triton 甚至 PTX 都不是最终物理寄存器层，<code>ptxas</code> 有权大幅重排指令与寄存器。反过来，把计数逻辑 <code>a += (b &gt; c)</code> 改写为分支提示 <code>if (__builtin_expect(predicate, 0)) ++count</code>，曾在实测核中消除 <code>IMAD.MOV</code> 并砍掉约 <strong>10% SASS 指令</strong>而不增加寄存器溢出。</li>
+</ul>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 268" role="img" aria-label="左：FlashAttention-4 双 Q 异步流水 (512c UMMA vs 1024c EX2)；右：ClusterFusion &amp; 255 寄存器墙">
+      <defs>
+      <marker id="g5f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="g5f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="g5f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="g5f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="g5f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="244" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">左：FlashAttention-4 双 Q 异步流水 (512c UMMA vs 1024c EX2)；右：ClusterFusion &amp; 255 寄存器墙</text>
+
+      <rect class="tz-inner" x="24" y="48" width="380" height="196" rx="12"/>
+      <text class="tz-label" x="214" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. FA4 逐周期交错流水 (Cycle 0..3584)</text>
+
+      <text class="tz-mono" x="86" y="113" text-anchor="end" font-size="9.5" font-weight="600">UMMA 512c</text>
+      <rect x="92" y="94" width="40" height="30" rx="4" fill="var(--tz-op-stroke)" fill-opacity="0.32" stroke="var(--tz-op-stroke)" stroke-width="1.2"/><text x="112" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-op-ink)">S₀ᴴ</text><rect x="134" y="94" width="40" height="30" rx="4" fill="var(--tz-op-stroke)" fill-opacity="0.32" stroke="var(--tz-op-stroke)" stroke-width="1.2"/><text x="154" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-op-ink)">S₀ᴸ</text><rect x="176" y="94" width="40" height="30" rx="4" fill="var(--crimson)" fill-opacity="0.32" stroke="var(--crimson)" stroke-width="1.2"/><text x="196" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">STALL</text><rect x="218" y="94" width="40" height="30" rx="4" fill="var(--accent)" fill-opacity="0.32" stroke="var(--accent)" stroke-width="1.2"/><text x="238" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">O₀ᴴ</text><rect x="260" y="94" width="40" height="30" rx="4" fill="var(--tz-op-stroke)" fill-opacity="0.32" stroke="var(--tz-op-stroke)" stroke-width="1.2"/><text x="280" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-op-ink)">S₁ᴴ</text><rect x="302" y="94" width="40" height="30" rx="4" fill="var(--accent)" fill-opacity="0.32" stroke="var(--accent)" stroke-width="1.2"/><text x="322" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">O₀ᴸ</text><rect x="344" y="94" width="40" height="30" rx="4" fill="var(--tz-op-stroke)" fill-opacity="0.32" stroke="var(--tz-op-stroke)" stroke-width="1.2"/><text x="364" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-op-ink)">S₁ᴸ</text>
+      <text class="tz-mono" x="86" y="157" text-anchor="end" font-size="9.5" font-weight="600">EX2 1024c</text>
+      <rect class="tz-warn" x="134" y="138" width="82" height="30" rx="4"/><text class="tz-warn-text" x="175.0" y="157" text-anchor="middle" font-size="9.5" font-weight="600">P₀ᴴ Softmax</text><rect class="tz-warn" x="218" y="138" width="82" height="30" rx="4"/><text class="tz-warn-text" x="259.0" y="157" text-anchor="middle" font-size="9.5" font-weight="600">P₀ᴸ Softmax</text><rect class="tz-warn" x="302" y="138" width="82" height="30" rx="4"/><text class="tz-warn-text" x="343.0" y="157" text-anchor="middle" font-size="9.5" font-weight="600">P₁ᴴ Softmax</text>
+
+      <line x1="92" y1="180" x2="384" y2="180" stroke="var(--tz-edge-muted)" stroke-width="1.2"/>
+      <text class="tz-mono" x="92" y="194" text-anchor="middle" font-size="9.5">0</text>
+      <text class="tz-mono" x="176" y="194" text-anchor="middle" font-size="9.5">1024</text>
+      <text class="tz-mono" x="260" y="194" text-anchor="middle" font-size="9.5">2048</text>
+      <text class="tz-mono" x="344" y="194" text-anchor="middle" font-size="9.5">3072</text>
+
+      <text class="tz-sub" x="214" y="226" text-anchor="middle" font-size="9.5">B200: 1,613 TF (71%, 2.7× Triton) · (128,256,64) S=4: 192≤227 KiB</text>
+
+      <rect class="tz-inner" x="416" y="48" width="360" height="196" rx="12"/>
+      <text class="tz-label" x="596" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. ClusterFusion DSMEM/SM &amp; 255 寄存器墙</text>
+
+      <text class="tz-label" x="430" y="92" font-size="9.5" font-weight="600">DSMEM 延迟: ~190 vs &gt;470 cyc 全局</text>
+      <rect x="430" y="98" width="110" height="14" rx="3" fill="var(--tz-op-stroke)" fill-opacity="0.88"/>
+      <text class="tz-op-text" x="546" y="109" font-size="9.5">~190 cyc</text>
+      <rect x="430" y="116" width="270" height="14" rx="3" fill="var(--crimson)" fill-opacity="0.78"/>
+      <text class="tz-warn-text" x="706" y="127" font-size="9.5">&gt;470 cyc</text>
+
+      <text class="tz-label" x="430" y="152" font-size="9.5" font-weight="600">活跃 SM: 132→112 (15.15% 闲置 → 需 &gt;1.179×)</text>
+      <rect x="430" y="158" width="248" height="14" rx="3" fill="var(--accent)" fill-opacity="0.85"/>
+      <rect x="678" y="158" width="44" height="14" rx="3" fill="var(--crimson)" fill-opacity="0.45"/>
+
+      <rect class="tz-warn" x="430" y="184" width="332" height="48" rx="7"/>
+      <text class="tz-warn-text" x="596" y="203" text-anchor="middle" font-size="9.5" font-weight="600">255 寄存器墙 (R_mega ≥ max R_k + R_live → STL/LDL)</text>
+      <text class="tz-sub" x="596" y="222" text-anchor="middle" font-size="9.5">FlashFormer / MegaBake (2.09× SmolLM-135M 解码)</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 2</strong>：FlashAttention-4 双 Q 异步流水（512c UMMA 对 1,024c MUFU.EX2，B200 达 1,613 TFLOP/s，S=4 192≤227 KiB/CTA）、ClusterFusion DSMEM（~190 vs >470 cyc，活跃 SM 132→112 需 >1.179×）与 255 寄存器硬壁（FlashFormer / MegaBake 2.09×）。</figcaption>
+</figure>
+
+<p>把从 TileLang / Gluon、FA4 双 Q 流水到持久化 Megakernel 的整张分层机制图谱铺开（见<strong>图 2</strong>），能直观看出每一层究竟把硬件物理约束转化成了哪一道调度规则。</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">推导附注：FA4 反向 $\mathrm{sum}(dO \odot O)$ 代数化简与逐周期交错</span></summary>
+  <div class="tb-details-body">
+<p>反向计算分数梯度时，Softmax 雅可比矩阵要求计算 $dS_{ij} = P_{ij}(dP_{ij} - D_i)$，其中行标量 $D_i = \sum_j P_{ij} dP_{ij}$ 看似依赖巨大的 $O(T^2)$ 矩阵 $P_{ij}$。但代入 $dP_{ij} = dO_i \cdot V_j$ 并利用 $O_i = \sum_j P_{ij} V_j$，求和立刻塌缩为：</p>
+<p>$$D_i = \sum_j P_{ij} (dO_i \cdot V_j) = dO_i \cdot \left(\sum_j P_{ij} V_j\right) = \mathrm{sum}(dO_i \odot O_i)$$</p>
+<p>只需在片外线性扫一遍输出 $O$ 算出 $D_i$，反向核就能在不落盘 $P_{ij}$ 的前提下把总算力锁在 $2.5\times$<span class="math-paren">（$10 T^2 d$）</span>重算倍率内，避开退回 PyTorch autograd 重算的低效路径。</p>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="zh-s2">2. Persistent Megakernel 硬壁：ClusterFusion 排班损益与寄存器极限<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>既然把几个算子熔进一块大核这么有效，能不能把几十层 Transformer 焊进长期驻留 SM 的持久化超级内核（Persistent Megakernel），消除逐层写回 HBM 和每次 3–5 μs 的启动税？</p>
+
+<h3 id="zh-s2-1">2.1 公开论文实测对照：FA4 流水线 vs. ClusterFusion DSMEM 占用<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p>在决定是否上马 Megakernel 之前，先看清两篇主干论文<strong>公开实测报告</strong>的周期与占用账目（以下数值全部取自原论文发表实验，而非本地推断或模拟）：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>论文公开实测来源</th><th>硬件与基准对象</th><th>关键周期 / 吞吐实测</th><th>占用率 / 并行折损代价</th></tr></thead>
+    <tbody>
+      <tr><td><strong>FA4 (arXiv:2603.05451)</strong></td><td>B200 Forward (128 瓦片)</td><td>BF16 UMMA <strong>512 周期</strong> vs. <code>MUFU.EX2</code> <strong>1,024 周期</strong>；峰值 <strong>1,613 TFLOP/s</strong>（71% 利用率）</td><td>仅启动首拍有 512 周期等待气泡；双 Q 交错达稳态重叠（快于 Triton 至多 2.7×）</td></tr>
+      <tr><td><strong>ClusterFusion (arXiv:2508.18850)</strong></td><td>H100 (132 SM) Cluster=2..16</td><td>SM 间 DSMEM 读延迟 <strong>~190 周期</strong>（对比全局内存 <strong>&gt;470 周期</strong>）；跨配置均加速 <strong>1.61×</strong></td><td>Cluster=16 时带宽微跌至 <strong>2.90 vs. 2.96 TB/s</strong>；活跃 SM 从 <strong>132 跌至 ~112</strong>（闲置 <strong>15.15%</strong>）</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p><strong>ClusterFusion</strong> 用 Hopper 分布式共享内存 DSMEM 在单层内跨 SM 融合 QKV、Attention 与输出投影（并非全模型整图持久化），在 Llama2-7B 上相对四组基线取得 1.41×、1.39×、1.43×、2.03× 加速。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-triton-fa4-and-persistent-megakernels/clusterfusion-dsmem-active-sm.png" alt="原论文图（Luo et al., 2025, Fig. 5）：H100 上不同 Cluster 大小下的 DSMEM 延迟（~190 对 &gt;470 周期）、有效带宽（Cluster=16 时略低于全局内存）及活跃 SM 数量跌落（132 降至 ~112）（arXiv:2508.18850）。" width="1118" height="284" style="aspect-ratio: 1118 / 284;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 3</strong>：H100 上不同 Cluster 大小下的 DSMEM 延迟（~190 对 &gt;470 周期）、有效带宽（Cluster=16 时略低于全局内存）及活跃 SM 数量跌落（132 降至 ~112）（<a href="https://arxiv.org/abs/2508.18850" target="_blank" rel="noopener">arXiv:2508.18850</a>）。（原论文 Luo et al., 2025, Fig. 5）</figcaption>
+</figure>
+
+<p>然而<strong>图 3</strong> 中右两栏亮起了黄灯：当 Cluster 扩到 16 时，DSMEM 有效带宽微跌至略低于普通全局内存（2.90 vs. 2.96 TB/s）；在 132 个物理 SM 的 H100 上强制将 16 个 SM 锁成同进退的集群组，活跃 SM 数还会从 132 拉低到 120 乃至 ~112。</p>
+
+<p>按吞吐与活跃 SM 数成正比的简化模型估算，跨层融合带来的纯核加速比 $S_{\text{active}}$ 须越过 $132 / 112 \approx 1.179\times$ 才能填平 15.15% 的算力空档。</p>
+
+<h3 id="zh-s2-2">2.2 五类 Megakernel 架构与 255 寄存器硬壁<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>除了 ClusterFusion，业界围绕动态派单、DMA 权重预取与全图编译形成了五条并行分支：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>代表系统</th><th>核心调度与数据通路机制</th><th>公开实测收益</th><th>物理上限与失效边界</th></tr></thead>
+    <tbody>
+      <tr><td><strong>ClusterFusion</strong></td><td>Hopper DSMEM 跨 SM 融合单层 QKV + Attn + O</td><td>SM 间读 ~190 周期；跨配置均加速 1.61×</td><td>集群锁组致活跃 SM 132 降至 112（需 &gt; 1.179× 保本）</td></tr>
+      <tr><td><strong>BBK</strong></td><td>投机式动态 CTA / Warpgroup 派单 + 任务窃取</td><td>消除波尾等待，单卡 MFU 推过 60%+</td><td>中等并发下跨节点同步拉低利用率（U 型曲线）</td></tr>
+      <tr><td><strong>TileRT &amp; Muse Spark</strong></td><td>乘加尾部异步 DMA 预取下层权重 + DFlash V2</td><td>GLM-5.1 400 tok/s；Muse Spark 1,109 tok/s</td><td>受限于片上预取缓冲容量与 HBM 流式带宽</td></tr>
+      <tr><td><strong>Opus 5.5 &amp; Hanoi</strong></td><td>26 阶段全图 <code>grid barrier</code> 同步；3.6 万行 CUDA</td><td>Hanoi 将 TTFT 从 105 ms 压到 71 ms</td><td>极易撞破 255 寄存器墙触发 <code>ptxas OCG</code> 溢出</td></tr>
+      <tr><td><strong>FlashFormer &amp; MegaBake</strong></td><td><code>torch.export</code> + Latch / Event Tensor 合成巨核</td><td>MegaBake 在 SmolLM-135M 解码提速 2.09×</td><td>未覆盖算子形状下仍可能慢于 <code>torch.compile</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>横在全图持久化路线面前最冷酷的一堵墙是每线程 255 寄存器上限。靠全局原子栅栏串联整张计算图时，单一超级内核必须同时容下各阶段峰值寄存器与跨层活跃状态量 $R_{\text{mega}} \ge \max_k R_k + R_{\text{live}}$。</p>
+
+<p>Hopper 与 Blackwell 每线程物理寄存器最多只有 255 个 32-bit 槽位。一旦越线，<code>ptxas OCG</code> 就会悄悄插入 <code>STL / LDL</code> 指令，把溢出变量踢进实质落回片外 HBM 显存的 Local Memory，令延迟当场雪崩，最终仍逃不出 $\mathrm{TPS}_{\max} \le B_{\text{HBM}} / W_{\text{act}}$ 的总线屋顶。</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">扩展生态附注：FlashFormer / MegaBake 与自研 C++ 训推栈</span></summary>
+  <div class="tb-details-body">
+<p><strong>1. 编译器自动合成</strong>：FlashFormer（<a href="https://arxiv.org/abs/2505.22758" target="_blank" rel="noopener">arXiv:2505.22758</a>）探索低批量全模型融合边界；开源项目 MegaBake 直接作为 <code>torch.compile</code> 后端，通过 <code>torch.export</code> 捕获计算图并用 Latch / Event Tensor 在单核内同步依赖，在 SmolLM-135M 上相比启用 CUDA Graphs 的 Inductor 取得 2.09× 解码加速。</p>
+<p><strong>2. C++/CUDA 轻量训推一体栈</strong>：为了抹除 Python/PyTorch 隔层与训推日志概率漂移（详见《<a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh">RL 训推不一致与 Bitwise 确定性</a>》），部分团队用 AI 合成约 6,000 行 C++ 的 SimpleMegatron 或约 8.7k 行 C++/CUDA 训练器并跑通 GDN 算子（GDN 原理参见《<a href="../beyond-rope-nope-conv-kda/?lang=zh">拿掉 RoPE 之后</a>》），但快速原型仍离多节点稳健性与全量基准验证有距离。</p>
+  </div>
+</details>
+
+<h3 id="zh-s2-3">2.3 Megakernel 删除潮与 Kernel 生命周期管理三准则<a class="heading-anchor" href="#zh-s2-3" aria-label="复制小节链接">#</a></h3>
+
+<p>到了 2026 年底，围绕“是否把全模型塞进整图 Persistent Megakernel”爆发了明显的工程反思（例如 Dylan Lim 的《<em>Last Year We Built Megakernels. This Year We Deleted Them</em>》以及业界对 <code>bsz = 1</code> 专用巨核的批评）。核心反思有两点：第一，很多巨核基准只在 <strong><code>bsz = 1</code></strong>（如桌面端或单用户低延迟场景）显出收益，然而 <code>bsz &gt; 1</code> 原本拥有更充裕的计算-访存重叠空间，过度把整图焊进单个巨核反而锁死了调度灵活性。</p>
+
+<p>第二，<strong>CUDA Graph 配合 Hopper/Blackwell 硬件级的 Programmatic Dependent Launch（PDL）</strong>（允许后继内核在前驱内核尚未完全退出前提前启动预取与衔接），或引入 <strong>Event Tensor</strong> 显式同步原语，已经能用细粒度小核吃掉绝大部分启动税与尾波重叠，不必硬扛 255 寄存器壁垒与维护噩梦。</p>
+
+<ol>
+  <li><strong>算清 DSMEM 占用保本线</strong>：动手改写跨层 DSMEM 前先算净收益门槛 $S_{\text{active}} &gt; 1 / (1 - \alpha_{\text{idle}})$，例如 132 跌至 112 对应 15.15% 闲置，要求纯核提速至少跨过 1.179×；其余场景优先对比 <strong>CUDA Graph + PDL</strong>。</li>
+  <li><strong>全程盯防 255 寄存器墙</strong>：盯紧 <code>-maxrregcount</code> 与跨层活跃变量 $R_{\text{live}}$，一旦触发 <code>ptxas OCG</code> 溢出到 Local Memory，省下的几微秒 launch 开销会立刻被成倍回吐。</li>
+  <li><strong>把 Kernel 生命周期管理放在单点融合之前</strong>：固定形状的生产服务应走 <strong>Warmup / AOT 预编译</strong>（但严防参数组合在 CI 现场堵死），动态序列长度靠 <strong>Shape Bucketing 分桶 + JIT</strong> 兜底，并用<strong>精简离线裁剪配置与更好启发式（Heuristic）</strong>取代耗时半小时、结果还不确定的盲目 <code>autotune</code>。</li>
+</ol>
+
+<p>当底层开发把硬件边界固定进显式瓦片 DSL 与持久化约束后，下一步自然是交给自主 Kernel Agent 去搜索指令交错与寄存器分配；至于 AVO 如何超越人类手写内核以及如何防堵 KernelBench 四类作弊暗门，见《<a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh">自主 Kernel Agent 与 KernelBench 四类作弊审计</a>》。</p>
+
+<hr>
+
+<h2 id="zh-s3">3. 代码验证：SMEM 预算、DSMEM 保本线与 FA4 周期重叠<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>以下独立 Python 解析检验脚本不伪造任何实机 profiler 运行，而是直接核算三组硬件物理边界：H100 227 KiB/CTA 预算下三种瓦片的 $S=4$ 占用与仅输入计算强度。</p>
+
+<p>脚本同时校验 ClusterFusion 在 132 跌至 120 和 112 活跃 SM 下的等比保本门槛（1.100× 与 1.179×），以及 FA4 512 周期 UMMA 对 1,024 周期 <code>MUFU.EX2</code> 的双 Q 稳态重叠率：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-com"># 1. H100 SMEM capacity (227 KiB/CTA) and input-only intensity</span>
+tiles = [(<span class="tok-num">128</span>, <span class="tok-num">128</span>, <span class="tok-num">64</span>), (<span class="tok-num">128</span>, <span class="tok-num">256</span>, <span class="tok-num">64</span>), (<span class="tok-num">256</span>, <span class="tok-num">256</span>, <span class="tok-num">64</span>)]
+<span class="tok-kw">for</span> bm, bn, bk <span class="tok-kw">in</span> tiles:
+    i_in = (bm * bn) / (bm + bn)
+    smem_s4 = (<span class="tok-num">4</span> * (bm * bk + bk * bn) * <span class="tok-num">2</span>) / <span class="tok-num">1024.0</span>
+    fit = smem_s4 &lt;= <span class="tok-num">227.0</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Tile ({bm},{bn},{bk}): I_in={i_in:.1f}, &quot;</span>
+          f<span class="tok-str">&quot;S4={smem_s4:.0f} KiB, fits={fit}&quot;</span>)
+
+<span class="tok-com"># 2. ClusterFusion proportional-SM breakeven (132 total SMs)</span>
+sm_tot = <span class="tok-num">132</span>
+<span class="tok-kw">for</span> cl, sm_act <span class="tok-kw">in</span> [(<span class="tok-num">4</span>, <span class="tok-num">120</span>), (<span class="tok-num">16</span>, <span class="tok-num">112</span>)]:
+    idle = (sm_tot - sm_act) / sm_tot
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Cluster={cl} SM {sm_tot}-&gt;{sm_act}: &quot;</span>
+          f<span class="tok-str">&quot;idle={idle:.2%}, req &gt; {sm_tot / sm_act:.3f}x&quot;</span>)
+
+<span class="tok-com"># 3. FA4 128-tile UMMA (512 cyc) vs MUFU.EX2 (1024 cyc) cycle ratio</span>
+umma_cyc, mufu_cyc = <span class="tok-num">512</span>, <span class="tok-num">1024</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;FA4 single-Q MMA stall={mufu_cyc - umma_cyc} cyc; &quot;</span>
+      f<span class="tok-str">&quot;dual-Q steady overlap={2 * umma_cyc / mufu_cyc:.0%}&quot;</span>)</code></pre>
+</div>
+
+<p><strong>全篇收口</strong>：走出 Triton 并不意味着全员手写汇编，而是用 <strong>CuTe <code>tv_layout</code>、TileLang 与 Gluon</strong> 把共享内存交错、TMA 预取与 Warp 专精变成可编程原语（<strong>图 1–2</strong>），同时在 <strong>Persistent Megakernel</strong> 领域死守 DSMEM 活跃 SM 保本线（<strong>图 3</strong>）与 255 寄存器硬壁。</p>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Ted Zadouri, Markus Hoehnerbach, Jay Shah, Timmy Liu, Vijay Thakkar, and Tri Dao, <em>FlashAttention-4: Algorithm and Kernel Pipelining Co-Design for Asymmetric Hardware Scaling</em>, <a href="https://arxiv.org/abs/2603.05451" target="_blank" rel="noopener">arXiv:2603.05451</a> (2026).</li>
+  <li>Xinhao Luo, Zihan Liu, Jingwen Leng, Minyi Guo et al., <em>ClusterFusion: Expanding Operator Fusion Scope for LLM Inference via Cluster-Level Collective Primitive</em>, <a href="https://arxiv.org/abs/2508.18850" target="_blank" rel="noopener">arXiv:2508.18850</a> (2025).</li>
+  <li><em>FlashFormer: Whole-Model Persistent Kernel Design</em>, <a href="https://arxiv.org/abs/2505.22758" target="_blank" rel="noopener">arXiv:2505.22758</a> (2025); <a href="https://megabake.github.io/" target="_blank" rel="noopener">MegaBake: PyTorch-to-Megakernel Compiler</a> (2026).</li>
+  <li><a href="https://github.com/tile-ai/tilelang" target="_blank" rel="noopener">TileLang (tile-ai/tilelang)</a>; <a href="https://zhuanlan.zhihu.com/p/1968614000431458165" target="_blank" rel="noopener">Gluon Explicit-Control Guide</a>; NVIDIA <em>Hopper Tuning Guide</em>; BBK / TileRT (2025–2026).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>For three years, Triton served as the default productivity layer between eager PyTorch prototypes and raw PTX assembly. Yet scaling frontier models onto Hopper and Blackwell exposed two structural limits in automatic black-box scheduling.</p>
+
+<p>Hopper introduced the multi-stage Tensor Memory Accelerator (TMA), a hardware DMA engine moving multi-dimensional tiles asynchronously between HBM and Shared Memory (SMEM). Blackwell added 256 KB per SM of on-chip Tensor Memory (TMEM) dedicated to Tensor Core operands and accumulators (see <a href="../gpu-microarchitecture-hopper-blackwell-rubin/">GPU Microarchitecture Evolution</a>).</p>
+
+<p>Generic compiler heuristics trail hardware-orchestrated FlashAttention-4 by up to 2.7x on B200, while per-layer 3–5 μs launch gaps dominate low-batch decoding latency. Understanding the modern kernel stack requires examining two hardware-anchored layers: explicit-tile DSLs and warp-specialized pipelines (<strong>CuTe, TileLang, Gluon, and FA4</strong>), and the physical occupancy walls facing <strong>Persistent Megakernels</strong>.</p>
+
+<hr>
+
+<h2 id="en-s1">1. Beyond Triton: Explicit-Tile DSLs and Memory Coalescing<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Why did Hopper and Blackwell outgrow Triton's portable abstraction? Three microarchitectural levers are deliberately hidden by Triton to preserve cross-generation portability: explicit SMEM XOR swizzling to eliminate bank conflicts, phase-tracked asynchronous TMA barriers, and producer–consumer warp-group specialization separating data loaders from Tensor Core math warps.</p>
+
+<p>On the framework side, negative-optimization stories in <code>torch.compile</code> also drove teams back toward explicit kernels: in practitioner measurements, a custom L2-norm running 8% faster than eager PyTorch slowed down <strong>3.6×</strong> under <code>torch.compile</code>; <code>torch.compile</code> paired with FlexAttention repeatedly broke across PyTorch releases on standard HuggingFace Qwen models; and higher-order derivatives (needed for Test-Time Training) still cannot compile automatically without pre-registered <code>(fwd, jvp)</code> pairs or FX AOT graph rewrites.</p>
+
+<h3 id="en-s1-1">1.1 H100 227 KiB/CTA SMEM Budget and Input-Only Intensity<a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p>On H100 SXM (989 TFLOPS BF16 against 3.35 TB/s HBM3, giving a ridge intensity of $I_{\text{ridge}} \approx 295\text{ FLOP/Byte}$), operands staged across $S$ pipeline stages must fit inside Hopper's 227 KiB per-CTA limit out of 228 KiB per SM:</p>
+
+<p>$$M_{\text{smem}} = S(B_M B_K + B_K B_N)\, b_{\text{elem}} \le 227\text{ KiB/CTA}$$</p>
+
+<p>Here $(B_M, B_N, B_K)$ are the tile edges and $b_{\text{elem}} = 2\text{ B}$ for FP16/BF16 inputs, while accumulators stay in registers or TMEM. Dividing one tile's $2 B_M B_N B_K$ FLOPs by its $2(B_M + B_N) B_K$ input bytes cancels both the factor of 2 and $B_K$:</p>
+
+<p>$$I_{\text{in}} = \frac{2 B_M B_N B_K}{(B_M B_K + B_K B_N)\, b_{\text{elem}}} = \frac{B_M B_N}{B_M + B_N}$$</p>
+
+<p>Enlarging $B_K$ inflates SMEM usage linearly without raising input-only arithmetic intensity $I_{\text{in}}$; only enlarging $(B_M, B_N)$ pushes $I_{\text{in}}$ toward the ridge until $M_{\text{smem}}$ hits 227 KiB/CTA. Note that whole-kernel HBM roofline status also depends on output writes and cross-CTA L2 reuse.</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Tile $(B_M, B_N, B_K)$</th><th>Input Intensity $I_{\text{in}}$</th><th>$S = 2$ SMEM</th><th>$S = 3$ SMEM</th><th>$S = 4$ SMEM</th><th>Regime vs. 295 Ridge &amp; 227 KiB/CTA Cap</th></tr></thead>
+    <tbody>
+      <tr><td><strong>(128, 128, 64) Square</strong></td><td>64.0 FLOP/B</td><td>64 KiB</td><td>96 KiB</td><td>128 KiB</td><td>Generous SMEM margin; low input-only intensity</td></tr>
+      <tr><td><strong>(128, 256, 64) Asymmetric</strong></td><td>85.3 FLOP/B</td><td>96 KiB</td><td>144 KiB</td><td>192 KiB (≤ 227)</td><td><strong>Sweet spot</strong>: fits 4-stage TMA leaving 35 KiB for barriers</td></tr>
+      <tr><td><strong>(256, 256, 64) Oversized</strong></td><td>128.0 FLOP/B</td><td>128 KiB</td><td>192 KiB</td><td>256 KiB (Exceeds)</td><td>Breaks 227 KiB/CTA at $S=4$, forcing shallower pipelines</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="en-s1-2">1.2 CuTe <code>tv_layout</code> Coalescing, TileLang, and Gluon<a class="heading-anchor" href="#en-s1-2" aria-label="Copy section link">#</a></h3>
+
+<p>Between raw CUDA and automatic compilers, two 2025–2026 engineering insights shape production kernels. On the DSL front, TileLang reaches ~630 TFLOPS GEMM on H100 in roughly 100 lines of Python atop standalone <code>apache-tvm-tirx</code> (PR #3666) and powers DeepSeek-V4's TileKernels (see <a href="../moe-expert-parallelism-deepep-eplb-and-sol/">Fine-Grained MoE Throughput Cliffs</a>).</p>
+
+<p>Gluon compresses full Transformer blocks into 3 kernel launches in ~50 lines, neutralizing 3–5 μs driver launch gaps. At the PTX layer, CUDA profiling clarifies that memory throughput depends less on store vector width (<code>stg16</code> vs. <code>stg256</code>) than on whether <code>tiledcopy</code>'s logical <code>tv_layout</code> guarantees warp-coalesced memory transactions.</p>
+
+<p>Fast cuBLAS <code>nvjet</code> kernels achieve peak bandwidth even with narrow <code>stg16</code> stores because they pair coalesced <code>tv_layout</code> with physical-register double-buffering that generic <code>ptxas</code> rarely discovers alone. Conversely, wide <code>stg256</code> instructions stall whenever uncoalesced thread-value layouts fracture transactions.</p>
+
+<p>Comparing the five dominant kernel DSLs and template libraries exposes sharp practical traps behind their ergonomics:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Kernel DSL / Library</th><th>Strength &amp; Abstraction Layer</th><th>Production Traps &amp; Hard Boundaries</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Triton</strong></td><td>Fast block-level prototyping; kernel launch itself is ~5 µs</td><td>Python + <code>torch</code> allocator wrapper adds <strong>~100 µs</strong> unless swapped to <strong>TVM-FFI (~1 µs)</strong>; Cartesian <code>autotune</code> explodes to <strong>30-min compiles</strong>, triggers cross-chip silent errors (H20 vs. H100) or in-place buffer corruption without <code>reset_to_zero</code>; Blackwell lags behind</td></tr>
+      <tr><td><strong>CuTe-DSL</strong></td><td>Direct <strong>1:1 API parity with <code>CuTe C++</code></strong> in Python</td><td>Wrapping C++ syntax does not shrink a <strong>~3,000-line kernel</strong>'s inherent complexity (<code>flat_divide</code>/<code>partition_S</code> remains); its MLIR backend hit <strong>tail-masking / non-aligned <code>for</code>-loop lowering bugs</strong> that emit out-of-bounds <code>ldg</code>/<code>ldgsts</code> and trigger <strong>IMA</strong> crashes</td></tr>
+      <tr><td><strong>TileLang</strong></td><td>~100 lines of Python hitting ~630 TFLOPS H100 GEMM; supports <strong>AMD HIP / CDNA4</strong> and <code>FlashQLA</code></td><td>Lower-bound performance still depends on explicit scheduling; passes the <strong>readable-CUDA litmus test</strong> by emitting inspectable device code rather than opaque IR</td></tr>
+      <tr><td><strong>Helion</strong></td><td>PyTorch-native tile DSL with integrated autotuning</td><td>Elementwise codegen delegates back to <strong>Torch Inductor</strong>, inheriting Inductor boundaries; long high-power autotune sweeps risk thermal throttling or hardware damage</td></tr>
+      <tr><td><strong>ThunderKittens</strong></td><td>Warp/warpgroup CUDA templates wrapping 128B swizzle &amp; TMA</td><td>Multi-warp tasks require manual SMEM splitting (e.g. 4090 GEMM tuned 122 → 144 vs. 155 TFLOPS raw CUDA); <strong>&gt;2 warpgroups</strong> exposed shared-state precision races</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="en-s1-3">1.3 FlashAttention-4: Overlapping 512-Cycle UMMA With 1,024-Cycle <code>MUFU.EX2</code><a class="heading-anchor" href="#en-s1-3" aria-label="Copy section link">#</a></h3>
+
+<p>On Blackwell B200, <strong>FlashAttention-4</strong> (FA4, <a href="https://arxiv.org/abs/2603.05451" target="_blank" rel="noopener">arXiv:2603.05451</a>) directly confronts asymmetric hardware scaling. A 128-tile BF16 UMMA matrix multiply takes 512 cycles (8,192 FLOP/cycle), whereas Multi-Function Unit transcendental exp2 (<code>MUFU.EX2</code>) units emit just 16 OP/cycle and require 1,024 cycles per softmax tile—eating 38%–60% of forward runtime.</p>
+
+<p>FA4 splits each CTA into high <span class="math-paren">($Q_0^H$)</span> and low <span class="math-paren">($Q_0^L$)</span> query tiles so Tensor Core GEMMs overlap across units with <code>MUFU.EX2</code>. It adds <strong>conditional softmax rescaling</strong> (cutting redundant output rescalings ~10x) and emulates polynomial exp2 via <code>m + se</code> on FP32 ALUs, reaching <strong>1,613 TFLOP/s</strong> (71% utilization) on B200—up to 1.3x faster than cuDNN 9.13 and up to 2.7x faster than Triton.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-triton-fa4-and-persistent-megakernels/fa4-forward-pipeline.png" alt="Original figure (Zadouri et al., 2026, Fig. 1): FlashAttention-4 interleaves 512-cycle BF16 UMMA matrix operations against 1024-cycle MUFU.EX2 softmax stages across high and low Q tiles on Blackwell (arXiv:2603.05451)." width="1970" height="1034" style="aspect-ratio: 1970 / 1034;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: FlashAttention-4 interleaves 512-cycle BF16 UMMA matrix operations against 1024-cycle MUFU.EX2 softmax stages across high and low Q tiles on Blackwell (<a href="https://arxiv.org/abs/2603.05451" target="_blank" rel="noopener">arXiv:2603.05451</a>). (Source: Zadouri et al., 2026, Fig. 1)</figcaption>
+</figure>
+
+<p>Tracing <strong>Figure 1</strong> across SM 0..3 shows the exact cycle alignment. During cycles 0..512, Tensor Cores compute high-half scores $S_0^H$; during 512..1024, Tensor Cores compute low-half scores $S_0^L$ while <code>MUFU.EX2</code> begins $P_0^H = \operatorname{softmax}(S_0^H)$ across cycles 512..1536, leaving a single 512-cycle MMA bubble during 1024..1536.</p>
+
+<p>Once $P_0^H$ finishes at cycle 1536, Tensor Cores execute $O_0^H = P_0^H V_0$ (1536..2048) and $S_1^H = Q_0^H K_1^\top$ (2048..2560) completely overlapping $P_0^L$. From cycle 2560 onward, $O_0^L$ and $S_1^L$ sustain steady-state overlap.</p>
+
+<p>Four low-level PTX and SASS pitfalls routinely separate working prototypes from production Hopper/Blackwell kernels:</p>
+
+<ul>
+  <li><strong>Swapping slow <code>ex2/rcp</code> sequences for <code>mufu.tanh</code></strong>: In gated activation epilogues (such as <code>SiTU</code>) on Blackwell and Rubin, <code>ex2</code>/<code>rcp</code> chains bottleneck the SFU pipe, whereas <code>mufu.tanh</code> provides a far cheaper hardware approximation;</li>
+  <li><strong>Missing TMA <code>fence.view.async.s</code> between <code>sts</code> and <code>tmastg</code></strong>: A recurring manual-PTX/vibe-coding bug in custom kernels is storing to shared memory (<code>sts</code>) and launching an async TMA store to global memory (<code>tmastg</code>) without <code>fence.view.async.s</code>, silently writing stale SMEM data;</li>
+  <li><strong>Keeping hot loops in <code>m + se</code> rather than <code>lse</code></strong>: Maintain running maximum $m$ and sum-of-exponentials $se$ with pure FMA inside attention hot loops to spare <code>MUFU</code> pipes, converting to <code>lse</code> via a single epilogue <code>log</code> only when saving for backward or Context Parallelism reductions;</li>
+  <li><strong><code>ptxas</code> SASS rewriting (~10% instruction swing)</strong>: Neither Triton nor PTX represents physical registers—<code>ptxas</code> aggressively rewrites schedules and register pressure. Conversely, explicit hints such as rewriting <code>a += (b &gt; c)</code> as <code>if (__builtin_expect(predicate, 0)) ++count</code> eliminated <code>IMAD.MOV</code> and cut <strong>~10% of SASS instructions</strong> without adding spills in a measured case.</li>
+</ul>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 268" role="img" aria-label="Left: FA4 Async Warp-Group Timeline (512c UMMA vs. 1024c EX2); Right: Cluster &amp; 255-Reg">
+      <defs>
+      <marker id="g5f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="g5f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="g5f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="g5f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="g5f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="244" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.5" font-weight="600">Left: FA4 Async Warp-Group Timeline (512c UMMA vs. 1024c EX2); Right: Cluster &amp; 255-Reg</text>
+
+      <rect class="tz-inner" x="24" y="48" width="380" height="196" rx="12"/>
+      <text class="tz-label" x="214" y="68" text-anchor="middle" font-size="10.2" font-weight="600">1. FA4 Dual-Q Cycle Timeline (0..3584 cyc)</text>
+
+      <text class="tz-mono" x="86" y="113" text-anchor="end" font-size="9.5" font-weight="600">UMMA 512c</text>
+      <rect x="92" y="94" width="40" height="30" rx="4" fill="var(--tz-op-stroke)" fill-opacity="0.32" stroke="var(--tz-op-stroke)" stroke-width="1.2"/><text x="112" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-op-ink)">S₀ᴴ</text><rect x="134" y="94" width="40" height="30" rx="4" fill="var(--tz-op-stroke)" fill-opacity="0.32" stroke="var(--tz-op-stroke)" stroke-width="1.2"/><text x="154" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-op-ink)">S₀ᴸ</text><rect x="176" y="94" width="40" height="30" rx="4" fill="var(--crimson)" fill-opacity="0.32" stroke="var(--crimson)" stroke-width="1.2"/><text x="196" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">STALL</text><rect x="218" y="94" width="40" height="30" rx="4" fill="var(--accent)" fill-opacity="0.32" stroke="var(--accent)" stroke-width="1.2"/><text x="238" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">O₀ᴴ</text><rect x="260" y="94" width="40" height="30" rx="4" fill="var(--tz-op-stroke)" fill-opacity="0.32" stroke="var(--tz-op-stroke)" stroke-width="1.2"/><text x="280" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-op-ink)">S₁ᴴ</text><rect x="302" y="94" width="40" height="30" rx="4" fill="var(--accent)" fill-opacity="0.32" stroke="var(--accent)" stroke-width="1.2"/><text x="322" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-math-ink)">O₀ᴸ</text><rect x="344" y="94" width="40" height="30" rx="4" fill="var(--tz-op-stroke)" fill-opacity="0.32" stroke="var(--tz-op-stroke)" stroke-width="1.2"/><text x="364" y="113" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--tz-op-ink)">S₁ᴸ</text>
+      <text class="tz-mono" x="86" y="157" text-anchor="end" font-size="9.5" font-weight="600">EX2 1024c</text>
+      <rect class="tz-warn" x="134" y="138" width="82" height="30" rx="4"/><text class="tz-warn-text" x="175.0" y="157" text-anchor="middle" font-size="9.5" font-weight="600">P₀ᴴ Softmax</text><rect class="tz-warn" x="218" y="138" width="82" height="30" rx="4"/><text class="tz-warn-text" x="259.0" y="157" text-anchor="middle" font-size="9.5" font-weight="600">P₀ᴸ Softmax</text><rect class="tz-warn" x="302" y="138" width="82" height="30" rx="4"/><text class="tz-warn-text" x="343.0" y="157" text-anchor="middle" font-size="9.5" font-weight="600">P₁ᴴ Softmax</text>
+
+      <line x1="92" y1="180" x2="384" y2="180" stroke="var(--tz-edge-muted)" stroke-width="1.2"/>
+      <text class="tz-mono" x="92" y="194" text-anchor="middle" font-size="9.5">0</text>
+      <text class="tz-mono" x="176" y="194" text-anchor="middle" font-size="9.5">1024</text>
+      <text class="tz-mono" x="260" y="194" text-anchor="middle" font-size="9.5">2048</text>
+      <text class="tz-mono" x="344" y="194" text-anchor="middle" font-size="9.5">3072</text>
+
+      <text class="tz-sub" x="214" y="226" text-anchor="middle" font-size="9.5">B200: 1,613 TF (71%, 2.7× Triton) · (128,256,64) S=4: 192≤227 KiB</text>
+
+      <rect class="tz-inner" x="416" y="48" width="360" height="196" rx="12"/>
+      <text class="tz-label" x="596" y="68" text-anchor="middle" font-size="10.2" font-weight="600">2. ClusterFusion DSMEM/SM &amp; 255-Reg Cap</text>
+
+      <text class="tz-label" x="430" y="92" font-size="9.5" font-weight="600">DSMEM latency: ~190 vs &gt;470 cyc global</text>
+      <rect x="430" y="98" width="110" height="14" rx="3" fill="var(--tz-op-stroke)" fill-opacity="0.88"/>
+      <text class="tz-op-text" x="546" y="109" font-size="9.5">~190 cyc</text>
+      <rect x="430" y="116" width="270" height="14" rx="3" fill="var(--crimson)" fill-opacity="0.78"/>
+      <text class="tz-warn-text" x="706" y="127" font-size="9.5">&gt;470 cyc</text>
+
+      <text class="tz-label" x="430" y="152" font-size="9.5" font-weight="600">Active SMs: 132→112 (15.15% idle → &gt;1.179×)</text>
+      <rect x="430" y="158" width="248" height="14" rx="3" fill="var(--accent)" fill-opacity="0.85"/>
+      <rect x="678" y="158" width="44" height="14" rx="3" fill="var(--crimson)" fill-opacity="0.45"/>
+
+      <rect class="tz-warn" x="430" y="184" width="332" height="48" rx="7"/>
+      <text class="tz-warn-text" x="596" y="203" text-anchor="middle" font-size="9.5" font-weight="600">255-Reg Wall (R_mega ≥ max R_k + R_live → STL/LDL)</text>
+      <text class="tz-sub" x="596" y="222" text-anchor="middle" font-size="9.5">FlashFormer / MegaBake (2.09× SmolLM-135M decode)</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 2</strong>: FlashAttention-4 dual-Q cycle timeline (512c UMMA vs. 1,024c MUFU.EX2, 1,613 TFLOP/s on B200, S=4 192≤227 KiB/CTA), ClusterFusion DSMEM (~190 vs. >470 cyc, 132→112 SMs >1.179×), and the 255-register cap (FlashFormer / MegaBake 2.09×).</figcaption>
+</figure>
+
+<p><strong>Figure 2</strong> lays out the full post-Triton hierarchy side by side, linking SMEM budgets and dual-Q interleaving to persistent grid residency.</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">Derivation Note: Backward $\mathrm{sum}(dO \odot O)$ Reduction in FlashAttention</span></summary>
+  <div class="tb-details-body">
+<p>Computing backward score gradients $dS_{ij} = P_{ij}(dP_{ij} - D_i)$ without storing the $O(T^2)$ attention matrix $P_{ij}$ in HBM requires the row scalar $D_i = \sum_j P_{ij} dP_{ij}$. Substituting $dP_{ij} = dO_i \cdot V_j$ and $O_i = \sum_j P_{ij} V_j$ collapses the sum directly:</p>
+<p>$$D_i = \sum_j P_{ij} (dO_i \cdot V_j) = dO_i \cdot \left(\sum_j P_{ij} V_j\right) = \mathrm{sum}(dO_i \odot O_i)$$</p>
+<p>Precomputing $D_i$ in one linear pass over $O$ eliminates $O(T^2)$ HBM writes and locks backward recomputation at 2.5x FLOPs <span class="math-paren">($10 T^2 d$)</span> without falling back to PyTorch <code>autograd</code>.</p>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="en-s2">2. Persistent Megakernel Walls: ClusterFusion, MegaBake, and 255 Registers<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>If fusing several ops pays off so well, why not fuse every Transformer layer into one grid-resident <strong>Persistent Megakernel</strong> to erase 3–5 μs launch gaps and inter-layer HBM round-trips?</p>
+
+<h3 id="en-s2-1">2.1 Published Paper Measurements: FA4 Cycles vs. ClusterFusion Occupancy<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p>Before committing to megakernel rewrites, compare the <strong>published measurements</strong> from both anchor papers directly—no synthetic profiler runs needed:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Published Source</th><th>Hardware &amp; Target Scope</th><th>Measured Cycles / Throughput</th><th>Occupancy / Parallel Penalty</th></tr></thead>
+    <tbody>
+      <tr><td><strong>FA4 (arXiv:2603.05451)</strong></td><td>B200 Forward (128 tile)</td><td>BF16 UMMA <strong>512 cyc</strong> vs. <code>MUFU.EX2</code> <strong>1,024 cyc</strong>; peak <strong>1,613 TFLOP/s</strong> (71% util)</td><td>Single startup 512-cyc MMA bubble; steady dual-Q overlap (up to 2.7x over Triton)</td></tr>
+      <tr><td><strong>ClusterFusion (arXiv:2508.18850)</strong></td><td>H100 (132 SMs) Cluster=2..16</td><td>DSMEM read <strong>~190 cyc</strong> vs. Global <strong>&gt;470 cyc</strong>; <strong>1.61x</strong> cross-config avg speedup</td><td>Bandwidth dips to <strong>2.90 vs. 2.96 TB/s</strong> at cluster=16; active SMs drop <strong>132 to ~112</strong> (15.15% idle)</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p><strong>ClusterFusion</strong> uses Hopper Distributed Shared Memory (DSMEM) to fuse QKV projection, attention, and output projection within one layer rather than across the whole model, recording 1.41x, 1.39x, 1.43x, and 2.03x speedups over four baselines on Llama2-7B.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/beyond-triton-fa4-and-persistent-megakernels/clusterfusion-dsmem-active-sm.png" alt="Original figure (Luo et al., 2025, Fig. 5): SM-to-SM DSMEM latency drops from &gt;470 to ~190 cycles on H100 (left), yet bandwidth dips below global memory at cluster=16 (center) and active SM occupancy falls from 132 to ~112 (right) (arXiv:2508.18850)." width="1118" height="284" style="aspect-ratio: 1118 / 284;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 3</strong>: SM-to-SM DSMEM latency drops from &gt;470 to ~190 cycles on H100 (left), yet bandwidth dips below global memory at cluster=16 (center) and active SM occupancy falls from 132 to ~112 (right) (<a href="https://arxiv.org/abs/2508.18850" target="_blank" rel="noopener">arXiv:2508.18850</a>). (Source: Luo et al., 2025, Fig. 5)</figcaption>
+</figure>
+
+<p>Yet <strong>Figure 3</strong> exposes two structural penalties as cluster size grows: at cluster size 16, DSMEM bandwidth dips slightly below global memory (2.90 vs. 2.96 TB/s), while gang-scheduling 16-SM clusters across 132 H100 SMs drops active SMs from 132 down to 120 and ~112 (leaving 15.15% idle). Under a proportional-SM model, active-SM speedups must exceed $S_{\text{active}} &gt; 132 / 112 \approx 1.179\text{x}$ just to break even.</p>
+
+<h3 id="en-s2-2">2.2 Five Megakernel Families and the 255-Register Wall<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Around ClusterFusion sit four additional persistent strategies balancing dynamic dispatch, DMA prefetching, and compiler synthesis:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>System</th><th>Scheduling &amp; Dataflow Mechanism</th><th>Published Gain</th><th>Physical Ceiling &amp; Failure Trap</th></tr></thead>
+    <tbody>
+      <tr><td><strong>ClusterFusion</strong></td><td>Hopper DSMEM collectives fusing QKV + Attn + O</td><td>~190 cyc SM read; 1.61x avg speedup</td><td>Active SMs 132 → ~112 (1.179x break-even)</td></tr>
+      <tr><td><strong>BBK</strong></td><td>Speculative dynamic CTA dispatch + work stealing</td><td>Eliminates wave tails; MFU 40% → 60%+</td><td>U-shaped DP curve from mid-batch sync overhead</td></tr>
+      <tr><td><strong>TileRT &amp; Muse Spark</strong></td><td>Async DMA prefetches layer $l+1$ weights + DFlash V2</td><td>GLM-5.1 400 tok/s; Muse Spark 1,109 tok/s</td><td>Capped by prefetch buffers and HBM streaming</td></tr>
+      <tr><td><strong>Opus 5.5 &amp; Hanoi</strong></td><td>26-stage global atomic <code>grid barrier</code>; 36K-LOC CUDA</td><td>Hanoi cuts TTFT 105 ms → 71 ms</td><td>Hits 255-register cap, triggering <code>ptxas OCG</code> spills</td></tr>
+      <tr><td><strong>FlashFormer &amp; MegaBake</strong></td><td><code>torch.export</code> + Latch / Event Tensor megakernels</td><td>MegaBake 2.09x decode vs. Inductor on SmolLM-135M</td><td>Incomplete op coverage can trail <code>torch.compile</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Across whole-model persistent kernels, Hopper and Blackwell enforce a hard <strong>255 32-bit register-per-thread ceiling</strong>. Keeping all stages resident via chip-wide <code>grid barrier</code> synchronization requires $R_{\text{mega}} \ge \max_k R_k + R_{\text{live}}$; once exceeded, <code>ptxas OCG</code> silently emits <code>STL / LDL</code> spills to Local Memory (off-chip HBM), collapsing throughput back under $\mathrm{TPS}_{\max} \le B_{\text{HBM}} / W_{\text{act}}$.</p>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">Extended Ecosystem: Compiler Megakernels and Compact C++/CUDA Stacks</span></summary>
+  <div class="tb-details-body">
+<p><strong>1. Compiler-Synthesized Megakernels</strong>: FlashFormer (<a href="https://arxiv.org/abs/2505.22758" target="_blank" rel="noopener">arXiv:2505.22758</a>) studies whole-model persistent execution for low-batch serving, while MegaBake plugs into <code>torch.compile</code> via <code>torch.export</code> and Latch/Event Tensor synchronization, hitting 2.09x decode speedup over CUDA-graph Inductor on SmolLM-135M while remaining bound by op coverage.</p>
+<p><strong>2. Agent-Drafted C++/CUDA Stacks</strong>: To eliminate Python wrapper overhead and train–inference logprob drift (see <a href="../rl-train-inference-mismatch-bitwise-tii/">Diagnosing RL Train-Inference Mismatch</a>), teams drafted ~6,000-line SimpleMegatron and ~8.7k-line C++/CUDA trainers supporting GDN operators (<a href="../beyond-rope-nope-conv-kda/">Beyond RoPE</a>), though rapid synthesis does not guarantee multi-node scaling robustness.</p>
+  </div>
+</details>
+
+<h3 id="en-s2-3">2.3 The Megakernel Deletion Backlash and Kernel Lifecycle Rules<a class="heading-anchor" href="#en-s2-3" aria-label="Copy section link">#</a></h3>
+
+<p>By late 2026, whole-model persistent megakernels drew sharp engineering pushback—captured in Dylan Lim's <em>"Last Year We Built Megakernels. This Year We Deleted Them"</em> and practitioner critiques of <code>bsz = 1</code>-only megakernels (such as Muse Spark Open). First, most whole-model megakernels only win at <strong><code>bsz = 1</code></strong> (single-user or desktop serving), whereas <code>bsz &gt; 1</code> actually offers <em>more</em> compute-memory overlap if scheduling stays flexible rather than locked inside one giant kernel.</p>
+
+<p>Second, <strong>CUDA Graphs paired with Programmatic Dependent Launch (PDL)</strong>—or lightweight <strong>Event Tensor</strong> synchronization—already hide most launch gaps and tail overlap across fine-grained kernels without hitting the 255-register cliff.</p>
+
+<ol>
+  <li><strong>Compute the DSMEM occupancy break-even first</strong>: verify $S_{\text{active}} &gt; 1 / (1 - \alpha_{\text{idle}})$ up front—a 132-to-112 drop demands at least 1.179x net kernel speedup just to cover idle SMs; otherwise benchmark <strong>CUDA Graph + PDL</strong> first.</li>
+  <li><strong>Audit <code>-maxrregcount</code> and live epilogue state $R_{\text{live}}$</strong>: any <code>ptxas OCG</code> spill onto HBM immediately erases 3–5 μs launch savings.</li>
+  <li><strong>Prioritize kernel lifecycle management over one-off fusion</strong>: serve fixed production shapes via <strong>Warmup / AOT</strong> (while pruning config explosions so DSL AOT does not jam CI), handle dynamic shapes with <strong>bucketing + JIT</strong>, and replace 30-minute Cartesian autotuning with <strong>stronger heuristics and offline-pruned configs</strong>.</li>
+</ol>
+
+<p>Once hardware bounds are captured in explicit-tile DSLs and persistent invariants, autonomous Kernel Agents can search instruction schedules at scale—covered alongside KernelBench reward-hacking audits in <a href="../autonomous-kernel-agents-and-kernelbench-audit/">Autonomous Kernel Agents and KernelBench Audits</a>.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Analytical Check: SMEM Budgets, DSMEM Break-Even, and FA4 Overlap<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>The executable Python script below performs pure analytical hardware accounting without fabricating profiler outputs: it verifies H100 $S=4$ SMEM fitting against 227 KiB/CTA, ClusterFusion's 1.100x (cluster=4) and 1.179x (cluster=16) proportional-SM break-even thresholds, and FA4's steady-state 100% Tensor Core overlap across dual-Q interleaving:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-com"># 1. H100 SMEM capacity (227 KiB/CTA) and input-only intensity</span>
+tiles = [(<span class="tok-num">128</span>, <span class="tok-num">128</span>, <span class="tok-num">64</span>), (<span class="tok-num">128</span>, <span class="tok-num">256</span>, <span class="tok-num">64</span>), (<span class="tok-num">256</span>, <span class="tok-num">256</span>, <span class="tok-num">64</span>)]
+<span class="tok-kw">for</span> bm, bn, bk <span class="tok-kw">in</span> tiles:
+    i_in = (bm * bn) / (bm + bn)
+    smem_s4 = (<span class="tok-num">4</span> * (bm * bk + bk * bn) * <span class="tok-num">2</span>) / <span class="tok-num">1024.0</span>
+    fit = smem_s4 &lt;= <span class="tok-num">227.0</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Tile ({bm},{bn},{bk}): I_in={i_in:.1f}, &quot;</span>
+          f<span class="tok-str">&quot;S4={smem_s4:.0f} KiB, fits={fit}&quot;</span>)
+
+<span class="tok-com"># 2. ClusterFusion proportional-SM breakeven (132 total SMs)</span>
+sm_tot = <span class="tok-num">132</span>
+<span class="tok-kw">for</span> cl, sm_act <span class="tok-kw">in</span> [(<span class="tok-num">4</span>, <span class="tok-num">120</span>), (<span class="tok-num">16</span>, <span class="tok-num">112</span>)]:
+    idle = (sm_tot - sm_act) / sm_tot
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;Cluster={cl} SM {sm_tot}-&gt;{sm_act}: &quot;</span>
+          f<span class="tok-str">&quot;idle={idle:.2%}, req &gt; {sm_tot / sm_act:.3f}x&quot;</span>)
+
+<span class="tok-com"># 3. FA4 128-tile UMMA (512 cyc) vs MUFU.EX2 (1024 cyc) cycle ratio</span>
+umma_cyc, mufu_cyc = <span class="tok-num">512</span>, <span class="tok-num">1024</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;FA4 single-Q MMA stall={mufu_cyc - umma_cyc} cyc; &quot;</span>
+      f<span class="tok-str">&quot;dual-Q steady overlap={2 * umma_cyc / mufu_cyc:.0%}&quot;</span>)</code></pre>
+</div>
+
+<p><strong>Closing synthesis</strong>: Moving beyond Triton is not a return to hand-coded SASS, but a shift toward explicit-tile abstractions (<strong>CuTe <code>tv_layout</code>, TileLang, and Gluon</strong>) that expose SMEM swizzling, TMA pipelines, and dual-Q overlap (<strong>Figures 1–2</strong>), while persistent megakernels remain strictly gated by ClusterFusion's DSMEM SM occupancy floor (<strong>Figure 3</strong>) and the 255-register limit.</p>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Ted Zadouri, Markus Hoehnerbach, Jay Shah, Timmy Liu, Vijay Thakkar, and Tri Dao, <em>FlashAttention-4: Algorithm and Kernel Pipelining Co-Design for Asymmetric Hardware Scaling</em>, <a href="https://arxiv.org/abs/2603.05451" target="_blank" rel="noopener">arXiv:2603.05451</a> (2026).</li>
+  <li>Xinhao Luo, Zihan Liu, Jingwen Leng, Minyi Guo et al., <em>ClusterFusion: Expanding Operator Fusion Scope for LLM Inference via Cluster-Level Collective Primitive</em>, <a href="https://arxiv.org/abs/2508.18850" target="_blank" rel="noopener">arXiv:2508.18850</a> (2025).</li>
+  <li><em>FlashFormer: Whole-Model Persistent Kernel Design</em>, <a href="https://arxiv.org/abs/2505.22758" target="_blank" rel="noopener">arXiv:2505.22758</a> (2025); <a href="https://megabake.github.io/" target="_blank" rel="noopener">MegaBake: PyTorch-to-Megakernel Compiler</a> (2026).</li>
+  <li><a href="https://github.com/tile-ai/tilelang" target="_blank" rel="noopener">TileLang (tile-ai/tilelang)</a>; <a href="https://zhuanlan.zhihu.com/p/1968614000431458165" target="_blank" rel="noopener">Gluon Explicit-Control Guide</a>; NVIDIA <em>Hopper Tuning Guide</em>; BBK / TileRT (2025–2026).</li>
+</ol>
+  </article>
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026beyondtritonfa4and,
+  title  = {{Beyond Triton: CuTe, Tile DSLs, FlashAttention-4 Pipelining, and Persistent Megakernel Walls}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/beyond-triton-fa4-and-persistent-megakernels/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '走出 Triton 之后：CuTe 与 Tile DSL、FlashAttention-4 流水线与 Megakernel 硬壁', en: 'Beyond Triton: CuTe, Tile DSLs, FlashAttention-4 Pipelining, and Persistent Megakernel Walls' };
+    var pills = { zh: '硬件与算力经济', en: 'Hardware & Compute' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Hardware%20%26%20Compute&lang=zh', en: '../../?cat=llm-arch&topic=Hardware%20%26%20Compute' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

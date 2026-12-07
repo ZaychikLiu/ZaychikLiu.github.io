@@ -10,7 +10,11 @@
   rootEl.classList.add('has-side-toc-js');
 
   var STORAGE_KEY = 'blog-toc-collapsed';
-  var mqDesktop = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 64rem)') : null;
+  var isGuide = document.body && document.body.classList.contains('is-guide-page');
+  var mqDesktop = typeof window.matchMedia === 'function'
+    ? window.matchMedia(isGuide ? '(min-width: 84rem)' : '(min-width: 64rem)')
+    : null;
+  var mqTabletDoc = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 64rem)') : null;
 
   var LIST_ICON =
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -24,12 +28,16 @@
     '<path d="M8 12.5V3.5M4.5 7L8 3.5 11.5 7"/></svg>';
 
   var LABELS = {
-    zh: { title: '目录', collapse: '收起侧边目录', expand: '展开侧边目录', open: '打开侧边目录', top: '回到顶部' },
-    en: { title: 'Contents', collapse: 'Collapse sidebar', expand: 'Show sidebar', open: 'Open contents', top: 'Back to top' }
+    zh: { title: '目录', collapse: '收起侧边目录', expand: '展开侧边目录', open: '打开侧边目录', top: '回到顶部', doc: '手册目录' },
+    en: { title: 'Contents', collapse: 'Collapse sidebar', expand: 'Show sidebar', open: 'Open contents', top: 'Back to top', doc: 'Handbook' }
   };
 
   function isDesktop() {
-    return mqDesktop ? mqDesktop.matches : window.innerWidth >= 1024;
+    return mqDesktop ? mqDesktop.matches : window.innerWidth >= (isGuide ? 1344 : 1024);
+  }
+
+  function isDocDocked() {
+    return mqTabletDoc ? mqTabletDoc.matches : window.innerWidth >= 1024;
   }
 
   function activeRail() {
@@ -237,11 +245,43 @@
   });
   document.body.appendChild(mobileFab);
 
+  var docRails = Array.prototype.slice.call(document.querySelectorAll('.doc-nav-side'));
+  var isDocDrawerOpen = false;
+  var docCrumbBtn = null;
+  if (docRails.length && crumbs) {
+    docCrumbBtn = document.createElement('button');
+    docCrumbBtn.type = 'button';
+    docCrumbBtn.className = 'doc-nav-crumb-btn';
+    docCrumbBtn.setAttribute('aria-expanded', 'false');
+    docCrumbBtn.innerHTML = LIST_ICON + '<span class="doc-nav-crumb-label"></span>';
+    docCrumbBtn.addEventListener('click', function () {
+      setDocDrawerOpen(!isDocDrawerOpen);
+    });
+    crumbs.insertBefore(docCrumbBtn, crumbBtn);
+  }
+  docRails.forEach(function (dr) {
+    var clsBtn = dr.querySelector('.doc-nav-close');
+    if (clsBtn) {
+      clsBtn.addEventListener('click', function () {
+        setDocDrawerOpen(false);
+      });
+    }
+    dr.addEventListener('click', function (e) {
+      if (isDocDocked() || !isDocDrawerOpen) return;
+      var t = e.target;
+      while (t && t !== dr) {
+        if (t.tagName === 'A') { setDocDrawerOpen(false); return; }
+        t = t.parentNode;
+      }
+    });
+  });
+
   var backdrop = document.createElement('div');
   backdrop.className = 'toc-drawer-backdrop';
   backdrop.hidden = true;
   backdrop.addEventListener('click', function () {
     setDrawerOpen(false);
+    setDocDrawerOpen(false);
   });
   document.body.appendChild(backdrop);
 
@@ -282,10 +322,28 @@
     }
   }
 
+  function setDocDrawerOpen(open) {
+    isDocDrawerOpen = !!open && !isDocDocked();
+    if (isDocDrawerOpen && isDrawerOpen) {
+      isDrawerOpen = false;
+      rootEl.classList.remove('toc-drawer-open');
+    }
+    rootEl.classList.toggle('doc-nav-open', isDocDrawerOpen);
+    backdrop.hidden = !(isDrawerOpen || isDocDrawerOpen);
+    if (docCrumbBtn) docCrumbBtn.setAttribute('aria-expanded', String(isDocDrawerOpen));
+    syncExpandedAttrs();
+    syncMobileFabVisibility();
+  }
+
   function setDrawerOpen(open) {
     isDrawerOpen = !!open && !isDesktop();
+    if (isDrawerOpen && isDocDrawerOpen) {
+      isDocDrawerOpen = false;
+      rootEl.classList.remove('doc-nav-open');
+      if (docCrumbBtn) docCrumbBtn.setAttribute('aria-expanded', 'false');
+    }
     rootEl.classList.toggle('toc-drawer-open', isDrawerOpen);
-    backdrop.hidden = !isDrawerOpen;
+    backdrop.hidden = !(isDrawerOpen || isDocDrawerOpen);
     syncExpandedAttrs();
     syncMobileFabVisibility();
     if (isDrawerOpen) {
@@ -296,7 +354,10 @@
   }
 
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && isDrawerOpen) setDrawerOpen(false);
+    if (e.key === 'Escape') {
+      if (isDrawerOpen) setDrawerOpen(false);
+      if (isDocDrawerOpen) setDocDrawerOpen(false);
+    }
   });
 
   function syncLangLabels() {
@@ -312,6 +373,11 @@
     mobileFab.querySelector('.toc-fab-label').textContent = l.title;
     mobileFab.setAttribute('aria-label', l.open);
     mobileFab.setAttribute('title', l.open);
+
+    if (docCrumbBtn) {
+      docCrumbBtn.querySelector('.doc-nav-crumb-label').textContent = l.doc;
+      docCrumbBtn.setAttribute('aria-label', l.doc);
+    }
   }
 
   function collect() {
@@ -354,6 +420,7 @@
   function update() {
     rafPending = false;
     if (isDesktop() && isDrawerOpen) setDrawerOpen(false);
+    if (isDocDocked() && isDocDrawerOpen) setDocDrawerOpen(false);
     syncMobileFabVisibility();
     syncScrollProgress();
 

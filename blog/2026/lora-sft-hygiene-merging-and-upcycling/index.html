@@ -1,0 +1,1036 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <title>LoRA, SFT Hygiene, Model Merging, and Upcycling: Capacity Walls and Length Degradation · Feiyang Liu</title>
+  <meta name="description" content="32B LoRA GPU-hour arithmetic, RL O(1)-bit vs SFT &gt;50% capacity wall, SPT 32M/64M thresholds, Shadow-FT &amp; C2M3 merging, 1T-&gt;2T 90% upcycling, and KITE KV-invariant expansion.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="LoRA, SFT Hygiene, Model Merging, and Upcycling: Capacity Walls and Length Degradation">
+  <meta property="og:description" content="32B LoRA GPU-hour arithmetic, RL O(1)-bit vs SFT &gt;50% capacity wall, SPT 32M/64M thresholds, Shadow-FT &amp; C2M3 merging, 1T-&gt;2T 90% upcycling, and KITE KV-invariant expansion.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/lora-sft-hygiene-merging-and-upcycling/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/lora-sft-hygiene-merging-and-upcycling.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="LoRA">
+  <meta property="article:tag" content="SFT">
+  <meta property="article:tag" content="Model Merging">
+  <meta property="article:tag" content="Upcycling">
+  <meta property="article:tag" content="Training &amp; RL">
+  <meta property="article:tag" content="Evaluation &amp; Data">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="LoRA, SFT Hygiene, Model Merging, and Upcycling: Capacity Walls and Length Degradation">
+  <meta name="twitter:description" content="32B LoRA GPU-hour arithmetic, RL O(1)-bit vs SFT &gt;50% capacity wall, SPT 32M/64M thresholds, Shadow-FT &amp; C2M3 merging, 1T-&gt;2T 90% upcycling, and KITE KV-invariant expansion.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/lora-sft-hygiene-merging-and-upcycling.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/lora-sft-hygiene-merging-and-upcycling/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "LoRA, SFT Hygiene, Model Merging, and Upcycling: Capacity Walls and Length Degradation", "alternativeHeadline": "LoRA、SFT 工程卫生与模型合并实战：容量墙、长度退化与 Upcycling 取舍", "description": "Starting from the GPU-hour arithmetic of 32B LoRA (1 GPU x 10h = 10 GPU-h) vs. Full-FT (8 GPUs x 1.5h = 12 GPU-h), this guide contrasts RL's O(1)-bit low-rank sufficiency against SFT's >50% capacity wall, Q(1536) > KV(512) asymmetry, and 4K->7K length degradation; audits SFT masking, packing, and loss-weighting hazards alongside SPT's 32M/64M critical batch thresholds; maps Shadow-FT and C2M3 merging rules; and weighs 1T->2T upcycling's 90% recovery against KITE's KV-invariant expansion (-6.7% inference proxy at 1.00x train FLOPs, arXiv:2609.27294).", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/lora-sft-hygiene-merging-and-upcycling/"}, "image": ["https://zaychikliu.github.io/assets/img/og/lora-sft-hygiene-merging-and-upcycling.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["LoRA", "SFT", "Model Merging", "Upcycling"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Transformer Primitives &amp; Depth Residuals</div>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">NoPE, Short Conv, GDN &amp; KDA 3:1 Hybrids</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, QK-Norm &amp; QK-Clip</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">External Memory, KV Compression &amp; Context Offload</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">KV Eviction, KIVI Asymmetric Quant &amp; Compression</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Looped Depth, Folded MoE &amp; Latent Theory</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Cross-Loop Beacons &amp; NVFP4 Outlier Collapse</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops &amp; Free Pause Tokens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Sparse MoE Engineering &amp; Low-Bit Quantization</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">MoE WGMMA Tile Padding &amp; DDR5 Offload</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">MoE Quantization: NVFP4, MXFP8 &amp; SR Pitfalls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; SlimQwen Pruning</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Architecture Field Guide: Dense Floors &amp; SFT</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Inference Architecture &amp; Production Serving Engines</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix Cache Illusion &amp; PD/AFD/EPD</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">vLLM, SGLang, TRT-LLM, FP8 KV &amp; MLA Prefill</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI Silicon, Clusters &amp; Compute Economics</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Kernels, Distributed Systems &amp; Numerical Hygiene</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; RMS Diagnostics</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs &amp; 1-ULP Verification</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; KernelBench Audits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: FSDP2, Megatron &amp; NCCL Contention</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch Decay &amp; Eval Drift</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Post-Training, RL, SFT &amp; Model Merging</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Soft-MTP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes, Critic Comeback &amp; Async Infra</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li class="is-active"><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA, SFT Hygiene, Model Merging &amp; KITE Upcycling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 62 Architecture Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">基础模块与纵深残差</div>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">注意力、RoPE、线性混合与稀疏检索</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">从 NoPE 到 GDN/KDA 为何走向 3:1 混合</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、QK-Norm 与 QK-Clip</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">外部记忆、KV 压缩与持续学习</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐、KIVI 非对称量化与上下文压缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">循环深度、折叠架构与潜空间理论</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">循环跨轮信号灯与 NVFP4 离群坍缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">循环固定点收敛与 Free-Pause 独立思考流</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">稀疏 MoE 实战与低比特量化</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡演进与 QB/Loss-Free 选型</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">MoE 算子 Padding、WGMMA 对齐与 DDR5 卸载</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">MoE 混合精度量化：NVFP4、MXFP8 与 SR 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 SlimQwen 剪枝</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、重复过拟合与微调</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">推理系统架构与生产引擎</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与 PD/AFD/EPD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎踩坑：vLLM、SGLang、FP8 KV 与 MLA 增量 Prefill</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI 芯片、集群物理与算力经济学</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">分布式系统、Kernel 与数值卫生</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与 RMS 诊断</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug 与 1-ULP 精度验证</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与 KernelBench 反作弊审计</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型：FSDP2、Megatron、NCCL SM 争用与 GC 停顿</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">预训练缩放、分词器、优化器与评测</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据配比、多轮衰减与评估失效</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">后训练、强化学习与模型合并</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与 Soft-MTP</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 配方、Critic 回归与长程异步调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li class="is-active"><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA、SFT 卫生、模型合并与 KITE Upcycling</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 62 篇长文目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Training%20%26%20RL">Training &amp; RL</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">LoRA, SFT Hygiene, Model Merging, and Upcycling: Capacity Walls and Length Degradation</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="11 min read" data-read-zh="约 14 分钟"><time datetime="2026-12-07">7 December 2026</time> · 11 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=LoRA" data-tag="LoRA">#LoRA</a> <a class="post-tag-pill" href="../../?tag=SFT" data-tag="SFT">#SFT</a> <a class="post-tag-pill" href="../../?tag=Model%20Merging" data-tag="Model Merging">#Model Merging</a> <a class="post-tag-pill" href="../../?tag=Upcycling" data-tag="Upcycling">#Upcycling</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>32B LoRA (1 GPU x 10h = 10 GPU-h) vs. Full-FT (8 GPUs x 1.5h = 12 GPU-h) saves VRAM rather than FLOPs; RL's O(1)-bit signal matches Full-FT on LoRA, whereas dense SFT hits a &gt;50% capacity wall with Q(1536) &gt; KV(512) asymmetry.</li>
+      <li>Clean SFT requires strict role masks, packing attention isolation, and loss-weighting discipline, while SPT unlocks 10-epoch gains (+5 MMLU) once batch crosses 32M tokens (6B MoE) or 64M (20B).</li>
+      <li>Shadow-FT and C2M3 merge specialized runs safely, while KITE (arXiv:2609.27294) avoids 1T-&gt;2T upcycling's inference lock-in—cutting classic 63B's +36.5% inference proxy tax down to -6.7% in 67B SST at 1.00x train FLOPs.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>32B 微调中单卡 LoRA 跑 10h（10 GPU-h）对全量八卡 1.5h（12 GPU-h）省的是显存而非总卡时；RL 因 O(1) bit/episode 信息量可逼近全量，而高信息密度 SFT 会撞上 &gt;50% 容量墙并呈现 Q(1536)&gt;KV(512) 秩不对称。</li>
+      <li>SFT 工程卫生需严防系统提示错配、Packing 跨段泄漏与词元概率加权失真；而 SPT 在跨过千倍 batch 临界点（6B MoE 32M / 20B 64M tokens）后可让 10 轮 SFT 在 2T 底座后继续线性涨 +5 MMLU。</li>
+      <li>模型合并可借 Shadow-FT 与 C2M3 回收分布；规模上扩则要区分传统 1T→2T Upcycling（追回 90% 从头训增益但锁死推理形态）与 KITE（arXiv:2609.27294 用 KV 不变扩展将 +36.5% 推理代理税降至 -6.7%）。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. LoRA 的真实成本、容量墙与长度泛化退化</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 为什么 RL 够用而 SFT 会撞上 &gt;50% 容量墙</a></li>
+      <li><a href="#zh-s2">2. SFT 工程卫生四道防线与千倍 Batch SPT</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 四类最隐蔽的 SFT 数据与掩码陷阱</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 千倍 Batch SPT（Super-Batch Post-Training）与混淆因子校验</a></li>
+      <li><a href="#zh-s3">3. 模型合并实战：Shadow-FT、C2M3 与方法边界</a></li>
+      <li><a href="#zh-s4">4. Upcycling 经济学与 KITE（KV 不变扩展）</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 1T → 2T Upcycling 的 90% 恢复账与“赚训练、亏推理”陷阱</a></li>
+      <li class="toc-sub"><a href="#zh-s4-2">4.2 KITE（arXiv:2609.27294）：把新参数放到不碰 KV 的解码侧</a></li>
+      <li><a href="#zh-s5">5. 可执行核验脚本与工程选型总结</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. LoRA Reality Check: VRAM vs. FLOPs, Capacity Walls, and Length Drop</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Why RL Fits in Low Rank While SFT Hits a &gt;50% Capacity Wall</a></li>
+      <li><a href="#en-s2">2. SFT Engineering Hygiene and Super-Batch SPT Scaling</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Four Silent SFT Hygiene Traps</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 SPT (1,000× Batch Size) Critical Thresholds and Confounders</a></li>
+      <li><a href="#en-s3">3. Model Merging: Shadow-FT, C2M3, and Linear-Plus-Polish Boundaries</a></li>
+      <li><a href="#en-s4">4. Upcycling Economics and KITE (KV-Invariant Expansion)</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 1T → 2T 90% Recovery Economics and the Inference Tax</a></li>
+      <li class="toc-sub"><a href="#en-s4-2">4.2 KITE (arXiv:2609.27294): Expanding Only KV-Invariant Decoding Capacity</a></li>
+      <li><a href="#en-s5">5. Verification Script and Engineering Decision Table</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. LoRA 的真实成本、容量墙与长度泛化退化</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 为什么 RL 够用而 SFT 会撞上 &gt;50% 容量墙</a></li>
+      <li><a href="#zh-s2">2. SFT 工程卫生四道防线与千倍 Batch SPT</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 四类最隐蔽的 SFT 数据与掩码陷阱</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 千倍 Batch SPT（Super-Batch Post-Training）与混淆因子校验</a></li>
+      <li><a href="#zh-s3">3. 模型合并实战：Shadow-FT、C2M3 与方法边界</a></li>
+      <li><a href="#zh-s4">4. Upcycling 经济学与 KITE（KV 不变扩展）</a></li>
+      <li class="toc-sub"><a href="#zh-s4-1">4.1 1T → 2T Upcycling 的 90% 恢复账与“赚训练、亏推理”陷阱</a></li>
+      <li class="toc-sub"><a href="#zh-s4-2">4.2 KITE（arXiv:2609.27294）：把新参数放到不碰 KV 的解码侧</a></li>
+      <li><a href="#zh-s5">5. 可执行核验脚本与工程选型总结</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. LoRA Reality Check: VRAM vs. FLOPs, Capacity Walls, and Length Drop</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Why RL Fits in Low Rank While SFT Hits a &gt;50% Capacity Wall</a></li>
+      <li><a href="#en-s2">2. SFT Engineering Hygiene and Super-Batch SPT Scaling</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Four Silent SFT Hygiene Traps</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 SPT (1,000× Batch Size) Critical Thresholds and Confounders</a></li>
+      <li><a href="#en-s3">3. Model Merging: Shadow-FT, C2M3, and Linear-Plus-Polish Boundaries</a></li>
+      <li><a href="#en-s4">4. Upcycling Economics and KITE (KV-Invariant Expansion)</a></li>
+      <li class="toc-sub"><a href="#en-s4-1">4.1 1T → 2T 90% Recovery Economics and the Inference Tax</a></li>
+      <li class="toc-sub"><a href="#en-s4-2">4.2 KITE (arXiv:2609.27294): Expanding Only KV-Invariant Decoding Capacity</a></li>
+      <li><a href="#en-s5">5. Verification Script and Engineering Decision Table</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>“参数高效微调（PEFT）只需极少参数就能追平全参数微调”，是后训练工程里传播最广、也最容易踩坑的一句话。在纯可验证奖励强化学习（RLVR）里，小秩 LoRA 确实常能打平全量；可一旦切回有监督微调（SFT）、长上下文信息抽取或复杂知识注入，LoRA 往往在 4K 长度之内就开始漏抽、提前吐出 <code>&lt;eos&gt;</code>，甚至把可训练参数硬堆到原模型的 <code>&gt;50%</code> 仍然落后于全量微调。</p>
+
+<p>把视角再往外扩一圈，后训练工程师面对的其实是同一组预算权衡：<strong>什么时候该用全量或超大 Batch <code>SPT</code>（Super-Batch Post-Training）做 SFT，什么时候用 <code>Shadow-FT</code> / <code>C2M3</code> 做权重合并，又什么时候值得用 <code>Upcycling</code> 或 <code>KITE</code> 接续扩参？</strong> 本文逐条核对这些路线的真实成本、结构性退化机制与工程卫生边界。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. LoRA 的真实成本、容量墙与长度泛化退化<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>先算最常被忽略的算力时间与租卡开销。微调一个 <code>32B</code> 模型时，如果因为单卡显存不够而选择单卡跑 LoRA，耗时往往需要 <code>10</code> 小时（<strong><code>10.0 GPU-hours</code></strong>）；而用 8 卡节点跑全参数微调（Full-FT），只需 <code>1.5</code> 小时就能跑完（<strong><code>12.0 GPU-hours</code></strong>）。两者总计卡时几乎完全处在同一量级（<code>10</code> 对 <code>12</code> GPU-h），单卡 LoRA 的墙钟等待时间却拖慢了 <strong><code>6.67×</code></strong>。</p>
+
+<p>原因很直接：LoRA 并不能跳过冻结主干的前向矩阵乘与激活反向传播，它真正节省的是<strong>优化器状态与梯度显存</strong>（以及服务端的持久化磁盘与热插拔权重体积），而不是训练 FLOPs。在云上租卡做大模型 SFT 时，“用 LoRA 省训练费”往往是个幻觉；LoRA 不可替代的价值其实在另外两个场景：</p>
+
+<ol>
+  <li><strong>硬件显存硬受限的本地微调</strong>（例如用 1 张工作站显卡或 <code>Unsloth</code> 在 <code>2×4090</code> 上通过 QLoRA 微调超大模型）；</li>
+  <li><strong>多租户动态并发推理（Multi-LoRA Serving）</strong>：利用 <code>Punica</code>、<code>S-LoRA</code> 或 <code>ALoRA</code> 共享冻结主干与前缀 KV Cache，并在训练端用 <code>LoRAFusion</code> 在单次前向—反向中复用主干激活同时更新多个 LoRA 适配器。</li>
+</ol>
+
+<h3 id="zh-s1-1">1.1 为什么 RL 够用而 SFT 会撞上 <code>&gt;50%</code> 容量墙<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p>同一个 LoRA 架构，为什么在 8B 级 RLVR 实验里能追平全量，放到复杂 SFT 上却怎么加 rank 都追不上？根因在于两类任务的<strong>信息注入密度与优化动力学截然不同</strong>：</p>
+
+<ul>
+  <li><strong>RL 的 $O(1)$ bit/episode 低秩充足性</strong>：如我们在《<a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh">为什么 RLVR 拉高 Pass@1 却拉低 Pass@k：覆盖率剖面、最优基线与 1-bit 参数稀疏</a>》分析的，二值或标量验证奖励每条轨迹至多向策略注入 $O(1)$ bit 监督信号，实测不到 <code>10%</code> 的词元分布发生偏移、且仅改动 <code>5%–30%</code> 的稀疏子网络参数。因此在 <code>4096×4096</code> 矩阵上挂一个 <code>rank=8</code>（仅 <code>65,536</code> 参数，占比 <code>0.39%</code>）的适配器已足够容纳上千回合的累积反馈；不过在复杂推理上，“<code>rank=1</code> 万能论”依然过头，且 MoE 场景下的 <code>grouped GEMM + multi-LoRA</code> 内核尚未完全成熟。</li>
+  <li><strong>SFT 的 <code>&gt;50%</code> 容量墙与优化动力学异化</strong>：SFT 必须在每个词元位置拟合高熵序列似然，而低秩重参数化 $\Delta W = B A$ 会彻底改变梯度流形。实测即便把 LoRA 适配器参数堆到原模型总参数的 <strong><code>50%</code> 以上</strong>，其最终效果仍明显落后于 Full-FT，边际增益在很低的秩就迅速饱和。这也是为什么 <code>GaLore</code>（全参数保持、仅对梯度做低秩投影）或 <code>NoRA</code>（对下投影矩阵做范数归一化 <code>Norm(A)x</code>，把早期梯度对齐全量动力学，且训练后可无损合并）在动力学上更接近全量更新；而若采用带正交约束的 <code>Dimuon</code> 训练 LoRA，学习率则通常需要比 <code>AdamW</code> 抬高 <code>10–100×</code>（SFT 约 <code>15×</code>，RL 约 <code>60×</code>）。</li>
+  <li><strong><code>Q(1536) &gt; KV(512)</code> 秩不对称与公平对比口径</strong>：一线消融发现注意力层的秩分配高度不对称——把 <code>Q</code> 投影的 LoRA 秩降下来会立刻严重掉分，而 <code>KV</code> 投影给到 <code>512</code> 维往往就已接近 <code>GQA-8</code> 组本身的参数规模，继续抬高 KV 秩的性价比极低。此外，评估稀疏微调方法与 LoRA 对比时，必须以<strong>相同推理 TPS 或 Multi-LoRA 并发预算</strong>为准，用单 LoRA 对多路稀疏微调并不公平。</li>
+  <li><strong>长度外推退化（<code>4K → 7K</code>）与入侵维（Intruder Dimensions）</strong>：一线长上下文实测显示，在 <code>4K → 7K</code> 长文本信息抽取对比中，全参数微调能够自然外推到 7K 长度，而 LoRA 在 4K 以内就已经开始漏抽信息、且更倾向于提前生成 <code>&lt;eos&gt;</code> 截断输出。在谱几何与遗忘机制上，Shuttleworth 等人（<a href="https://arxiv.org/abs/2410.21228" target="_blank" rel="noopener">arXiv:2410.21228</a>）与 <code>LoRA+</code>（<a href="https://arxiv.org/abs/2402.12354" target="_blank" rel="noopener">arXiv:2402.12354</a>）指出，低秩自适应容易在特征空间里插进扰动最大奇异值的“入侵维”，从而加剧遗忘与持续微调退化；若必须微调长程任务或高秩知识，优先选全量微调，或改用 <code>NoRA</code> / 正交初始化收敛边界更稳。</li>
+</ul>
+
+<hr>
+
+<h2 id="zh-s2">2. SFT 工程卫生四道防线与千倍 Batch <code>SPT</code><a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>SFT 公式并不复杂，但线上掉点八成来自四类悄无声息的“工程卫生”漏洞，而不是模型结构问题。</p>
+
+<h3 id="zh-s2-1">2.1 四类最隐蔽的 SFT 数据与掩码陷阱<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<ol>
+  <li><strong>角色模板错位与 Loss Mask 漏掩</strong>：规范的 SFT 必须把 <code>system</code> 提示词、<code>user</code> 提示词以及所有外部 <code>tool</code> 返回结果从交叉熵损失里完全 mask 掉，只对助手（assistant）预测的思考与动作词元算梯度。实践中极易踩到跨平台角色映射坑——例如 OpenAI Chat 格式常把工具输出塞进 <code>user</code> role，而 Anthropic 格式使用独立 <code>tool</code> role；一旦微调框架的 <code>apply_chat_template</code> 与掩码正则未对齐，模型就会把报错栈或系统指令模板当成目标输出去背诵。</li>
+  <li><strong>序列 Packing 边界泄漏与缺失 <code>eos_id</code></strong>：训练框架常把短样本拼成定长上下文，并依赖 <code>cu_seqlens</code> 或块对角注意力掩码隔离样本。虽然像 <code>XTuner</code> 的 <code>Sorted Packing</code>（背包排序）能显著降低 padding 浪费，但只要数据集拼接漏插 <code>&lt;bos&gt;</code>/<code>&lt;eos&gt;</code>，或者词表配置里缺失 <code>eos_id</code> 导致 <code>cu_seqlens</code> 无法分段，变长注意力就会退化成全局串扰，让上一条对话的末尾直接污染下一条的起始。</li>
+  <li><strong>概率加权损失（<code>DFT</code>）与“看似干净数据”的投毒传递</strong>：近年流行过一行代码改写 SFT 损失（如 <code>DFT</code> 的 <code>loss = (p * loss).mean()</code>）或按对数概率对难词元加权。实测这类加权虽能在某些窄基准短期提分，却会顺手把低频长尾知识当作噪声剪掉，并引起输出熵坍塌；同样，<code>TailSFT</code>（<a href="https://arxiv.org/abs/2608.25756" target="_blank" rel="noopener">arXiv:2608.25756</a>）只适合底座覆盖率明显不足的难题，对简单分布几乎没有额外收益。更隐蔽的是，看似正常的单轮强模型合成对话也会把奖赏投机（reward hacking）行为或防御性口癖（“叠甲”）传给学生模型，人工或 LLM 判官都难肉眼挑出，需靠影响函数（influence function）定位关键词元后再掩码。</li>
+  <li><strong>预训练退火与 SFT 学习率断崖</strong>：如果上游预训练已经用 Cosine 退火把学习率压到谷底并掉进尖锐极小值，直接硬接高学习率或无衔接切换做 SFT 容易破坏原有泛化；预训练期保留适当学习率或靠平坦盆地（如 <code>SAM</code> / 较短退火 / <code>WSM</code> 权重合并）留出可塑性余量，对后续 SFT 与多轮对齐尤为关键。</li>
+</ol>
+
+<h3 id="zh-s2-2">2.2 千倍 Batch <code>SPT</code>（Super-Batch Post-Training）与混淆因子校验<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>面对 SFT“多训几轮就过拟合、一训就灾难性遗忘”的顽疾，<strong><code>SPT</code></strong> 给出了一条反常规的工程路径：把 SFT 的全局 Batch Size 直接放大 <strong>1,000 倍</strong>，让单个步长的参数更新粒度足够分散、模型在单步内“来不及逐条死记单条样本”。</p>
+
+<p>一线团队披露的临界（不发生过拟合）Batch Size 阈值非常具体（见<strong>图 1(b)</strong>）：</p>
+
+<ul>
+  <li><strong><code>6B</code> MoE 模型</strong>：临界 Batch Size 约为 <strong><code>32M</code> tokens/step</strong>；</li>
+  <li><strong><code>20B</code> 模型</strong>：临界 Batch Size 约为 <strong><code>64M</code> tokens/step</strong>（具体仍随数据多样性与平均长度漂移）。</li>
+</ul>
+
+<p>跨过该阈值后，哪怕在 <code>2T</code> token 预训练之上继续做 <strong><code>10</code> 个 epoch 的 <code>SPT</code></strong>，模型不仅没有过拟合，下游指标还呈线性稳定爬升，<strong><code>MMLU</code> 还能继续涨 <code>+5</code> 个百分点</strong>。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/lora-sft-hygiene-merging-and-upcycling/lora-capacity-spt-and-upcycling.png" alt="后训练微调边界、大 Batch SPT 与 Upcycling 权衡汇总：(a) 32B 微调中单卡 LoRA（10h）与八卡全量（1.5h）总卡时相近（10 vs. 12 GPU-h），省显存不省算力，且 RL 的 O(1) bit/episode 低秩匹配与 SFT &gt;50% 容量墙、Q/KV 秩不对称及 4K→7K 长度泛化下降形成对照；(b) SPT 千倍 batch 阈值（6B MoE 32M、20B 64M tokens）支撑 10 轮线性涨点（2T 后 MMLU +5 点）；(c) 1T→2T Upcycling 90% 收益回收案例与 (d) KITE 等训练 FLOPs 下 MMLU/推理代价对比，附 Shadow-FT 与 C2M3 合并规则。" width="1400" height="605" style="aspect-ratio: 1400 / 605;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：后训练微调边界、大 Batch SPT 与 Upcycling 权衡汇总：(a) 32B 微调中单卡 LoRA（10h）与八卡全量（1.5h）总卡时相近（10 vs. 12 GPU-h），省显存不省算力，且 RL 的 O(1) bit/episode 低秩匹配与 SFT &gt;50% 容量墙、Q/KV 秩不对称及 4K→7K 长度泛化下降形成对照；(b) SPT 千倍 batch 阈值（6B MoE 32M、20B 64M tokens）支撑 10 轮线性涨点（2T 后 MMLU +5 点）；(c) 1T→2T Upcycling 90% 收益回收案例与 (d) KITE 等训练 FLOPs 下 MMLU/推理代价对比，附 Shadow-FT 与 C2M3 合并规则。</figcaption>
+</figure>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>工程审视：<code>SPT</code> 的“步数混淆因子”与算力成本</strong></p>
+  <p>把 Batch Size 放大 1,000 倍，在相同数据量下意味着总优化器步数骤降。实测 <strong><code>5</code> 轮 <code>SPT</code> 才追平 <code>2</code> 轮传统小 Batch SFT</strong>，换算下来需要消耗约 <strong><code>2.5×</code> 的额外计算量</strong>，且少步数本身就会减少过拟合与遗忘。因此，只有在集群算力充裕、多卡并发放得下几千万 token 级大 Batch 且你急需多轮吃透稀缺高质量 SFT 数据时，<code>SPT</code> 才划算；中小集群切勿盲目照搬。</p>
+</div>
+
+<hr>
+
+<h2 id="zh-s3">3. 模型合并实战：<code>Shadow-FT</code>、<code>C2M3</code> 与方法边界<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>当多条业务线分别跑出各自擅长的专业检查点，或者想在不重训全量混合配比的前提下刷新能力时，<strong>模型合并（Model Merging）</strong>是最廉价的合版手段，但不同合并算法之间的实际落地差距极大。</p>
+
+<ul>
+  <li><strong>线性平均 + 小步 Polish vs. <code>Task Arithmetic</code> / <code>TIES</code> / <code>DARE</code></strong>：大量跨任务对比给出了一致的实操结论——<strong>不同技能检查点做加权线性平均（Model Soups / Short-Window 200-step Averaging），再接极短步数的小学习率 Polish</strong>，效果稳稳压过各种免训复杂符号掩码拼接；<code>Task Arithmetic</code> 与 <code>TIES</code> / <code>DARE</code> 虽然完全免训练，但在 SFT/RL 后权重分布偏移较大时天花板明显偏低，且若不补小步 Polish 很容易出现指令格式混沌。关于预训练期 <code>WSM</code> 权重合并等价于学习率衰减的严格推演与二次曲率边界，见《<a href="../continual-learning-wsm-and-sparse-memory/?lang=zh">参数持续学习为什么难防遗忘：WSM 权重合并、SAM 盆地与稀疏记忆</a>》。另外，若计划后续合并多分支微调模型，微调阶段采用 <code>Muon</code> 相比 <code>Adam</code> 更能减轻任务间梯度冲突。</li>
+  <li><strong><code>Shadow-FT</code>（借 Base 之身，还 Chat 之魂）</strong>：如果直接在一个已经做过强对齐的 <code>Chat</code> 模型上继续 SFT，很容易因为原有权重落入窄盆地而丢掉对话能力或掉分。<code>Shadow-FT</code> 换了一步操作：先在同源 <strong><code>Base</code></strong> 模型上做 SFT 得到权重增量 $\Delta = W_{\text{Base-SFT}} - W_{\text{Base}}$，再把这份干净的增量直接加回 <code>Chat</code> 权重 $W_{\text{Chat}} + \Delta$。它把“在 Base 上学得更顺”的梯度增量无痛嫁接给“保持完整指令与对话分布”的 Chat 模型，在低成本刷新专有技能时经常反超直接微调 Chat。</li>
+  <li><strong><code>C2M3</code>（循环一致多模型合并，<a href="https://arxiv.org/abs/2405.17897" target="_blank" rel="noopener">arXiv:2405.17897</a>）</strong>：多模型合并一旦各分支走远，神经元排列对齐就会失效。<code>C2M3</code> 通过循环一致性排列约束让多个模型回到同一光滑低损盆地。但这里有一条<strong>铁定的工程禁令</strong>：<strong>合并即部署，合并完成后绝对不要再接续微调或加训</strong>——实测一旦在 <code>C2M3</code> 合并后的权重上继续训练，就会立刻打破循环一致性约束，导致验证分不升反降。</li>
+</ul>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>合并策略</th><th>典型做法</th><th>是否需后续训练</th><th>适用场景与关键避坑</th></tr></thead>
+    <tbody>
+      <tr><td><strong>线性平均 + Polish</strong></td><td>$\sum_k \alpha_k W_k$ 后小 LR 微调</td><td>需要极短 Polish</td><td>多技能常规合版首选；不加 Polish 的 RL 合版易格式错乱</td></tr>
+      <tr><td><strong><code>Task Arithmetic</code> / <code>TIES</code> / <code>DARE</code></strong></td><td>任务向量加减、符号投票与随机丢弃</td><td>免训</td><td>快速零算力原型拼装；性能天花板低于线性+Polish</td></tr>
+      <tr><td><strong><code>Shadow-FT</code></strong></td><td>$W_{\text{Chat}} + (W_{\text{Base-SFT}} - W_{\text{Base}})$</td><td>不需要</td><td><code>Chat</code> 模型微调易损通用能力时用来无痛刷新技能</td></tr>
+      <tr><td><strong><code>C2M3</code></strong></td><td>循环一致性置换对齐后合并</td><td><strong>严禁再训</strong></td><td>跨分支多模型无损融合；合并后继续微调必破一致掉点</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="zh-s4">4. Upcycling 经济学与 <code>KITE</code>（KV 不变扩展）<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>如果发现现有基座参数已经顶到上限，不想把数万亿 token 的预训练从头重跑一遍，<strong>Upcycling（层复制或 MoE 扩参后继续恢复训练）</strong> 是最诱人的折中。可一旦把<strong>训练算力、独特数据量（unique tokens）与推理服务成本</strong>摆在同一张表里，Upcycling 的真实性价比非常微妙。</p>
+
+<h3 id="zh-s4-1">4.1 <code>1T → 2T</code> Upcycling 的 90% 恢复账与“赚训练、亏推理”陷阱<a class="heading-anchor" href="#zh-s4-1" aria-label="复制小节链接">#</a></h3>
+
+<p>用一组直观的数量级算例看清传统 Upcycling 的得失（见<strong>图 1(c)</strong>）：假设一个 <code>1T</code> 模型从零训练 <code>20T</code> tokens 达到基准分 <code>60</code>，一个 <code>2T</code> 模型从零训练 <code>20T</code> tokens 达到 <code>70</code>；如果先训好 <code>1T</code> 模型（<code>20T</code> tokens），再将其扩展至 <code>2T</code> 参数并额外做 <code>+2T</code> tokens 的恢复训练（总计 <code>22T</code> tokens，增耗约 <code>10%</code> 词元预算），模型可以拿到 <code>69</code> 分——相当于<strong>仅用约 10% 的追加训练词元就回收了从 1T 扩到 2T <code>+10</code> 分增幅的 <code>90%</code></strong>。</p>
+
+<p>但工程团队往往忽略了另外两道硬代价：</p>
+
+<ol>
+  <li><strong>赚训练、亏推理</strong>：哪怕只差了 <code>1</code> 分（<code>69</code> vs. <code>70</code>），上线后你要永久为这台 <code>2T</code> 模型支付全额 <code>2T</code> 的推理服务成本——对高并发旗舰模型来说，“省了一笔一次性训练费、换来全生命周期更差的推理性价比”往往并不划算；</li>
+  <li><strong>用数据换算力，且尚无稳定 Scaling Law</strong>：Upcycling 相当于用额外的恢复数据，换取跳过大模型早期冷启的训练算力。如果团队已经撞上<strong>独特数据墙（unique data bound）</strong>——必须对齐总 unique tokens 而非训练 FLOPs——Upcycling 的结构性路径依赖会让它打不过老老实实从零训练，而且切换点与扩参比例自由度太高，至今缺少跨规模可靠外推的 Scaling Law。</li>
+</ol>
+
+<h3 id="zh-s4-2">4.2 <code>KITE</code>（<a href="https://arxiv.org/abs/2609.27294" target="_blank" rel="noopener">arXiv:2609.27294</a>）：把新参数放到不碰 KV 的解码侧<a class="heading-anchor" href="#zh-s4-2" aria-label="复制小节链接">#</a></h3>
+
+<p>为了打破传统 Upcycling“扩参必涨推理费”的困境，Hu 等人（2026，<a href="https://arxiv.org/abs/2609.27294" target="_blank" rel="noopener">arXiv:2609.27294</a>）受 <code>YOCO</code> 跨层 KV 共享启发，提出了 <strong><code>KITE</code>（KV-Invariant Transformer Expansion）</strong>。</p>
+
+<p>它的核心三步如<strong>图 2</strong> 顶部所示：先训练一个轻量的 Prefiller；在扩张阶段<strong>只增加只读 KV 的解码侧容量</strong>（例如扩充不改变 Prefill KV 表示的解码层，或只把已有 MoE 专家在解码侧多激活几路如 <code>top-4 → top-8</code>），让 Prefill 计算量与 KV Cache 体积保持不变；最后继续恢复训练。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/lora-sft-hygiene-merging-and-upcycling/hu2026-kite-expansion-tradeoff.png" alt="原论文图（Hu et al., 2026, Fig. 1）：KITE（KV 不变 Transformer 扩展）三阶段路线与收益权衡——在等价累计训练计算量（1.00×）下，传统从头扩至 63B 会带来 +36.5% 推理代理代价（损失 1.5921），而 KITE 的 67B SST 将新参数置于不改变 KV 的解码侧，以更低损失（1.5900）实现 -6.7% 推理代理代价（相对 47B 基线，arXiv:2609.27294）。" width="1400" height="762" style="aspect-ratio: 1400 / 762;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：KITE（KV 不变 Transformer 扩展）三阶段路线与收益权衡——在等价累计训练计算量（1.00×）下，传统从头扩至 63B 会带来 +36.5% 推理代理代价（损失 1.5921），而 KITE 的 67B SST 将新参数置于不改变 KV 的解码侧，以更低损失（1.5900）实现 -6.7% 推理代理代价（相对 47B 基线，<a href="https://arxiv.org/abs/2609.27294" target="_blank" rel="noopener">arXiv:2609.27294</a>）。（原论文 Hu et al., 2026, Fig. 1）</figcaption>
+</figure>
+
+<p>在严格对齐 <strong><code>1.00×</code> 累计训练计算量</strong>（对比 <code>47B classic</code> 基线：损失 <code>1.6006</code>、<code>MMLU 58.44%</code>、激活参数 P/D <code>1.48B / 1.48B</code>）时，<strong>图 2</strong> 与 <strong>图 1(d)</strong> 给出了一组明显的反转：</p>
+
+<ul>
+  <li><strong><code>63B classic</code> 从零扩展</strong>：训练损失降至 <code>1.5921</code>（<code>-0.0085</code>）、<code>MMLU</code> 升至 <code>59.39%</code>，但激活参数膨胀为 P/D <code>2.02B / 2.02B</code>，带来 <strong><code>+36.5%</code> 的推理代理代价</strong>；</li>
+  <li><strong><code>67B SST</code>（<code>KITE</code> 扩展）</strong>：把激活分布改写为 <strong>Prefill <code>1.12B</code> / Decode <code>2.15B</code></strong>，在等价训练算力下把训练损失压到更低的 <code>1.5900</code>（<code>-0.0106</code>）、<code>MMLU</code> 升至 <strong><code>60.54%</code></strong>，同时在面向智能体的 <strong><code>75:25</code> Prefill:Decode 混合负载</strong>下将推理代理代价降为 <strong><code>-6.7%</code></strong>。</li>
+</ul>
+
+<p><strong>图 3</strong> 把这四条后训练与扩参路线放到同一个架构决策坐标系里对照：从低秩旁路的 <code>O(1)</code> bit 容量上限、大 Batch <code>SPT</code> 的防遗忘边界、到合并后禁训与 <code>KITE</code> 的 KV 不变约束。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 276" role="img" aria-label="左：LoRA 省显存不省算力与 RL/SFT 容量鸿沟；右：KITE KV 不变扩展与 Upcycling">
+      <defs>
+      <marker id="i15f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i15f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i15f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i15f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i15f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="252" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">左：LoRA 省显存不省算力与 RL/SFT 容量鸿沟；右：KITE KV 不变扩展与 Upcycling</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="204" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. LoRA 成本账与 SFT 容量墙 / 秩不对称</text>
+
+      <rect class="tz-node" x="36" y="84" width="344" height="34" rx="6"/>
+      <text class="tz-sub" x="208" y="105" text-anchor="middle" font-size="9.2">32B: LoRA (1卡×10h=10h) vs. Full-FT (8卡×1.5h=12h)</text>
+
+      <rect class="tz-warn" x="36" y="126" width="344" height="36" rx="6"/>
+      <text class="tz-warn-text" x="208" y="148" text-anchor="middle" font-size="9.2" font-weight="600">RL O(1) bit 低秩可行 · SFT >50% 容量撞墙 (4K→7K 掉分)</text>
+
+      <rect class="tz-op" x="36" y="170" width="344" height="36" rx="6"/>
+      <text class="tz-op-text" x="208" y="192" text-anchor="middle" font-size="9.2" font-weight="600">SPT 临界 batch: 6B MoE 32M / 20B 64M (+5 MMLU)</text>
+
+      <text class="tz-sub" x="208" y="232" text-anchor="middle" font-size="9.2">高秩需求不对称: Q(1536) > KV(512) · 注意角色掩码与 Packing 隔离</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="204" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. Upcycling 与 KITE (1.00× 训练算力的代价转移)</text>
+
+      <rect class="tz-warn" x="418" y="86" width="344" height="38" rx="6"/>
+      <text class="tz-warn-text" x="590" y="109" text-anchor="middle" font-size="9.2" font-weight="600">传统 63B 从头扩: 1.00× 训练算力 → +36.5% 推理税</text>
+
+      <path class="tz-edge-op" d="M 590 124 L 590 138" marker-end="url(#i15f1-zh-arr-op)"/>
+
+      <rect class="tz-op" x="418" y="140" width="344" height="40" rx="6"/>
+      <text class="tz-op-text" x="590" y="164" text-anchor="middle" font-size="9.2" font-weight="600">KITE 67B SST (KV 不变): 1.00× 训练 → -6.7% 推理代理!</text>
+
+      <rect class="tz-node" x="418" y="190" width="344" height="40" rx="6"/>
+      <text class="tz-sub" x="590" y="214" text-anchor="middle" font-size="9.2">1T→2T Upcycling 回收 90% 收益 · Shadow-FT 追回 SFT</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 3</strong>：32B LoRA 省显存不省卡时、RL O(1)-bit 对 SFT >50% 容量墙与 Q/KV 秩不对称、SPT 32M/64M batch 阈值，以及 KITE（67B SST 将 +36.5% 推理代理税压成 -6.7%）与 1T→2T Upcycling 收益对照。</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="zh-s5">5. 可执行核验脚本与工程选型总结<a class="heading-anchor" href="#zh-s5" aria-label="复制小节链接">#</a></h2>
+
+<p>用下面这段自包含 Python 脚本，一次性核验 <code>32B</code> LoRA 与全量的卡时比、RL <code>rank=8</code> 参数占比、<code>1T → 2T</code> 90% 回收比例，以及 <code>KITE</code> 在 <code>75:25</code> Prefill 主导负载与纯 Decode 负载下的推理代价反转：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-com"># Sanity check for LoRA cost, capacity, upcycling &amp; KITE proxy</span>
+lora_gpuh, full_gpuh = <span class="tok-num">1</span> * <span class="tok-num">10.0</span>, <span class="tok-num">8</span> * <span class="tok-num">1.5</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;32B LoRA={lora_gpuh:.1f} vs Full={full_gpuh:.1f} GPU-h, &quot;</span>
+      f<span class="tok-str">&quot;wall={10.0 / 1.5:.2f}x slower&quot;</span>)
+
+d, r = <span class="tok-num">4096</span>, <span class="tok-num">8</span>
+pct = (<span class="tok-num">2</span> * d * r) / (d * d) * <span class="tok-num">100.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;LoRA r=8 on 4096x4096: {2 * d * r} params ({pct:.2f}%)&quot;</span>)
+
+recovery = (<span class="tok-num">69.0</span> - <span class="tok-num">60.0</span>) / (<span class="tok-num">70.0</span> - <span class="tok-num">60.0</span>) * <span class="tok-num">100.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;1T-&gt;2T upcycling gain recovered: {recovery:.1f}%&quot;</span>)
+
+<span class="tok-com"># KITE active-param proxy vs 47B classic (1.48B P / 1.48B D)</span>
+p47, d47 = <span class="tok-num">1.48</span>, <span class="tok-num">1.48</span>
+p63, d63 = <span class="tok-num">2.02</span>, <span class="tok-num">2.02</span>
+p67, d67 = <span class="tok-num">1.12</span>, <span class="tok-num">2.15</span>
+mix_47 = <span class="tok-num">0.75</span> * p47 + <span class="tok-num">0.25</span> * d47
+mix_63 = <span class="tok-num">0.75</span> * p63 + <span class="tok-num">0.25</span> * d63
+mix_67 = <span class="tok-num">0.75</span> * p67 + <span class="tok-num">0.25</span> * d67
+t63 = (mix_63 / mix_47 - <span class="tok-num">1</span>) * <span class="tok-num">100</span>
+t67 = (mix_67 / mix_47 - <span class="tok-num">1</span>) * <span class="tok-num">100</span>
+td_only = (d67 / d47 - <span class="tok-num">1</span>) * <span class="tok-num">100</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;63B classic active tax: {t63:+.1f}%&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;67B SST (75:25 P:D): {t67:+.1f}% (paper -6.7%)&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;67B SST (decode-only): {td_only:+.1f}% (decode caveat)&quot;</span>)</code></pre>
+</div>
+
+<p>最后用一张速查表汇总何时该用、何时坚决别碰每一种方案：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>技术路线</th><th>什么时候优先选</th><th>什么时候绝对不要用</th></tr></thead>
+    <tbody>
+      <tr><td><strong>LoRA / QLoRA</strong></td><td>单卡本地显存受限、短序列 <code>RLVR</code>、多租户动态合并服务</td><td>租多卡云算力想“省 SFT 算力”、长上下文 <code>4K+</code> 抽取或知识密集 SFT</td></tr>
+      <tr><td><strong>大 Batch <code>SPT</code></strong></td><td>算力充裕、稀缺高质量 SFT 数据需跑 5–10 轮且防遗忘</td><td>算力紧张的小集群（<code>5</code> 轮 <code>SPT</code> 约耗 <code>2.5×</code> 算力）</td></tr>
+      <tr><td><strong><code>Shadow-FT</code> / <code>C2M3</code></strong></td><td>用 Base 增量无痛刷新 Chat 技能、或多分支无损合版</td><td>对 <code>C2M3</code> 合并后的权重继续加训（必破循环一致性并掉点）</td></tr>
+      <tr><td><strong>传统 Upcycling</strong></td><td>训练预算卡死且仍有充足恢复语料，能接受少量指标妥协</td><td>追求极致的旗舰推理性价比，或独特预训练数据已耗尽</td></tr>
+      <tr><td><strong><code>KITE</code>（KV 不变扩展）</strong></td><td>Prefill 主导的 Agentic / 长文档负载（<code>75:25</code> 附近）</td><td>极度偏重长生成 Decode 的低时延对话（<code>2.15B</code> 激活解码与 EP 通信仍会涨成本）</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">补充算术与工程自检：LoRA 秩容量、SFT Mask 核对与 KITE Decode 反转</span></summary>
+  <div class="tb-details-body">
+<ol>
+  <li><strong>为什么 <code>KITE</code> 在 <code>75:25</code> 省钱却可能在纯生成场景变贵</strong>：在 Prefill 主导的智能体任务（大量读代码库与工具历史、生成简短调用）中，激活参数按 <code>0.75 * 1.12 + 0.25 * 2.15 = 1.3775B</code> 加权，相对 <code>47B</code> 的 <code>1.48B</code> 下降约 <code>6.9%</code>（与论文完整解析代理指标 <code>-6.7%</code> 吻合）；但如果你的上线流量几乎全是长思维链纯 Decode（<code>P:D</code> 倒挂），解码侧激活参数从 <code>1.48B</code> 涨到 <code>2.15B</code>（<code>+45.3%</code>）再加上 MoE 多激活专家的 <code>All-to-All</code> 通信，会立刻吃掉 Prefill 端的节省。</li>
+  <li><strong>SFT 训练前五分钟自检清单</strong>：随机抽两条打包后的 <code>input_ids</code> 与 <code>labels</code> 反向解码打印——确认 <code>(a)</code> <code>system</code>、<code>user</code> 与 <code>tool</code> 输出位置的 <code>label == -100</code>；<code>(b)</code> <code>cu_seqlens</code> 每个样本结尾都有真实的 <code>eos_id</code> 而不是截断后丢失；<code>(c)</code> 没有把含隐藏拒绝措辞或投机风格的合成长回复直接不加过滤地全量灌入。</li>
+  <li><strong>LoRA 与全量更新的奇异值对比</strong>：全量微调（以及 <code>NoRA</code> 初始化归一化后的适配器）把梯度能量沿任务相关方向平顺分布；普通大 LR LoRA 容易在少数顶层奇异方向插入“入侵维”，这正是它在 <code>4K → 7K</code> 外推与持续学习上同时比全量退化更快的共同几何原因。</li>
+</ol>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Hu et al. (2026). <em>KITE: KV-Invariant Transformer Expansion for Efficient Agentic LLM Scaling</em>. <a href="https://arxiv.org/abs/2609.27294" target="_blank" rel="noopener">arXiv:2609.27294</a>.</li>
+  <li>Edward J. Hu et al. (2021). <em>LoRA: Low-Rank Adaptation of Large Language Models</em>. <a href="https://arxiv.org/abs/2106.09685" target="_blank" rel="noopener">arXiv:2106.09685</a> · Reece Shuttleworth et al. (2024). <em>LoRA vs Full Fine-tuning: An Illusion of Equivalence</em>, <a href="https://arxiv.org/abs/2410.21228" target="_blank" rel="noopener">arXiv:2410.21228</a>.</li>
+  <li>Soufiane Hayou et al. (2024). <em>LoRA+: Efficient Low Rank Adaptation of Large Models</em>, <a href="https://arxiv.org/abs/2402.12354" target="_blank" rel="noopener">arXiv:2402.12354</a> · <em>Normalized Low-Rank Adaptation (<code>NoRA</code>)</em> (2026).</li>
+  <li>Sadhika Malladi, Samy Jelassi, &amp; Dylan Foster (2026). <em>TailSFT: Filtered Fine-Tuning Improves Post-Training Performance</em>, <a href="https://arxiv.org/abs/2608.25756" target="_blank" rel="noopener">arXiv:2608.25756</a> · <em>On the Generalization of SFT (<code>DFT</code>)</em>, <a href="https://arxiv.org/abs/2508.05629" target="_blank" rel="noopener">arXiv:2508.05629</a>.</li>
+  <li>Donato Crisostomi et al. (2024). <em>Cycle-Consistent Multi-Model Merging (<code>C2M3</code>)</em>, <a href="https://arxiv.org/abs/2405.17897" target="_blank" rel="noopener">arXiv:2405.17897</a> · <em>Muon vs Adam: Gradient Conflict in Model Merging</em> (empirical finding).</li>
+  <li><em>Shadow-FT: Instruct Tuning from Base, then Merge Back</em> · InternLM <a href="https://github.com/InternLM/xtuner" target="_blank" rel="noopener"><code>xtuner</code></a> (<code>Sorted Packing</code>) · Zhanda Zhu et al. (2025). <a href="https://arxiv.org/abs/2510.00206" target="_blank" rel="noopener"><code>LoRAFusion</code></a>, <a href="https://arxiv.org/abs/2510.00206" target="_blank" rel="noopener">arXiv:2510.00206</a>.</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>"Parameter-efficient fine-tuning matches full fine-tuning at a fraction of the parameters" is one of the most expensive half-truths in post-training. In verifiable-reward RL (RLVR), small-rank LoRA often matches full fine-tuning on standard reasoning runs. Switch to supervised fine-tuning (SFT), long-context extraction, or broad capability adaptation, however, and LoRA starts dropping extractions inside 4K tokens, emits premature <code>&lt;eos&gt;</code> tokens, and still lags Full-FT even when adapter parameters exceed <strong><code>50%</code></strong> of the base model.</p>
+
+<p>Zooming out, post-training teams constantly trade off four levers: <strong>when LoRA or Full-FT wins, how <code>SPT</code> super-batches and SFT hygiene prevent silent regressions, how <code>Shadow-FT</code> and <code>C2M3</code> merge capabilities safely, and when <code>Upcycling</code> or KV-invariant <code>KITE</code> (<code>arXiv:2609.27294</code>) pays back</strong>. Below is the arithmetic and failure map for each choice.</p>
+
+<hr>
+
+<h2 id="en-s1">1. LoRA Reality Check: VRAM vs. FLOPs, Capacity Walls, and Length Drop<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Begin with the rental bill people skip when pitching LoRA. Fine-tuning a <code>32B</code> model with single-GPU LoRA takes roughly <code>10</code> hours (<strong><code>10.0 GPU-hours</code></strong>), whereas running 8-GPU Full-FT on the same dataset finishes in <code>1.5</code> hours (<strong><code>12.0 GPU-hours</code></strong>). Total GPU rental cost is nearly identical (<code>10</code> vs. <code>12</code> GPU-hours), while single-GPU LoRA runs <strong><code>6.67×</code> slower in wall-clock time</strong>.</p>
+
+<p>Why? LoRA never skips frozen-backbone forward matmuls or activation backpropagation—it saves <strong>optimizer states and gradient VRAM</strong> (plus disk footprint), not FLOPs. On rented multi-GPU clusters, "LoRA saves training compute" is mostly fiction. LoRA's real economic wins sit in two specific regimes:</p>
+
+<ol>
+  <li><strong>Hard local VRAM ceilings</strong> (e.g., fitting a <code>32B</code> run on one card, or QLoRA on <code>2×4090</code> via <code>Unsloth</code>);</li>
+  <li><strong>Multi-tenant dynamic serving and shared-backbone training</strong>: serving thousands of adapters over shared KV caches (<code>Punica</code>, <code>S-LoRA</code>, <code>ALoRA</code>), or co-training multiple adapters in a single backbone pass via <code>LoRAFusion</code> (<a href="https://arxiv.org/abs/2510.00206" target="_blank" rel="noopener">arXiv:2510.00206</a>).</li>
+</ol>
+
+<h3 id="en-s1-1">1.1 Why RL Fits in Low Rank While SFT Hits a <code>&gt;50%</code> Capacity Wall<a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p>Why does <code>rank=8</code> hold up in 8B RLVR yet stall in SFT? The gap comes from <strong>information-theoretic bandwidth and optimization dynamics</strong>:</p>
+
+<ul>
+  <li><strong>RL's $O(1)$ bit/episode low-rank sufficiency</strong>: As analyzed in <a href="../rlvr-passk-coverage-and-optimal-baselines/">Why RLVR Raises Pass@1 Yet Erodes Pass@k: Coverage Profiles, Optimal Baselines, and 1-Bit Parameter Sparsity</a>, outcome RL injects at most $O(1)$ bit per episode, shifting <code>&lt;10%</code> of tokens and updating a <code>5%–30%</code> sparse subnetwork. On a <code>4096×4096</code> projection, <code>rank=8</code> (<code>65,536</code> parameters, or <code>0.39%</code> of the matrix) easily stores a thousand episodes of scalar signal—though <code>rank=1</code> overclaims on complex skill composition, and <code>grouped GEMM + multi-LoRA</code> MoE kernels remain immature.</li>
+  <li><strong>SFT's <code>&gt;50%</code> capacity wall and altered dynamics</strong>: SFT supervises every token across high-entropy distributions, and low-rank parameterization $\Delta W = B A$ reshapes gradient geometry. Pushing LoRA adapters past <strong><code>&gt;50%</code> of total model parameters</strong> still trails Full-FT, with returns saturating early. Retaining full-rank weights with low-rank gradient projection (<code>GaLore</code>) or normalizing the down-projection matrix (<code>NoRA</code>: <code>Norm(A)x</code>, aligning early gradient dynamics while merging back at zero inference cost) avoids part of that gap; when using orthogonalized <code>Dimuon</code> on LoRA, expect optimal LRs <code>10–100×</code> higher than <code>AdamW</code> (<code>~15×</code> for SFT, <code>~60×</code> for RL).</li>
+  <li><strong><code>Q(1536) &gt; KV(512)</code> rank asymmetry and fair baselines</strong>: Ablations show sharp attention asymmetry—cutting <code>Q</code> LoRA rank hurts badly, whereas <code>KV</code> at <code>512</code> already approaches <code>GQA-8</code> group size with flat returns beyond <code>512</code>. And when benchmarking sparse fine-tuning against LoRA, match <strong>inference TPS</strong> or compare against <strong>multi-LoRA</strong>, not a single small adapter.</li>
+  <li><strong><code>4K → 7K</code> length degradation and intruder dimensions</strong>: In empirical <code>4K → 7K</code> long-context extraction runs, Full-FT extrapolates smoothly to 7K, whereas LoRA drops extractions inside 4K and emits premature <code>&lt;eos&gt;</code> stops. Mechanistically, Shuttleworth et al. (<a href="https://arxiv.org/abs/2410.21228" target="_blank" rel="noopener">arXiv:2410.21228</a>) and <code>LoRA+</code> (<a href="https://arxiv.org/abs/2402.12354" target="_blank" rel="noopener">arXiv:2402.12354</a>) show that low-rank updates inject spectral "intruder dimensions" that perturb top singular values and accelerate forgetting; for long-horizon tasks or dense knowledge injection, default to Full-FT or <code>NoRA</code> / orthogonal initialization.</li>
+</ul>
+
+<hr>
+
+<h2 id="en-s2">2. SFT Engineering Hygiene and Super-Batch <code>SPT</code> Scaling<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Most SFT regressions are silent data-pipeline bugs rather than optimizer flaws. Four hygiene checks catch the majority of production failures, followed by how <code>SPT</code> scales batch size to break the multi-epoch forgetting wall.</p>
+
+<h3 id="en-s2-1">2.1 Four Silent SFT Hygiene Traps<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<ol>
+  <li><strong>Loss masking and role/template mismatch</strong>: SFT loss must mask out <code>system</code>, <code>user</code>, and all external <code>tool</code> output tokens (<code>label = -100</code>), supervising only assistant reasoning and action tokens. Cross-API schemas diverge here—OpenAI Chat formats often map tool responses onto the <code>user</code> role, whereas Anthropic defines a dedicated <code>tool</code> role—so <code>apply_chat_template</code> bugs silently train models to memorize prompt boilerplate or tool stack traces.</li>
+  <li><strong>Packing boundary leakage and missing <code>eos_id</code></strong>: Sequence packing (such as <code>XTuner</code>'s <code>Sorted Packing</code>) eliminates padding waste via <code>cu_seqlens</code> or block-diagonal masks, yet missing <code>&lt;bos&gt;</code>/<code>&lt;eos&gt;</code> separators or an unset tokenizer <code>eos_id</code> collapses <code>cu_seqlens</code> boundaries into fixed-length chunks and leaks cross-document context.</li>
+  <li><strong>Loss weighting traps (<code>DFT</code>) and hidden behavior leakage</strong>: One-line probability-weighted objectives (<code>loss = (p * loss).mean()</code> in <code>DFT</code>) or naive token weighting can boost narrow benchmarks while pruning long-tail factual recall and collapsing entropy; likewise, <code>TailSFT</code> (<a href="https://arxiv.org/abs/2608.25756" target="_blank" rel="noopener">arXiv:2608.25756</a>) pays off mainly when base coverage on hard tasks is deficient, not on easy SFT splits. Even clean-looking synthetic single-turn conversations from strong teachers can transmit reward-hacking or defensive verbosity traits invisible to LLM judges, requiring influence-function token masking to sanitize.</li>
+  <li><strong>LR-decay handoff and MTP weight scaling</strong>: Running SFT right after aggressive pretraining cosine decay traps weights in narrow minima; leaving residual LR flatness (via shorter decay or <code>WSM</code> averaging) preserves plasticity, while MTP head loss weights often need downscaling during fine-tuning.</li>
+</ol>
+
+<h3 id="en-s2-2">2.2 <code>SPT</code> (<code>1,000×</code> Batch Size) Critical Thresholds and Confounders<a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Standard SFT overfits within 2–3 epochs and erases pretraining knowledge. <strong><code>SPT</code></strong> reverses this by scaling SFT batch size by <strong><code>1,000×</code></strong> so no single update memorizes individual traces.</p>
+
+<p>Empirical non-overfitting thresholds appear in <strong>Figure 1(b)</strong>:</p>
+
+<ul>
+  <li><strong><code>6B</code> MoE</strong>: critical batch threshold sits around <strong><code>32M</code> tokens/step</strong>;</li>
+  <li><strong><code>20B</code> model</strong>: critical batch threshold rises to <strong><code>64M</code> tokens/step</strong> (shifting with dataset diversity and sequence length).</li>
+</ul>
+
+<p>Above that threshold, running <strong><code>10</code> epochs of <code>SPT</code></strong> after <code>2T</code> tokens of pretraining yields steady linear downstream gains without catastrophic forgetting—still adding <strong><code>+5</code> MMLU points</strong>.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/lora-sft-hygiene-merging-and-upcycling/lora-capacity-spt-and-upcycling.png" alt="Post-training LoRA regimes, SPT batch thresholds, and upcycling trade-offs: (a) 32B LoRA (1 GPU × 10h = 10 GPU-h) vs. Full-FT (8 GPUs × 1.5h = 12 GPU-h) saves VRAM rather than FLOPs, contrasting O(1)-bit RL low-rank sufficiency with SFT&#x27;s &gt;50% capacity wall, Q(1536)&gt;KV(512) asymmetry, and 4K→7K length drop; (b) SPT critical batch thresholds (32M for 6B MoE, 64M for 20B) sustaining 10-epoch gains (+5 MMLU after 2T); (c) 1T→2T upcycling 90% recovery example; and (d) KITE MMLU/inference cost at equal train FLOPs, plus Shadow-FT and C2M3 merging rules." width="1400" height="605" style="aspect-ratio: 1400 / 605;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Post-training LoRA regimes, SPT batch thresholds, and upcycling trade-offs: (a) 32B LoRA (1 GPU × 10h = 10 GPU-h) vs. Full-FT (8 GPUs × 1.5h = 12 GPU-h) saves VRAM rather than FLOPs, contrasting O(1)-bit RL low-rank sufficiency with SFT's &gt;50% capacity wall, Q(1536)&gt;KV(512) asymmetry, and 4K→7K length drop; (b) SPT critical batch thresholds (32M for 6B MoE, 64M for 20B) sustaining 10-epoch gains (+5 MMLU after 2T); (c) 1T→2T upcycling 90% recovery example; and (d) KITE MMLU/inference cost at equal train FLOPs, plus Shadow-FT and C2M3 merging rules.</figcaption>
+</figure>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">Caveat</span>
+  <p><strong>Caveat: The Optimizer-Step Confounder in <code>SPT</code></strong></p>
+  <p>Scaling batch size by <code>1,000×</code> slashes the number of gradient steps per epoch. Empirically, <strong><code>5</code> epochs of <code>SPT</code> match <code>2</code> epochs of standard SFT</strong>—costing roughly <strong><code>2.5×</code> more total compute</strong>—so fewer optimizer steps themselves account for part of the reduced forgetting. Use <code>SPT</code> when compute is abundant, multi-node batch scaling is cheap, and you must extract maximum juice from scarce curated SFT data.</p>
+</div>
+
+<hr>
+
+<h2 id="en-s3">3. Model Merging: <code>Shadow-FT</code>, <code>C2M3</code>, and Linear-Plus-Polish Boundaries<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>When merging specialized checkpoints or refreshing skills without re-tuning full pretraining mixtures, simple rules consistently beat elaborate zero-shot heuristics:</p>
+
+<ul>
+  <li><strong>Linear averaging + short polish vs. <code>Task Arithmetic</code> / <code>TIES</code> / <code>DARE</code></strong>: Across CV and NLP suites, weighted linear checkpoint averaging (<code>Model Soups</code>, or short-window <code>200-step</code> EMA) followed by a tiny low-LR polish consistently outperforms training-free <code>Task Arithmetic</code>, <code>TIES-Merge</code>, and <code>DARE</code>—both because SFT/RL drift breaks unpolished merging and because sign-trimming heuristics cap out lower. See <a href="../continual-learning-wsm-and-sparse-memory/">Why Parametric Continual Learning Forgets: WSM Merging, SAM Basins, and Sparse Memory</a> for <code>WSM</code> Abel summation and quadratic curvature bounds. If checkpoints are intended for merging, fine-tuning with <code>Muon</code> mitigates cross-task gradient conflict better than <code>Adam</code>.</li>
+  <li><strong><code>Shadow-FT</code> (Task-Delta Grafting)</strong>: Fine-tuning an already aligned <code>Chat</code> model directly often degrades conversation polish or instruction stability. <code>Shadow-FT</code> computes the instruction delta on the sibling <em>Base</em> checkpoint ($\Delta = W_{\text{Base-SFT}} - W_{\text{Base}}$) and adds it back onto the <code>Chat</code> checkpoint <span class="math-paren">($W_{\text{Chat}} + \Delta$)</span>, preserving chat priors while injecting new skills cheaply.</li>
+  <li><strong><code>C2M3</code> (<code>Cycle-Consistent Multi-Model Merging</code>, <a href="https://arxiv.org/abs/2405.17897" target="_blank" rel="noopener">arXiv:2405.17897</a>)</strong>: Aligns multi-model neuron permutations under cycle-consistency constraints so merged weights land in a shared low-loss basin. One strict deployment rule applies: <strong>deploy the merged <code>C2M3</code> checkpoint directly and NEVER fine-tune after merging</strong>, because post-merge gradient updates break cycle consistency and degrade accuracy.</li>
+</ul>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Merging Method</th><th>Core Operation</th><th>Post-Merge Training</th><th>Best Fit &amp; Failure Mode</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Linear Avg + Polish</strong></td><td>$\sum_k \alpha_k W_k$ + brief low-LR step</td><td>Short polish needed</td><td>Default for combining skill checkpoints; skipping polish hurts RL merges</td></tr>
+      <tr><td><strong><code>Task Arithmetic</code> / <code>TIES</code> / <code>DARE</code></strong></td><td>Task-vector arithmetic / sign trim</td><td>Training-free</td><td>Fast zero-compute prototyping; lower ceiling than linear + polish</td></tr>
+      <tr><td><strong><code>Shadow-FT</code></strong></td><td>$W_{\text{Chat}} + (W_{\text{Base-SFT}} - W_{\text{Base}})$</td><td>None</td><td>Refreshing Chat models when direct Chat-SFT degrades alignment</td></tr>
+      <tr><td><strong><code>C2M3</code></strong></td><td>Cycle-consistent permutation merge</td><td><strong>Forbidden</strong></td><td>Multi-branch fusion; continued FT post-merge breaks consistency</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<hr>
+
+<h2 id="en-s4">4. Upcycling Economics and <code>KITE</code> (<code>KV-Invariant Expansion</code>)<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>When an existing checkpoint hits its parameter ceiling, <strong>Upcycling</strong> (duplicating layers or expanding MoE capacity followed by recovery training) avoids restarting a multi-trillion-token run from scratch. Put training FLOPs, unique tokens, and serving cost on the same ledger, however, and standard upcycling carries sharp hidden costs.</p>
+
+<h3 id="en-s4-1">4.1 <code>1T → 2T</code> 90% Recovery Economics and the Inference Tax<a class="heading-anchor" href="#en-s4-1" aria-label="Copy section link">#</a></h3>
+
+<p>Consider the illustrative benchmark trade-off in <strong>Figure 1(c)</strong>: a <code>1T</code> model trained from scratch on <code>20T</code> tokens scores <code>60</code>, and a <code>2T</code> model trained from scratch on <code>20T</code> tokens scores <code>70</code>. Upcycling the <code>1T</code> checkpoint into <code>2T</code> and running <code>+2T</code> recovery tokens (<code>22T</code> total, <code>+10%</code> extra tokens) reaches <strong><code>69</code></strong>—recovering <strong><code>90%</code> of the <code>+10</code>-point gain</strong> for a small increment in training tokens.</p>
+
+<p>Two caveats decide whether that bargain actually makes sense:</p>
+
+<ol>
+  <li><strong>"Saves training, loses inference"</strong>: Once deployed, that <code>2T</code> upcycled checkpoint pays full <code>2T</code> serving FLOPs on every token while trailing a from-scratch <code>2T</code> model (<code>69</code> vs. <code>70</code>). For flagship high-traffic APIs, permanent inference inferiority rarely justifies one-time pretraining savings.</li>
+  <li><strong>"Trades data for compute" without a predictive Scaling Law</strong>: Upcycling still lacks a reliable multi-variable Scaling Law across split points and expansion ratios. Worse, if you are <strong>unique-data-bound</strong> (matching unique tokens rather than total FLOPs), path dependence prevents upcycling from matching full from-scratch training.</li>
+</ol>
+
+<h3 id="en-s4-2">4.2 <code>KITE</code> (<a href="https://arxiv.org/abs/2609.27294" target="_blank" rel="noopener">arXiv:2609.27294</a>): Expanding Only KV-Invariant Decoding Capacity<a class="heading-anchor" href="#en-s4-2" aria-label="Copy section link">#</a></h3>
+
+<p>To eliminate the inference tax of classical upcycling, Hu et al. (2026, <a href="https://arxiv.org/abs/2609.27294" target="_blank" rel="noopener">arXiv:2609.27294</a>) drew on <code>YOCO</code>-style cross-layer KV sharing to propose <strong><code>KITE</code> (<code>KV-Invariant Transformer Expansion</code>)</strong>. As illustrated at the top of <strong>Figure 2</strong>, <code>KITE</code> trains a compact Prefiller first, adds <strong>KV-reading decoding capacity</strong> (decoder-side layers or extra MoE top-$k$ activation such as <code>top-4 → top-8</code>) that leaves Prefill KV states unchanged, and continues training.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/lora-sft-hygiene-merging-and-upcycling/hu2026-kite-expansion-tradeoff.png" alt="Original paper figure (Hu et al., 2026, Fig. 1): KITE (KV-Invariant Transformer Expansion) three-stage pipeline and trade-offs—at 1.00× cumulative training compute, a classic 63B baseline incurs a +36.5% inference proxy tax (loss 1.5921), whereas KITE&#x27;s 67B SST places expanded capacity on KV-invariant decoding to reach 1.5900 loss at -6.7% inference proxy cost relative to 47B (arXiv:2609.27294)." width="1400" height="762" style="aspect-ratio: 1400 / 762;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: KITE (KV-Invariant Transformer Expansion) three-stage pipeline and trade-offs—at 1.00× cumulative training compute, a classic 63B baseline incurs a +36.5% inference proxy tax (loss 1.5921), whereas KITE's 67B SST places expanded capacity on KV-invariant decoding to reach 1.5900 loss at -6.7% inference proxy cost relative to 47B (<a href="https://arxiv.org/abs/2609.27294" target="_blank" rel="noopener">arXiv:2609.27294</a>). (Source: Hu et al., 2026, Fig. 1)</figcaption>
+</figure>
+
+<p>At <strong><code>1.00×</code> cumulative training compute</strong> against a <code>47B classic</code> baseline (<code>loss 1.6006</code>, <code>MMLU 58.44%</code>, active P/D <code>1.48B / 1.48B</code>), <strong>Figure 2</strong> and <strong>Figure 1(d)</strong> show a sharp reversal:</p>
+
+<ul>
+  <li><strong><code>63B classic</code> (from scratch)</strong>: lowers loss to <code>1.5921</code> (<code>-0.0085</code>) and lifts <code>MMLU</code> to <code>59.39%</code>, but raises active P/D parameters to <code>2.02B / 2.02B</code>—a <strong><code>+36.5%</code> inference proxy tax</strong>.</li>
+  <li><strong><code>67B SST</code> (<code>KITE</code> upcycled)</strong>: shifts active parameters to <strong><code>1.12B</code> Prefill / <code>2.15B</code> Decode</strong>, beating the <code>63B</code> baseline on both loss (<code>1.5900</code>, <code>-0.0106</code>) and <code>MMLU</code> (<strong><code>60.54%</code></strong>) while achieving a <strong><code>-6.7%</code> inference proxy cost</strong> under the paper's <strong><code>75:25</code> prefill-to-decode agentic mix</strong>.</li>
+</ul>
+
+<p><strong>Figure 3</strong> synthesizes these four regimes—LoRA rank/length bounds, <code>SPT</code> batch scaling, <code>Shadow-FT</code>/<code>C2M3</code> merging constraints, and <code>KITE</code>'s KV-invariant expansion—into one unified engineering map.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 276" role="img" aria-label="Left: LoRA Compute vs. SFT Capacity Wall; Right: KITE KV-Invariant Expansion">
+      <defs>
+      <marker id="i15f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i15f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i15f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i15f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i15f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="252" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">Left: LoRA Compute vs. SFT Capacity Wall; Right: KITE KV-Invariant Expansion</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="204" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. LoRA GPU-Hour Reality &amp; SFT Rank Asymmetry</text>
+
+      <rect class="tz-node" x="36" y="84" width="344" height="34" rx="6"/>
+      <text class="tz-sub" x="208" y="105" text-anchor="middle" font-size="9.2">32B FT: LoRA 1x10h (10h) vs. Full 8x1.5h (12h)</text>
+
+      <rect class="tz-warn" x="36" y="126" width="344" height="36" rx="6"/>
+      <text class="tz-warn-text" x="208" y="148" text-anchor="middle" font-size="9.2" font-weight="600">RL O(1)-bit fits LoRA; SFT >50% wall (Q 1536 > KV 512)</text>
+
+      <rect class="tz-op" x="36" y="170" width="344" height="36" rx="6"/>
+      <text class="tz-op-text" x="208" y="192" text-anchor="middle" font-size="9.2" font-weight="600">SPT batch threshold: 32M (6B MoE) / 64M (20B) -> +5 MMLU</text>
+
+      <text class="tz-sub" x="208" y="232" text-anchor="middle" font-size="9.2">SFT hygiene: guard system prompts, packing boundaries &amp; loss weights</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="204" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. Upcycling &amp; KITE (1.00x Train FLOP Budget Split)</text>
+
+      <rect class="tz-warn" x="418" y="86" width="344" height="38" rx="6"/>
+      <text class="tz-warn-text" x="590" y="109" text-anchor="middle" font-size="9.2" font-weight="600">Classic 63B expansion (1.00x): +36.5% inference proxy tax</text>
+
+      <path class="tz-edge-op" d="M 590 124 L 590 138" marker-end="url(#i15f1-en-arr-op)"/>
+
+      <rect class="tz-op" x="418" y="140" width="344" height="40" rx="6"/>
+      <text class="tz-op-text" x="590" y="164" text-anchor="middle" font-size="9.2" font-weight="600">KITE 67B SST (KV-invariant, 1.00x): -6.7% infer proxy!</text>
+
+      <rect class="tz-node" x="418" y="190" width="344" height="40" rx="6"/>
+      <text class="tz-sub" x="590" y="214" text-anchor="middle" font-size="9.2">1T->2T upcycling: 90% recovery; Shadow-FT &amp; C2M3 merging</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 3</strong>: 32B LoRA VRAM-vs-FLOP parity, RL's O(1)-bit fit vs. SFT's >50% capacity wall and Q(1536)>KV(512) asymmetry, SPT 32M/64M batch thresholds, and KITE's KV-invariant 67B expansion turning a +36.5% inference proxy tax into -6.7% at 1.00× train FLOPs.</figcaption>
+</figure>
+
+<hr>
+
+<h2 id="en-s5">5. Verification Script and Engineering Decision Table<a class="heading-anchor" href="#en-s5" aria-label="Copy section link">#</a></h2>
+
+<p>The Python script below verifies our <code>32B</code> LoRA vs. Full-FT GPU-hour and wall-clock arithmetic, <code>rank=8</code> parameter share (<code>0.39%</code>), <code>1T → 2T</code> <code>90.0%</code> gain recovery, and <code>KITE</code>'s active-parameter inference shift under <code>75:25</code> prefill-heavy vs. decode-only workloads (<code>-6.9%</code> first-order active-param proxy vs. <code>+45.3%</code> decode-only caveat):</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-com"># Sanity check for LoRA cost, capacity, upcycling &amp; KITE proxy</span>
+lora_gpuh, full_gpuh = <span class="tok-num">1</span> * <span class="tok-num">10.0</span>, <span class="tok-num">8</span> * <span class="tok-num">1.5</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;32B LoRA={lora_gpuh:.1f} vs Full={full_gpuh:.1f} GPU-h, &quot;</span>
+      f<span class="tok-str">&quot;wall={10.0 / 1.5:.2f}x slower&quot;</span>)
+
+d, r = <span class="tok-num">4096</span>, <span class="tok-num">8</span>
+pct = (<span class="tok-num">2</span> * d * r) / (d * d) * <span class="tok-num">100.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;LoRA r=8 on 4096x4096: {2 * d * r} params ({pct:.2f}%)&quot;</span>)
+
+recovery = (<span class="tok-num">69.0</span> - <span class="tok-num">60.0</span>) / (<span class="tok-num">70.0</span> - <span class="tok-num">60.0</span>) * <span class="tok-num">100.0</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;1T-&gt;2T upcycling gain recovered: {recovery:.1f}%&quot;</span>)
+
+<span class="tok-com"># KITE active-param proxy vs 47B classic (1.48B P / 1.48B D)</span>
+p47, d47 = <span class="tok-num">1.48</span>, <span class="tok-num">1.48</span>
+p63, d63 = <span class="tok-num">2.02</span>, <span class="tok-num">2.02</span>
+p67, d67 = <span class="tok-num">1.12</span>, <span class="tok-num">2.15</span>
+mix_47 = <span class="tok-num">0.75</span> * p47 + <span class="tok-num">0.25</span> * d47
+mix_63 = <span class="tok-num">0.75</span> * p63 + <span class="tok-num">0.25</span> * d63
+mix_67 = <span class="tok-num">0.75</span> * p67 + <span class="tok-num">0.25</span> * d67
+t63 = (mix_63 / mix_47 - <span class="tok-num">1</span>) * <span class="tok-num">100</span>
+t67 = (mix_67 / mix_47 - <span class="tok-num">1</span>) * <span class="tok-num">100</span>
+td_only = (d67 / d47 - <span class="tok-num">1</span>) * <span class="tok-num">100</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;63B classic active tax: {t63:+.1f}%&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;67B SST (75:25 P:D): {t67:+.1f}% (paper -6.7%)&quot;</span>)
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;67B SST (decode-only): {td_only:+.1f}% (decode caveat)&quot;</span>)</code></pre>
+</div>
+
+<p>Use the summary matrix below to pick the right lever and avoid misapplied regimes:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Method</th><th>When to Use</th><th>When NOT to Use</th></tr></thead>
+    <tbody>
+      <tr><td><strong>LoRA / QLoRA</strong></td><td>Local single-GPU VRAM limits, short <code>RLVR</code>, multi-tenant adapter serving</td><td>Multi-GPU cloud SFT expecting FLOP savings; <code>4K+</code> extraction or heavy knowledge SFT</td></tr>
+      <tr><td><strong>Large-Batch <code>SPT</code></strong></td><td>Compute-rich clusters needing 5–10 SFT epochs without forgetting</td><td>Compute-constrained teams (<code>5</code> epochs <code>SPT</code> ≈ <code>2.5×</code> standard SFT FLOPs)</td></tr>
+      <tr><td><strong><code>Shadow-FT</code> / <code>C2M3</code></strong></td><td>Refreshing Chat skills via Base deltas, or cycle-consistent fusion</td><td>Continuing SFT/RL <em>after</em> a <code>C2M3</code> merge (breaks consistency and drops scores)</td></tr>
+      <tr><td><strong>Classic Upcycling</strong></td><td>Capped training FLOPs with abundant restore tokens and flexible serving</td><td>Flagship models optimizing serving ROI, or unique-data-limited runs</td></tr>
+      <tr><td><strong><code>KITE</code> Expansion</strong></td><td>Prefill-heavy agentic/long-doc workloads (<code>~75:25</code> P:D mix)</td><td>Decode-heavy chat (<code>2.15B</code> active decode params + extra EP communication still cost more)</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<details class="tb-details">
+  <summary><span class="tb-details-title">Technical Notes: KITE Decode Inversion, SFT Masking Audit, and Intruder Geometry</span></summary>
+  <div class="tb-details-body">
+<ol>
+  <li><strong>Why <code>KITE</code> wins at <code>75:25</code> yet carries a decode caveat</strong>: Weighting active parameters by <code>0.75 × 1.12 + 0.25 × 2.15 = 1.3775B</code> cuts active compute by <code>6.9%</code> vs. <code>47B</code> (<code>1.48B</code>, matching the paper's <code>-6.7%</code> analytical proxy). On decode-heavy reasoning traces where output tokens outnumber prefill, <code>2.15B</code> vs. <code>1.48B</code> represents a <code>+45.3%</code> active-parameter increase alongside higher MoE expert-parallel <code>All-to-All</code> traffic.</li>
+  <li><strong>Five-minute SFT hygiene audit</strong>: Decode two packed training sequences and verify <code>(a)</code> <code>label == -100</code> on every <code>system</code>, <code>user</code>, and <code>tool</code> span; <code>(b)</code> every <code>cu_seqlens</code> boundary ends on a real <code>eos_id</code>; and <code>(c)</code> synthetic teacher traces are screened for hidden refusal boilerplate or reward-hacking artifacts.</li>
+  <li><strong>Intruder dimensions vs. full-rank projections</strong>: Standard high-LR LoRA perturbs top singular vectors via low-rank intruder directions, explaining why length extrapolation (<code>4K → 7K</code>) and continual-learning retention fail together compared to Full-FT or <code>NoRA</code>-normalized updates.</li>
+</ol>
+  </div>
+</details>
+
+<hr>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Hu et al. (2026). <em>KITE: KV-Invariant Transformer Expansion for Efficient Agentic LLM Scaling</em>. <a href="https://arxiv.org/abs/2609.27294" target="_blank" rel="noopener">arXiv:2609.27294</a>.</li>
+  <li>Edward J. Hu et al. (2021). <em>LoRA: Low-Rank Adaptation of Large Language Models</em>. <a href="https://arxiv.org/abs/2106.09685" target="_blank" rel="noopener">arXiv:2106.09685</a> · Reece Shuttleworth et al. (2024). <em>LoRA vs Full Fine-tuning: An Illusion of Equivalence</em>, <a href="https://arxiv.org/abs/2410.21228" target="_blank" rel="noopener">arXiv:2410.21228</a>.</li>
+  <li>Soufiane Hayou et al. (2024). <em>LoRA+: Efficient Low Rank Adaptation of Large Models</em>, <a href="https://arxiv.org/abs/2402.12354" target="_blank" rel="noopener">arXiv:2402.12354</a> · <em>Normalized Low-Rank Adaptation (<code>NoRA</code>)</em> (2026).</li>
+  <li>Sadhika Malladi, Samy Jelassi, &amp; Dylan Foster (2026). <em>TailSFT: Filtered Fine-Tuning Improves Post-Training Performance</em>, <a href="https://arxiv.org/abs/2608.25756" target="_blank" rel="noopener">arXiv:2608.25756</a> · <em>On the Generalization of SFT (<code>DFT</code>)</em>, <a href="https://arxiv.org/abs/2508.05629" target="_blank" rel="noopener">arXiv:2508.05629</a>.</li>
+  <li>Donato Crisostomi et al. (2024). <em>Cycle-Consistent Multi-Model Merging (<code>C2M3</code>)</em>, <a href="https://arxiv.org/abs/2405.17897" target="_blank" rel="noopener">arXiv:2405.17897</a> · <em>Muon vs Adam: Gradient Conflict in Model Merging</em> (empirical finding).</li>
+  <li><em>Shadow-FT: Instruct Tuning from Base, then Merge Back</em> · InternLM <a href="https://github.com/InternLM/xtuner" target="_blank" rel="noopener"><code>xtuner</code></a> (<code>Sorted Packing</code>) · Zhanda Zhu et al. (2025). <a href="https://arxiv.org/abs/2510.00206" target="_blank" rel="noopener"><code>LoRAFusion</code></a>, <a href="https://arxiv.org/abs/2510.00206" target="_blank" rel="noopener">arXiv:2510.00206</a>.</li>
+</ol>
+  </article>
+
+  
+  
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026lorasfthygienemerg,
+  title  = {{LoRA, SFT Hygiene, Model Merging, and Upcycling: Capacity Walls and Length Degradation}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/lora-sft-hygiene-merging-and-upcycling/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: 'LoRA、SFT 工程卫生与模型合并实战：容量墙、长度退化与 Upcycling 取舍', en: 'LoRA, SFT Hygiene, Model Merging, and Upcycling: Capacity Walls and Length Degradation' };
+    var pills = { zh: '训练稳态与 RL', en: 'Training & RL' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Training%20%26%20RL&lang=zh', en: '../../?cat=llm-arch&topic=Training%20%26%20RL' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

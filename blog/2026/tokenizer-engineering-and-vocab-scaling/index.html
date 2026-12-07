@@ -1,0 +1,1022 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261207a" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261207a" defer></script>
+  <title>Tokenizer Engineering and Vocabulary Scaling: Diminishing Compression, SuperBPE Traps, and Production Bugs · Feiyang Liu</title>
+  <meta name="description" content="Why code BPE plateaus at ~4.0 chars/tok, lm_head decode FLOP and untied AdamW walls, SuperBPE reasoning traps, Over-Tokenized 12.8M inputs, ToaST i32 overflow, and missing eos_id bugs.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Tokenizer Engineering and Vocabulary Scaling: Diminishing Compression, SuperBPE Traps, and Production Bugs">
+  <meta property="og:description" content="Why code BPE plateaus at ~4.0 chars/tok, lm_head decode FLOP and untied AdamW walls, SuperBPE reasoning traps, Over-Tokenized 12.8M inputs, ToaST i32 overflow, and missing eos_id bugs.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/tokenizer-engineering-and-vocab-scaling/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/tokenizer-engineering-and-vocab-scaling.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-07T00:00:00+08:00">
+  <meta property="article:tag" content="Tokenizer">
+  <meta property="article:tag" content="Vocabulary Scaling">
+  <meta property="article:tag" content="BPE">
+  <meta property="article:tag" content="Pretraining">
+  <meta property="article:tag" content="Evaluation &amp; Data">
+  <meta property="article:tag" content="Transformer Primitives">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Tokenizer Engineering and Vocabulary Scaling: Diminishing Compression, SuperBPE Traps, and Production Bugs">
+  <meta name="twitter:description" content="Why code BPE plateaus at ~4.0 chars/tok, lm_head decode FLOP and untied AdamW walls, SuperBPE reasoning traps, Over-Tokenized 12.8M inputs, ToaST i32 overflow, and missing eos_id bugs.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/tokenizer-engineering-and-vocab-scaling.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/tokenizer-engineering-and-vocab-scaling/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261207a">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Tokenizer Engineering and Vocabulary Scaling: Diminishing Compression, SuperBPE Traps, and Production Bugs", "alternativeHeadline": "Tokenizer 工程与词表缩放边界：压缩收益墙、SuperBPE 幻觉与线上编码事故", "description": "Starting from why standard BPE hits a 4.0 chars/token ceiling on code even at 4M while some frontier models shrink outputs to 15K, this guide derives lm_head decode FLOPs and untied AdamW memory, explains why cross-word SuperBPE breaks math/RL boundaries, reviews Over-Tokenized Transformers (0.1M to 12.8M multi-gram inputs yielding -0.125 loss) and their multi-epoch overfitting limit, and catalogs production bugs from ToaST i32 overflow to missing eos_id.", "datePublished": "2026-12-07T00:00:00+08:00", "dateModified": "2026-12-07T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/tokenizer-engineering-and-vocab-scaling/"}, "image": ["https://zaychikliu.github.io/assets/img/og/tokenizer-engineering-and-vocab-scaling.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["Tokenizer", "Vocabulary Scaling", "BPE", "Pretraining"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture Handbook" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM Architecture Handbook</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Transformer Primitives &amp; Depth Residuals</div>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">NoPE, Short Conv, GDN &amp; KDA 3:1 Hybrids</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, QK-Norm &amp; QK-Clip</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">External Memory, KV Compression &amp; Context Offload</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">KV Eviction, KIVI Asymmetric Quant &amp; Compression</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Looped Depth, Folded MoE &amp; Latent Theory</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Cross-Loop Beacons &amp; NVFP4 Outlier Collapse</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops &amp; Free Pause Tokens</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Sparse MoE Engineering &amp; Low-Bit Quantization</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">MoE WGMMA Tile Padding &amp; DDR5 Offload</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">MoE Quantization: NVFP4, MXFP8 &amp; SR Pitfalls</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; SlimQwen Pruning</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Architecture Field Guide: Dense Floors &amp; SFT</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Inference Architecture &amp; Production Serving Engines</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix Cache Illusion &amp; PD/AFD/EPD</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">vLLM, SGLang, TRT-LLM, FP8 KV &amp; MLA Prefill</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI Silicon, Clusters &amp; Compute Economics</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Kernels, Distributed Systems &amp; Numerical Hygiene</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; RMS Diagnostics</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs &amp; 1-ULP Verification</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; KernelBench Audits</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: FSDP2, Megatron &amp; NCCL Contention</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch Decay &amp; Eval Drift</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li class="is-active"><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">Post-Training, RL, SFT &amp; Model Merging</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Soft-MTP</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes, Critic Comeback &amp; Async Infra</span><span class="hb-badge is-live">Guide</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA, SFT Hygiene, Model Merging &amp; KITE Upcycling</span><span class="hb-badge is-live">Guide</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../">All 62 Architecture Posts →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构手册" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 专栏首页</a>
+    <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+  </div>
+  <div class="doc-nav-title">LLM 架构手册</div>
+  <div class="doc-nav-scroll">
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">基础模块与纵深残差</div>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">注意力、RoPE、线性混合与稀疏检索</div>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">从 NoPE 到 GDN/KDA 为何走向 3:1 混合</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、QK-Norm 与 QK-Clip</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">外部记忆、KV 压缩与持续学习</div>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐、KIVI 非对称量化与上下文压缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">循环深度、折叠架构与潜空间理论</div>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">循环跨轮信号灯与 NVFP4 离群坍缩</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">循环固定点收敛与 Free-Pause 独立思考流</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">稀疏 MoE 实战与低比特量化</div>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡演进与 QB/Loss-Free 选型</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">MoE 算子 Padding、WGMMA 对齐与 DDR5 卸载</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">MoE 混合精度量化：NVFP4、MXFP8 与 SR 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 SlimQwen 剪枝</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 实战选型：Dense 下界、重复过拟合与微调</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">推理系统架构与生产引擎</div>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与 PD/AFD/EPD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎踩坑：vLLM、SGLang、FP8 KV 与 MLA 增量 Prefill</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">AI 芯片、集群物理与算力经济学</div>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">分布式系统、Kernel 与数值卫生</div>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与 RMS 诊断</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug 与 1-ULP 精度验证</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与 KernelBench 反作弊审计</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型：FSDP2、Megatron、NCCL SM 争用与 GC 停顿</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">预训练缩放、分词器、优化器与评测</div>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据配比、多轮衰减与评估失效</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li class="is-active"><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+      <div class="doc-nav-group">
+        <div class="doc-nav-group-title">后训练、强化学习与模型合并</div>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与 Soft-MTP</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 配方、Critic 回归与长程异步调度</span><span class="hb-badge is-live">精讲</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA、SFT 卫生、模型合并与 KITE Upcycling</span><span class="hb-badge is-live">精讲</span></a></li>
+        </ul>
+      </div>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?lang=zh">浏览全部 62 篇长文目录 →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=llm-arch&amp;topic=Evaluation%20%26%20Data">Evaluation &amp; Data</a> <span class="post-guide-badge" data-label-en="Deep-Dive Guide" data-label-zh="深度精讲">Deep-Dive Guide</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Tokenizer Engineering and Vocabulary Scaling: Diminishing Compression, SuperBPE Traps, and Production Bugs</h1>
+    <p class="post-meta" data-date-en="7 December 2026" data-date-zh="2026 年 12 月 7 日" data-updated-en="" data-updated-zh="" data-read-en="10 min read" data-read-zh="约 12 分钟"><time datetime="2026-12-07">7 December 2026</time> · 10 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=Tokenizer" data-tag="Tokenizer">#Tokenizer</a> <a class="post-tag-pill" href="../../?tag=Vocabulary%20Scaling" data-tag="Vocabulary Scaling">#Vocabulary Scaling</a> <a class="post-tag-pill" href="../../?tag=BPE" data-tag="BPE">#BPE</a> <a class="post-tag-pill" href="../../?tag=Pretraining" data-tag="Pretraining">#Pretraining</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>On code, standard BPE stalls near ~4.0 chars/token up to 4M, and while SuperBPE reaches 6.4–7.2 via cross-word merges, broken boundaries hurt math and RL without Token Healing.</li>
+      <li>Scaling untied vocabularies to 1M forces lm_head to consume 67.2% of decode FLOPs on a 1B-active model and 131.1 GB AdamW VRAM; Over-Tokenized Transformers decouple multi-gram inputs (to 12.8M, -0.125 loss) from slim outputs.</li>
+      <li>Surgical multilingual expansion (LFM2.5 65K -&gt; 128K cutting Thai 4.0x) remains high-ROI once teams guard against ToaST int32 overflows (&gt;108 GB), missing eos_id cu_seqlens corruption, and template whitespace drift.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>代码语料上标准 BPE 从 100K 扩至 4M 仍停在 ~4.0 chars/token，SuperBPE 虽能靠跨词合并拉到 6.4→7.2，却因破坏数字/标识符对齐而伤及数学与 RL 表现。</li>
+      <li>未绑定词表扩至 1M 时，lm_head 在 1B 激活模型上会吃掉 67.2% 解码算力与 131.1 GB AdamW 显存；Over-Tokenized Transformer 选择把 multi-gram 输入表扩到 12.8M 换取 -0.125 损失，同时保持输出端紧凑。</li>
+      <li>定向小语种扩容（如 LFM2.5 65K→128K 把泰语减 4.0×）仍是高 ROI 手段，前提是堵住 ToaST i32 溢出（&gt;108 GB）、缺失 eos_id 毁坏 cu_seqlens 与对话模板空白符漂移。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 压缩收益墙、SuperBPE 幻觉与多语言定向扩容</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 为什么不能用单 token 损失比词表，以及代码压缩为什么撞墙</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 SuperBPE 为什么会悄悄破坏推理与 RL 边界</a></li>
+      <li class="toc-sub"><a href="#zh-s1-3">1.3 定向多语言扩容（LFM2.5）vs. 15K 超小输出词表</a></li>
+      <li><a href="#zh-s2">2. lm_head 代价曲线、Over-Tokenized 解耦与字节建模极限</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 未绑定 lm_head 的解码算力与显存算术</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Over-Tokenized Transformer：只扩输入、锁死输出的非对称解法</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 字节级与 Tokenizer-Free 路线走到哪一步了</a></li>
+      <li><a href="#zh-s3">3. 线上编码事故与上线前验证脚本</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 可运行 Python 核对脚本</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 工程选型结论：什么时候改、什么时候别改</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. The Compression Plateau, SuperBPE Traps, and Multilingual Headroom</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Why Token Loss Misleads and Where Code Compression Stalls</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Why Cross-Word SuperBPE Degrades Reasoning and RL Boundaries</a></li>
+      <li class="toc-sub"><a href="#en-s1-3">1.3 Surgical Multilingual Expansion (LFM2.5) vs. 15K Shrunk Heads</a></li>
+      <li><a href="#en-s2">2. The lm_head Compute/Memory Wall, Over-Tokenized Decoupling, and Byte Limits</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Analytical lm_head Decode Share and Untied Memory Math</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Over-Tokenized Transformers: Decoupling Input Tables from lm_head</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Where Byte-Level and Tokenizer-Free Models Hit Their Limits</a></li>
+      <li><a href="#en-s3">3. Production Tokenization Bugs and Executable Verification</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Runnable Python Verification Script</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Practitioner Decision Checklist: When to Choose What</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 压缩收益墙、SuperBPE 幻觉与多语言定向扩容</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 为什么不能用单 token 损失比词表，以及代码压缩为什么撞墙</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 SuperBPE 为什么会悄悄破坏推理与 RL 边界</a></li>
+      <li class="toc-sub"><a href="#zh-s1-3">1.3 定向多语言扩容（LFM2.5）vs. 15K 超小输出词表</a></li>
+      <li><a href="#zh-s2">2. lm_head 代价曲线、Over-Tokenized 解耦与字节建模极限</a></li>
+      <li class="toc-sub"><a href="#zh-s2-1">2.1 未绑定 lm_head 的解码算力与显存算术</a></li>
+      <li class="toc-sub"><a href="#zh-s2-2">2.2 Over-Tokenized Transformer：只扩输入、锁死输出的非对称解法</a></li>
+      <li class="toc-sub"><a href="#zh-s2-3">2.3 字节级与 Tokenizer-Free 路线走到哪一步了</a></li>
+      <li><a href="#zh-s3">3. 线上编码事故与上线前验证脚本</a></li>
+      <li class="toc-sub"><a href="#zh-s3-1">3.1 可运行 Python 核对脚本</a></li>
+      <li class="toc-sub"><a href="#zh-s3-2">3.2 工程选型结论：什么时候改、什么时候别改</a></li>
+      <li><a href="#zh-refs">参考</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. The Compression Plateau, SuperBPE Traps, and Multilingual Headroom</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Why Token Loss Misleads and Where Code Compression Stalls</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Why Cross-Word SuperBPE Degrades Reasoning and RL Boundaries</a></li>
+      <li class="toc-sub"><a href="#en-s1-3">1.3 Surgical Multilingual Expansion (LFM2.5) vs. 15K Shrunk Heads</a></li>
+      <li><a href="#en-s2">2. The lm_head Compute/Memory Wall, Over-Tokenized Decoupling, and Byte Limits</a></li>
+      <li class="toc-sub"><a href="#en-s2-1">2.1 Analytical lm_head Decode Share and Untied Memory Math</a></li>
+      <li class="toc-sub"><a href="#en-s2-2">2.2 Over-Tokenized Transformers: Decoupling Input Tables from lm_head</a></li>
+      <li class="toc-sub"><a href="#en-s2-3">2.3 Where Byte-Level and Tokenizer-Free Models Hit Their Limits</a></li>
+      <li><a href="#en-s3">3. Production Tokenization Bugs and Executable Verification</a></li>
+      <li class="toc-sub"><a href="#en-s3-1">3.1 Runnable Python Verification Script</a></li>
+      <li class="toc-sub"><a href="#en-s3-2">3.2 Practitioner Decision Checklist: When to Choose What</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>预训练启动前，Tokenizer 往往是最容易被当成“一次性冻结配件”的模块。可把视角拉长到千卡预训练、强化学习（RL）对齐与生产级长上下文推理，词表选型会同时撕裂出两条表面完全相反的工程路线：一边有人把多语言词表从 65K 扩到 128K 甚至把输入查表推到 1,280 万（12.8M）量级，另一边却有前沿模型反向把输出词表收缩到 15K。</p>
+
+<p>这种分化不是拍脑袋，而是两道硬算术决定的。先看压缩收益：在代码语料上把标准 BPE 词表一路扩到 4M，压缩率依然停在约 <code>4.0 chars/token</code>；就算放开空格边界允许跨词合并的 <code>SuperBPE</code>，从 <code>100K</code> 扩到 <code>4M</code>（词表大出 40 倍）也只把压缩率从 <code>6.4</code> 拉到 <code>7.2 chars/token</code>（仅 <code>+12.5%</code>）。</p>
+
+<p>再看输出头代价：非绑定（untied）输出头 <code>lm_head</code> 在解码阶段要做实打实的稠密矩阵乘。对一个激活 1B<span class="math-paren">（$d=2048$）</span>的模型，4M 词表会让 <code>lm_head</code> 吃掉 <strong>89.1%</strong> 的单 token 解码算力；哪怕对 8B 稠密模型<span class="math-paren">（$d=4096$）</span>，1M 词表的未绑定双表光 BF16 权重就要 <code>15.26 GiB</code>，完整 AdamW 训练状态更逼近 <code>131.1 GB</code>。</p>
+
+<p>看清词表缩放的真正边界，需要把信息压缩率、输入/输出端不对等的硬件代价，以及非双射分词引发的线上故障放在同一张工程表里核算。</p>
+
+<hr>
+
+<h2 id="zh-s1">1. 压缩收益墙、SuperBPE 幻觉与多语言定向扩容<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<h3 id="zh-s1-1">1.1 为什么不能用单 token 损失比词表，以及代码压缩为什么撞墙<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p>跨 Tokenizer 对比语言模型时，直接比较每 token 交叉熵 $\bar{\mathcal{L}}_{\text{token}}$ 没有意义——把词切成两倍碎，单步预测难度自然下降，表面 loss 变低却要跑两倍步数。唯一公平的尺度是与分词无关的每字节比特数（Bits-Per-Byte, BPB）和每字节训练算力 $C_{\text{byte}}(V)$。设原始字节长度为 $B_{\text{bytes}}$ 的语料被切分成 $T(V)$ 个 token，压缩率（bytes/token）为 $r(V) = B_{\text{bytes}} / T(V)$，则：</p>
+
+<p>$$\text{BPB} = \frac{\bar{\mathcal{L}}_{\text{token}}}{r(V)\,\ln 2}, \qquad C_{\text{byte}}(V) \approx \frac{6 N_{\text{body}} + 6\, V d_{\text{model}}}{r(V)}$$</p>
+
+<p>式子右半边直接点破了词表缩放的收益门槛：输入端查表虽然只读一行，可输出端 <code>lm_head</code> 在前向与反向合计要付 $6 V d_{\text{model}}$ 的每 token 稠密乘加 FLOPs。扩词表只有在压缩率 $r(V)$ 的涨幅跑赢词表头新增计算量时才划算。</p>
+
+<p>自然语言与代码的熵分布有极陡的 Zipf 长尾：前 32K–128K 个合并规则已经吃掉了绝大部分高频子词，继续把词表堆到百万级，新增槽位几乎全被低频长组合占满。<strong>图 1(a)</strong> 记录了代码语料实测的平台效应：标准 BPE 受限于预分词空格与标点正则切分，词表扩至 4M 依然锁死在 <code>~4.0 chars/token</code>；哪怕打破空格边界，<code>SuperBPE</code> 从 <code>100K</code> 猛增 <code>40×</code> 至 <code>4M</code>，压缩率也只从 <code>6.4</code> 缓升到 <code>7.2 chars/token</code>。</p>
+
+<p>把 <code>V=128K</code>（<code>r=6.4</code>）与 <code>V=4M</code>（<code>r=7.2</code>）代入上式计算 8B 稠密模型<span class="math-paren">（$d=4096$）</span>的每字符训练算力，后者反而从 <code>7.99 GFLOP/char</code> 暴涨到 <code>20.32 GFLOP/char</code>——压缩省下的 11% 序列长度，全被翻了 31 倍的词表头算力吃光。</p>
+
+<h3 id="zh-s1-2">1.2 SuperBPE 为什么会悄悄破坏推理与 RL 边界<a class="heading-anchor" href="#zh-s1-2" aria-label="复制小节链接">#</a></h3>
+
+<p>比算力倒挂更隐蔽的代价发生在推理与强化学习阶段。一线经常撞见这个现象：部分模型在长思维链（CoT）或 RL 训练后开始“吞掉空格”，甚至在代码和数学格式评测上突然掉点。拆开看，背后是跨空格合并带来的三重边界损伤：</p>
+
+<ol>
+  <li><strong>验证集 BPB 虚高与下游评测脱节</strong>：<code>SuperBPE</code> 或把“平均 token 长度”作为可微优化目标的 <code>Length-MAX</code>（<a href="https://arxiv.org/abs/2511.20849" target="_blank" rel="noopener">arXiv:2511.20849</a>，宣称相对标准 BPE 减少 <code>14%–18%</code> token，但公平基线本应是同样跨词边界的 <code>SuperBPE</code>）能显著拉高文本压缩率并刷低验证 BPB，却未必等比例提升数学或代码基准。原因在于，跨越标点、操作符或空格的整块拼接破坏了算术数字与语法词元的对齐粒度，迫使浅层注意力先做“内部拆包”。</li>
+  <li><strong>Embedding 混同与 RL 策略漂移</strong>：当词表同时存在 <code>[空格]word</code> 与无空格 <code>word</code> 时，两者的输入嵌入与 <code>lm_head</code> 投影列高度接近。如果训练语料里混有少量无空格文本，RL 优化既没有足够梯度惩罚来保住空格规范，还会诱导策略靠省略空格凑局部序列规律；而实测短语 <code>&quot;don&#x27;t store in unguarded chest ever again&quot;</code> 删掉空格前后其实依然是 <code>9</code> 个 token（一部分词合少了一枚，另一部分反而裂开），既没真省长度，又把对空格敏感的提示词推入分布外（OOD）区。</li>
+  <li><strong>缺少 Token Healing 导致的前缀截断</strong>：只要允许跨词合并，Prompt 末尾一旦落在半个多词短语的边界，自回归续写就会被强行锁死在错误的合并前缀上。评测侧如果不开启 <strong>Token Healing</strong> 回退重合并，往往会测出人为的格式崩坏。</li>
+</ol>
+
+<p>相比之下，如果目标只是在<strong>不跨越预分词边界</strong>的前提下逼近最优压缩，<code>ConvexTok</code>（<a href="https://arxiv.org/abs/2605.22821" target="_blank" rel="noopener">arXiv:2605.22821</a>）把词表构建松弛为线性规划凸优化问题，能在常规词表规模下逼近理论最优编码 <code>1%</code> 以内，且保留了干净的词元边界；不过实际复现对齐 <code>pretok</code> 后其优势幅度仍高度依赖基础切分规则，换行符隔离往往比复杂的整数规划先见效。</p>
+
+<h3 id="zh-s1-3">1.3 定向多语言扩容（LFM2.5）vs. 15K 超小输出词表<a class="heading-anchor" href="#zh-s1-3" aria-label="复制小节链接">#</a></h3>
+
+<p>既然盲目扩到百万级得不偿失，当前最实用的词表规模调节反而是两端精准切刀：</p>
+
+<ul>
+  <li><strong>非拉丁语系的手术式扩容（<code>65K -&gt; 128K</code>）</strong>：对中文 STEM 语料，32K 词表大约对应 <code>1.8 token/char</code>，扩到 100K 以上边际收益迅速衰减；但对泰语、越南语、印地语等原本极度碎裂的语种，把 65K 词表定向补齐到 128K 回报极高。Liquid AI 在 <code>LFM2.5-8B-A1B</code> 上执行原地词表扩容（保留原有权重并初始化新增词元），如<strong>图 1(b)</strong> 所示，泰语 token 数直接压低 <strong><code>4.0×</code></strong>、越南语压低 <strong><code>2.6×</code></strong>、印地语压低 <strong><code>2.4×</code></strong>，带来 <strong><code>2.2–3.7×</code></strong> 的预估解码吞吐提升。同理，<code>Parity-Aware BPE</code> 专门压平不同语种间的压缩率方差，而 <code>SubChar</code> 则按偏旁字形或拼音补齐汉字结构信息，缓解形近谐音词在纯字节 BPE 下的语义盲区。</li>
+  <li><strong>反向缩回 <code>15K</code> 的 Softmax 权衡</strong>：部分闭源推理线选择反其道而行之，将输出词表收紧至 <code>15K</code> 量级（远低于 GPT-2 的 50K）。数学上，$W_{\text{head}} \in \mathbb{R}^{V_{\text{out}} \times d_{\text{model}}}$ 能表达的对数概率矩阵秩上限为 $d_{\text{model}}$；当 $V_{\text{out}}$ 远大于 $d_{\text{model}}$ 时，低秩投影形成所谓的 <strong>Softmax Bottleneck</strong>。缩至 <code>15K</code> 不仅压缩了秩差、把输出头参数与推理计算压到几乎可忽略（<code>8B</code> 仅占 <code>0.8%</code> 解码 FLOPs），还能将宝贵参数留给主干网络。代价则是中文等非英语文本编码长度膨胀约 <code>1.0–1.35×</code>，拉长自回归解码步数并抬高按 token 计费的 API 输出成本。</li>
+</ul>
+
+<hr>
+
+<h2 id="zh-s2">2. <code>lm_head</code> 代价曲线、Over-Tokenized 解耦与字节建模极限<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/tokenizer-engineering-and-vocab-scaling/vocab-compression-and-lmhead-overhead.png" alt="词表扩展的收益递减与输出头（lm_head）代价边界：(a) 代码语料上标准 BPE 扩至 4M 仍停留在约 4.0 chars/token，SuperBPE 仅从 100K 的 6.4 升至 4M 的 7.2 chars/token；(b) Liquid LFM2.5-8B-A1B 将词表从 65K 原地扩至 128K，泰语/越南语/印地语 token 数分别减少 4.0×/2.6×/2.4×；(c) 15K–4M 词表下未绑定 Embedding + lm_head 的解码 FLOP 占比与 BF16 显存解析曲线，同时标注 ToaST i32 溢出（&gt;108 GB）与缺失 eos_id 导致 cu_seqlens 退化的工程陷阱。" width="1400" height="514" style="aspect-ratio: 1400 / 514;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 1</strong>：词表扩展的收益递减与输出头（lm_head）代价边界：(a) 代码语料上标准 BPE 扩至 4M 仍停留在约 4.0 chars/token，SuperBPE 仅从 100K 的 6.4 升至 4M 的 7.2 chars/token；(b) Liquid LFM2.5-8B-A1B 将词表从 65K 原地扩至 128K，泰语/越南语/印地语 token 数分别减少 4.0×/2.6×/2.4×；(c) 15K–4M 词表下未绑定 Embedding + lm_head 的解码 FLOP 占比与 BF16 显存解析曲线，同时标注 ToaST i32 溢出（&gt;108 GB）与缺失 eos_id 导致 cu_seqlens 退化的工程陷阱。</figcaption>
+</figure>
+
+<h3 id="zh-s2-1">2.1 未绑定 <code>lm_head</code> 的解码算力与显存算术<a class="heading-anchor" href="#zh-s2-1" aria-label="复制小节链接">#</a></h3>
+
+<p><strong>图 1(c)</strong> 用解析模型标出了非绑定词表在两个典型激活尺度下的资源曲线。单步自回归解码时，模型主干（含注意力与 FFN）每 token 约执行 $2 N_{\text{act}}$ 次浮点运算，而输出头投影执行 $2 V d_{\text{model}}$ 次浮点运算，于是输出头占比为：</p>
+
+<p>$$\text{Share}_{\text{head}} = \frac{2\, V d_{\text{model}}}{2 N_{\text{act}} + 2\, V d_{\text{model}}}$$</p>
+
+<p>以 <strong>1B 激活模型<span class="math-paren">（$d=2048$）</span></strong> 和 <strong>8B 稠密模型<span class="math-paren">（$d=4096$）</span></strong> 对照四档词表，这笔硬件账非常直观：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>词表规模 $V$</th><th>1B 激活解码占比 <span class="math-paren">($d=2048$)</span></th><th>8B 稠密解码占比 <span class="math-paren">($d=4096$)</span></th><th>8B 未绑定双表 BF16 显存</th><th>8B 未绑定 AdamW 训练状态</th></tr></thead>
+    <tbody>
+      <tr><td><strong>15K</strong>（极小输出头）</td><td><code>3.0%</code></td><td><code>0.8%</code></td><td><code>0.23 GiB</code></td><td><code>2.0 GB</code></td></tr>
+      <tr><td><strong>128K</strong>（工程甜点区）</td><td><code>20.8%</code></td><td><code>6.2%</code></td><td><code>1.95 GiB</code></td><td><code>16.8 GB</code></td></tr>
+      <tr><td><strong>1M</strong>（大词表拐点）</td><td><code>67.2%</code></td><td><code>33.9%</code></td><td><code>15.26 GiB</code></td><td><code>131.1 GB</code></td></tr>
+      <tr><td><strong>4M</strong>（极端膨胀区）</td><td><code>89.1%</code></td><td><code>67.2%</code></td><td><code>61.04 GiB</code></td><td><code>524.3 GB</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>这里最容易算漏的一行是训练期优化器状态：未绑定词表包含输入 <code>Embedding</code> 和输出 <code>lm_head</code> 两张 $V \times d$ 矩阵，合计 $2 V d$ 个参数；按常规混合精度 AdamW（2B BF16 权重 + 2B BF16 梯度 + 4B FP32 主权重 + 8B 一/二阶矩 = 16 字节/参数），<code>1M</code> 词表<span class="math-paren">（$d=4096$）</span>的 <code>8.192B</code> 词表参数就要吃掉 <strong><code>131.1 GB</code></strong> 显存——相当于直接吞掉一整张半 H100 的高带宽内存。</p>
+
+<h3 id="zh-s2-2">2.2 Over-Tokenized Transformer：只扩输入、锁死输出的非对称解法<a class="heading-anchor" href="#zh-s2-2" aria-label="复制小节链接">#</a></h3>
+
+<p>既然矛盾卡在“输入查表几乎零 FLOPs、输出 Softmax 极贵”，<strong>Over-Tokenized Transformer（OE）</strong>（Huang et al., 2025, <a href="https://arxiv.org/abs/2501.16975" target="_blank" rel="noopener">arXiv:2501.16975</a>）给出了一刀干脆的解耦：保留常规大小的输出词表 $V_{\text{out}}$ 稳住 <code>lm_head</code> 开销，只在输入端用 Multi-gram 组合把稀疏查表 $V_{\text{in}}$ 扩到百万乃至千万级：</p>
+
+<p>$$e_t = \mathrm{Embed}_{\text{base}}(x_t) + \sum_{g=2}^{K} \mathrm{Embed}_g\bigl(\mathrm{hash}(x_{t-g+1:t}) \bmod V_{\text{in}}^{(g)}\bigr)$$</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/tokenizer-engineering-and-vocab-scaling/huang2025-over-tokenized-scaling.png" alt="原论文图（Huang et al., 2025, Fig. 1）：解耦输入与输出词表后，Over-Tokenized Transformer 将多 gram 输入词表从 0.1M 扩至 12.8M，训练损失呈对数线性下降（-0.125，等价于 2× 稠密参数基线），且不膨胀输出端 lm_head 的 softmax 瓶颈（arXiv:2501.16975）。" width="1176" height="571" style="aspect-ratio: 1176 / 571;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：解耦输入与输出词表后，Over-Tokenized Transformer 将多 gram 输入词表从 0.1M 扩至 12.8M，训练损失呈对数线性下降（-0.125，等价于 2× 稠密参数基线），且不膨胀输出端 lm_head 的 softmax 瓶颈（<a href="https://arxiv.org/abs/2501.16975" target="_blank" rel="noopener">arXiv:2501.16975</a>）。（原论文 Huang et al., 2025, Fig. 1）</figcaption>
+</figure>
+
+<p>从<strong>图 2</strong> 可以看到，当输入 Multi-gram 词表从 <code>0.1M</code> 逐级扩至 <code>1.2M</code> 再到 <code>12.8M</code> 时，151M、400M 到 1B 稠密模型的训练损失都呈现出平滑的<strong>对数线性下降</strong>；在 1B 参数规模下，<code>OE-12.8M</code> 将损失压低 <strong><code>-0.125</code></strong>，几乎零推理额外 FLOPs 就追平了 <strong><code>2×</code> 稠密参数基线</strong>，而且没有拉大 <code>lm_head</code> 的 Softmax 计算图。</p>
+
+<p>不过，一线复现也迅速撞上了 OE 的适用边界：<strong>它在单轮（Single-Epoch）新鲜语料上立竿见影，一旦进入多轮（Multi-Epoch）重复训练，收益会迅速归零甚至倒退</strong>。机理与广告点击率（CTR）模型著名的 One-Epoch 过拟合如出一辙——千万级输入词表直接给高频局部 n-gram 搭了超大容量哈希记忆槽，第一遍见数据能帮主干省下表征容量；数据刚一重复，模型就会顺着稀疏输入槽迅速机械记忆具体上下文模式，反而扼杀了跨样本泛化（而且稀疏查表在多轮中对小词表也失去了隐式计算复用红利，实验上甚至观察到加了词表权重衰减后若设得过重会抹空低频槽，设 <code>wd=0</code> 又在多轮加速记忆）。</p>
+
+<h3 id="zh-s2-3">2.3 字节级与 Tokenizer-Free 路线走到哪一步了<a class="heading-anchor" href="#zh-s2-3" aria-label="复制小节链接">#</a></h3>
+
+<p>彻底绕开固定词表历史债的路径，是直接建模原始字节<span class="math-paren">（$V=256$）</span>。传统纯字节 Transformer 会把序列拉长约 <code>4×</code>、让二次方注意力计算暴涨 <code>16×</code>，而 2025–2026 年的三类新架构把这条路线拉回了工程视野：</p>
+
+<ul>
+  <li><strong>动态分块层级网络（<code>BLT</code> 与 <code>H-Net</code>）</strong>：Byte Latent Transformer（<code>BLT</code>）靠轻量小模型预测熵来动态划分字节块；<code>H-Net</code> 则用端到端可微路由替代整个分词器—模型—反分词器管线，在中文、代码与 DNA 序列上跑出高于 BPE 的数据效率。新版 <code>H-Net</code> 披露在受控缩放律实验中实现 <code>3–5×</code> 字节建模效率跃迁，但完整网络细节与投机解码（Speculative Decoding）兼容性仍有待透明验证。</li>
+  <li><strong>Proxy Compression（<a href="https://arxiv.org/abs/2602.04289" target="_blank" rel="noopener">arXiv:2602.04289</a>）</strong>：训练期同时喂入原始字节流与外部压缩器视图做表征对齐，推理期完全丢掉外部 Tokenizer 只吃原始字节，在保留无 OOV 鲁棒性的同时避免早期训练慢收敛；Meta 在 1B / 1T-byte 上的 <code>Byte+EoT</code> 蒸馏研究同样显示，字节模型虽在低算力区间落后，但在高算力渐近线反超同规模 Token 基线约 <code>4%</code> 并压缩 Logits 存储至 <code>1/5</code>。</li>
+</ul>
+
+<p>回到常规自回归大模型的工程主线，<strong>高质量 <code>64K–128K</code> 均衡 BPE（或 <code>Parity-Aware BPE</code>）仍是唯一经过全栈基础设施（投机采样、MTP、KV 缓存复用、量化对齐）验证的低风险基线</strong>；<code>H-Net</code> 与 <code>Proxy Compression</code> 目前更适合代码、生物序列、拼写噪声极重或极度看重多语言零歧视的专项场景。</p>
+
+<hr>
+
+<h2 id="zh-s3">3. 线上编码事故与上线前验证脚本<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>真正把模型训坏或把线上评测搞崩的，往往不是词表选 64K 还是 128K，而是四个反复出现的工程事故：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>事故类型</th><th>真实故障现象</th><th>底层根因</th><th>工程防线与修复动作</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>ToaST</code> <code>int32</code> 溢出</strong></td><td>论文 <a href="https://arxiv.org/abs/2605.22705" target="_blank" rel="noopener">arXiv:2605.22705</a> 声称比 BPE 省 &gt;11% token，最终撤稿</td><td>Hugging Face <code>tokenizers</code> 在训练语料超 <strong><code>~108 GB</code></strong> 时触发 <code>i32</code> 词对计数溢出（超 $2^{31}-1$），把基线 BPE 训废</td><td>训超大语料词表前按采样子集或 <code>uint64</code> 计数器实现训练，严禁直接对百 GB 原文跑未打补丁的 <code>i32</code> 计数</td></tr>
+      <tr><td><strong>缺 <code>eos_id</code> 拖垮 <code>cu_seqlens</code></strong></td><td>变长打包训练 <code>cu_seqlens</code> 退化为 <code>[0, 16384]</code> 单一窗口，不同文档互相泄露注意力</td><td>Tokenizer 配置缺少或错配 <code>eos_id</code> / <code>bos_id</code>，导致拼接脚本无法识别文档断点</td><td>上线前校验 <code>eos_id</code> 非空，并在数据管线断言 <code>len(cu_seqlens) &gt; 2</code> 且末值精确等于有效 token 总数</td></tr>
+      <tr><td><strong>模板空格漂移与推理框架错配</strong></td><td>Mistral 官方与 HF 模板差一个空格卡死对齐两周；RL 训练因文本重编码产生隐性离策略偏移</td><td><code>encode(decode(x)) != x</code>、拼接不可加及 <code>vLLM</code> <code>skip_tokenizer_init</code> / 多模式漂移</td><td>模板 Diff 一律比对 <strong>token ID 序列</strong>；RL Rollout 与训练器间全程透传 token IDs 并设 <code>split_special_tokens=False</code></td></tr>
+      <tr><td><strong>闲置词槽与全局梯度裁剪污染</strong></td><td>未激活占位符或对齐填充槽在 <code>lm_head</code> 吃负向推送、或在无 WD 时范数暴涨</td><td>词表对齐填充（如补齐 64/128 倍数）或未对齐 <code>&lt;think&gt;</code> 占位符未遮罩，导致未用行/列干扰 <code>grad_norm</code> 裁剪或注入随机噪声</td><td>填充槽 logits 在交叉熵前遮罩为 $-\infty$、对齐特殊词元做均值初始化，并对词表嵌入保留适当权重衰减（参考 LLaMA-3；OLMo-2 无衰减曾致词表范数飙至 <code>2000+</code>、RMS 约 <code>30</code> 触发 softmax 饱和）</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>除了切分规则，<strong>脏词表审计</strong>与<strong>词表跨代更新</strong>也要拆开盯紧：把词表经 byte 映射表完整解回字符后，用正则扫描长度 $\ge 3$ 的长中文词与异常代码片段，此前针对主流商用词表的逆向审计就曝光过中文长词子集中有超过 <strong><code>23%</code></strong> 属于色情赌博站点长词（PoC Tokens）；而语料从 <code>15T</code> 扩至 <code>20T</code> 时应当随语料同步重训 Tokenizer，避免沿用旧词表留下死嵌入与覆盖偏移。</p>
+
+<p>至于 DeepSeek-V3.1 在 <code>32K</code> 长思维链尾端出现的约 <code>1/1000</code> 概率随机「极」字替换，根因是<strong>续训期（约 <code>380B</code> tokens）混入脏数据导致的语料污染</strong>，并非 Tokenizer 本身的切分故障。</p>
+
+<h3 id="zh-s3-1">3.1 可运行 Python 核对脚本<a class="heading-anchor" href="#zh-s3-1" aria-label="复制小节链接">#</a></h3>
+
+<p>下面这段独立脚本用于直接核对<strong>图 1(c)</strong> 中 <code>1B</code> 与 <code>8B</code> 模型在 <code>15K–4M</code> 词表下的解码 FLOPs 占比、未绑定 BF16/AdamW 显存，以及代码压缩收益墙与 <code>i32</code> / <code>cu_seqlens</code> 边界条件：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-com"># Vocab overhead, lm_head decode share &amp; code compression check</span>
+<span class="tok-kw">def</span> <span class="tok-fn">lm_head_stats</span>(v, d, n_act_b):
+    head_flops = <span class="tok-num">2</span> * v * d
+    body_flops = <span class="tok-num">2</span> * n_act_b * <span class="tok-num">1e9</span>
+    share = head_flops / (body_flops + head_flops)
+    bf16_gib = (<span class="tok-num">4</span> * v * d) / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)  <span class="tok-com"># untied Emb + lm_head</span>
+    adam_gb = (<span class="tok-num">32</span> * v * d) / <span class="tok-num">1e9</span>          <span class="tok-com"># 2*V*d * 16B AdamW</span>
+    <span class="tok-kw">return</span> share, bf16_gib, adam_gb
+
+configs = [(<span class="tok-str">&quot;1B-Act&quot;</span>, <span class="tok-num">2048</span>, <span class="tok-num">1.0</span>), (<span class="tok-str">&quot;8B-Dense&quot;</span>, <span class="tok-num">4096</span>, <span class="tok-num">8.0</span>)]
+<span class="tok-kw">for</span> name, d, n_act <span class="tok-kw">in</span> configs:
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;--- {name} (d={d}) ---&quot;</span>)
+    <span class="tok-kw">for</span> v <span class="tok-kw">in</span> (15_000, 128_000, 1_000_000, 4_000_000):
+        sh, gib, adam = lm_head_stats(v, d, n_act)
+        <span class="tok-bi">print</span>(f<span class="tok-str">&quot;V={v:&gt;7}: flop={sh:5.1%}, BF16={gib:5.2f} GiB, &quot;</span>
+              f<span class="tok-str">&quot;AdamW={adam:5.1f} GB&quot;</span>)
+
+<span class="tok-com"># Code compression: 40x vocab (100K -&gt; 4M) vs C_byte(V)</span>
+r_bpe, r_100k, r_4m = <span class="tok-num">4.0</span>, <span class="tok-num">6.4</span>, <span class="tok-num">7.2</span>
+gain_super = (r_4m - r_100k) / r_100k
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;SuperBPE 100K-&gt;4M gain: +{gain_super:.1%} &quot;</span>
+      f<span class="tok-str">&quot;(BPE flat ~{r_bpe:.1f} ch/tok)&quot;</span>)
+<span class="tok-kw">for</span> v, r <span class="tok-kw">in</span> [(128_000, <span class="tok-num">6.4</span>), (4_000_000, <span class="tok-num">7.2</span>)]:
+    c_char = (<span class="tok-num">6</span> * <span class="tok-num">8e9</span> + <span class="tok-num">6</span> * v * <span class="tok-num">4096</span>) / r / <span class="tok-num">1e9</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;8B C_char(V={v:,}, r={r}): {c_char:.2f} GFLOP/char&quot;</span>)
+
+<span class="tok-com"># HF tokenizers i32 pair-count limit &amp; cu_seqlens check</span>
+i32_max = (<span class="tok-num">1</span> &lt;&lt; <span class="tok-num">31</span>) - <span class="tok-num">1</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;i32 pair-count cap: {i32_max:,}&quot;</span>)
+cu_ok, cu_bug = [<span class="tok-num">0</span>, <span class="tok-num">310</span>, <span class="tok-num">890</span>, <span class="tok-num">16384</span>], [<span class="tok-num">0</span>, <span class="tok-num">16384</span>]
+<span class="tok-kw">assert</span> cu_ok[-<span class="tok-num">1</span>] == cu_bug[-<span class="tok-num">1</span>] <span class="tok-kw">and</span> <span class="tok-bi">len</span>(cu_ok) &gt; <span class="tok-num">2</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;cu_seqlens docs: ok={len(cu_ok)-1}, bug={len(cu_bug)-1}&quot;</span>)</code></pre>
+</div>
+
+<h3 id="zh-s3-2">3.2 工程选型结论：什么时候改、什么时候别改<a class="heading-anchor" href="#zh-s3-2" aria-label="复制小节链接">#</a></h3>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">边界注意</span>
+  <p><strong>边界注意</strong></p>
+  <ul>
+    <li><strong>默认主干选型</strong>：通用自回归或 MoE 模型首选 <strong><code>64K–128K</code> 规范边界 BPE</strong>（严格隔离换行符、做全词表 PoC 清洗），小语种碎裂按 <code>LFM2.5</code> 模式在 <code>128K</code> 内定向补槽即可；不要为了追求表面 BPB 把输出词表硬扩到 <code>500K–4M</code>。</li>
+    <li><strong>何时用 Over-Tokenized 输入表 / 何时不用</strong>：算力受限且预训练接近 <strong>单轮新鲜语料</strong> 时，解耦百万级 Multi-gram 输入查表<span class="math-paren">（$V_{\text{in}} \gg V_{\text{out}}$）</span>能稳定换取约 <code>2×</code> 稠密等效降损；但只要确定进入 <strong>多轮（Multi-Epoch）数据复用</strong> 或强正则长训，立即撤掉超大稀疏输入表，避免过拟合与显存浪费。</li>
+    <li><strong>何时避开 <code>SuperBPE</code></strong>：数学推理、代码生成以及需要严格格式与工具调用的 RL 管线，<strong>不要启用跨空格合并</strong>，以免损坏算子边界并引发空间格式 OOD 漂移。</li>
+    <li><strong>何时缩到 <code>15K</code> 或转向字节级</strong>：仅当端侧极致压缩 <code>lm_head</code>、或英语单语高密输出不计序列步数税时考虑 <code>15K</code>；仅当任务强依赖字符拼写、DNA/二进制流且不依赖现成投机解码生态时再切入 <code>H-Net</code> 或 <code>Proxy Compression</code>。</li>
+  </ul>
+</div>
+
+<hr>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 276" role="img" aria-label="左：BPE 压缩墙与输出头 FLOP 膨胀；右：Over-Tokenized 解耦输入/输出词表">
+      <defs>
+      <marker id="i12f1-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i12f1-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i12f1-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i12f1-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i12f1-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="252" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">左：BPE 压缩墙与输出头 FLOP 膨胀；右：Over-Tokenized 解耦输入/输出词表</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="204" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. 为何大词表难省代码长度且拖垮解码</text>
+
+      <rect class="tz-node" x="36" y="84" width="344" height="34" rx="6"/>
+      <text class="tz-sub" x="208" y="105" text-anchor="middle" font-size="9.2">代码 BPE 扩到 4M 仍 ~4.0 tok/词 (SuperBPE 碎边界)</text>
+
+      <rect class="tz-warn" x="36" y="126" width="344" height="34" rx="6"/>
+      <text class="tz-warn-text" x="208" y="147" text-anchor="middle" font-size="9.2" font-weight="600">1B-Act: V=1M 时 lm_head 占解码 FLOP 67.2%</text>
+
+      <rect class="tz-node" x="36" y="168" width="344" height="34" rx="6"/>
+      <text class="tz-mono" x="208" y="189" text-anchor="middle" font-size="9.2">未绑定 V=1M: BF16 15.26 GiB / AdamW 131 GB</text>
+
+      <text class="tz-sub" x="208" y="228" text-anchor="middle" font-size="9.2">小语种定向扩容 (65K→128K): 泰语 token 减 4.0×</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="204" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. 输入多-gram 扩容 vs. 保持轻量 lm_head</text>
+
+      <rect class="tz-op" x="418" y="84" width="344" height="44" rx="7"/>
+      <text class="tz-op-text" x="590" y="102" text-anchor="middle" font-size="9.5" font-weight="600">输入侧 Multi-Gram (0.1M → 12.8M)</text>
+      <text class="tz-sub" x="590" y="120" text-anchor="middle" font-size="9.2">-0.125 损失 (等价 2× 参数)</text>
+
+      <path class="tz-edge-op" d="M 590 128 L 590 146" marker-end="url(#i12f1-zh-arr-op)"/>
+
+      <rect class="tz-node" x="418" y="148" width="344" height="44" rx="7"/>
+      <text class="tz-label" x="590" y="166" text-anchor="middle" font-size="9.5" font-weight="600">输出端 lm_head (15K–128K)</text>
+      <text class="tz-sub" x="590" y="184" text-anchor="middle" font-size="9.2">避开 Softmax 词表计算墙</text>
+
+      <rect class="tz-warn" x="418" y="202" width="344" height="34" rx="6"/>
+      <text class="tz-warn-text" x="590" y="223" text-anchor="middle" font-size="9.2" font-weight="600">线上陷阱: ToaST i32 溢出(>108GB) · 缺 eos_id 毁 cu_seqlens</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 3</strong>：代码 BPE 在 4M 仍撞上 ~4.0 chars/tok 压缩墙且 V=1M 时 lm_head 吞噬 1B-Act 67.2% 解码算力与 131 GB AdamW 显存；Over-Tokenized 解耦输入（0.1M→12.8M 降损 0.125）与输出端及 ToaST i32 / 缺 eos_id 事故总结。</figcaption>
+</figure>
+
+<h2 id="zh-refs">参考<a class="heading-anchor" href="#zh-refs" aria-label="复制小节链接">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Hongzhi Huang, Defa Zhu, Banggu Wu, et al., <em>Over-Tokenized Transformers: Vocabulary is Generally Worth Scaling</em>, ICML 2025, <a href="https://arxiv.org/abs/2501.16975" target="_blank" rel="noopener">arXiv:2501.16975</a> (2025).</li>
+  <li>Jan Tempus, Philip Whittington, Craig W. Schmidt, <em>Tokenisation via Convex Relaxations</em>, <a href="https://arxiv.org/abs/2605.22821" target="_blank" rel="noopener">arXiv:2605.22821</a> (2026).</li>
+  <li>Dong Dong, Weijie Su, <em>Length-MAX Tokenizer for Language Models</em>, <a href="https://arxiv.org/abs/2511.20849" target="_blank" rel="noopener">arXiv:2511.20849</a> (2025).</li>
+  <li>Lin Zheng, Xinyu Li, Qian Liu, et al., <em>Proxy Compression for Language Modeling</em>, <a href="https://arxiv.org/abs/2602.04289" target="_blank" rel="noopener">arXiv:2602.04289</a> (2026).</li>
+  <li>Liquid AI, <em>Expanding the LFM2.5-8B-A1B Tokenizer from 65K to 128K</em>, Technical Engineering Note (2026); and <em>Tokenization with Split Trees</em> (<code>ToaST</code>, <a href="https://arxiv.org/abs/2605.22705" target="_blank" rel="noopener">arXiv:2605.22705</a>, retracted due to <code>i32</code> pair-count overflow).</li>
+  <li>Artidoro Pagnoni et al. / Meta (2024). <em>Byte Latent Transformer: Patches Scale Better Than Tokens</em> (<code>BLT</code>, <a href="https://arxiv.org/abs/2412.09871" target="_blank" rel="noopener">arXiv:2412.09871</a>); Sukjun Hwang, Brandon Wang, &amp; Albert Gu (2025). <em>Dynamic Chunking for End-to-End Hierarchical Sequence Modeling</em> (<code>H-Net</code>, <a href="https://arxiv.org/abs/2507.07955" target="_blank" rel="noopener">arXiv:2507.07955</a>); and AllenAI <em>OLMo-2 Technical Report</em> (2025).</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Before a pretraining run starts, the tokenizer is usually treated as a one-time frozen utility. Yet across thousand-GPU pretraining, reinforcement learning (RL) post-training, and long-context serving, vocabulary design fractures into two seemingly contradictory directions: one camp expands multilingual vocabularies from 65K to 128K or scales input lookup tables up to 12.8M entries, while another shrinks output heads all the way down to 15K.</p>
+
+<p>Two hard numbers explain that split. First, on code corpora, scaling standard BPE from 100K up to 4M leaves compression flat around <code>~4.0 chars/token</code>, and even cross-word <code>SuperBPE</code> crawls only from <code>6.4</code> (<code>100K</code>) to <code>7.2 chars/token</code> (<code>4M</code>)—just <code>+12.5%</code> compression for a <code>40×</code> vocabulary.</p>
+
+<p>Second, an untied <code>lm_head</code> pays dense matrix-multiply cost on every generated token: for a 1B-active model <span class="math-paren">($d=2048$)</span>, a 4M vocabulary burns <strong>89.1%</strong> of per-token decode FLOPs; even for an 8B dense model <span class="math-paren">($d=4096$)</span>, untied <code>Embedding + lm_head</code> tables at 1M consume <code>15.26 GiB</code> in BF16 and <strong><code>131.1 GB</code></strong> in full AdamW states.</p>
+
+<p>Making sound vocabulary decisions requires putting compression ceilings, input-vs-output hardware asymmetry, and non-bijective encoding bugs onto the same engineering balance sheet.</p>
+
+<hr>
+
+<h2 id="en-s1">1. The Compression Plateau, SuperBPE Traps, and Multilingual Headroom<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<h3 id="en-s1-1">1.1 Why Token Loss Misleads and Where Code Compression Stalls<a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p>Comparing models with different vocabularies using raw per-token cross-entropy $\bar{\mathcal{L}}_{\text{token}}$ is meaningless: splitting every word twice as finely lowers per-step prediction entropy while doubling sequence length. The only tokenizer-invariant metrics are Bits-Per-Byte (BPB) and training FLOPs per byte $C_{\text{byte}}(V)$. For a corpus of $B_{\text{bytes}}$ bytes segmented into $T(V)$ tokens with compression ratio $r(V) = B_{\text{bytes}} / T(V)$:</p>
+
+<p>$$\text{BPB} = \frac{\bar{\mathcal{L}}_{\text{token}}}{r(V)\,\ln 2}, \qquad C_{\text{byte}}(V) \approx \frac{6 N_{\text{body}} + 6\, V d_{\text{model}}}{r(V)}$$</p>
+
+<p>The numerator makes the trade-off explicit: while input embedding lookup reads a single row per token, the dense <code>lm_head</code> pays $6 V d_{\text{model}}$ forward-plus-backward FLOPs per token. Expanding $V$ only saves compute when gains in $r(V)$ outpace the head overhead.</p>
+
+<p>Because natural language and code follow steep Zipf tails, the first 32K–128K merges already capture nearly all frequent subwords. Beyond that point, new vocabulary slots fill up with rare compound fragments. <strong>Figure 1(a)</strong> shows this compression wall on code: standard BPE constrained by whitespace/punctuation pre-tokenization stays flat around <code>~4.0 chars/token</code> up to <code>4M</code>, while cross-word <code>SuperBPE</code> lifts compression only from <code>6.4</code> at <code>100K</code> to <code>7.2</code> at <code>4M</code>.</p>
+
+<p>Plugging <code>V=128K</code> (<code>r=6.4</code>) and <code>V=4M</code> (<code>r=7.2</code>) into $C_{\text{byte}}(V)$ for an 8B dense model <span class="math-paren">($d=4096$)</span> raises per-character training compute from <code>7.99 GFLOP/char</code> to <strong><code>20.32 GFLOP/char</code></strong>—the 31× larger head wipes out the 11% sequence-length reduction.</p>
+
+<h3 id="en-s1-2">1.2 Why Cross-Word SuperBPE Degrades Reasoning and RL Boundaries<a class="heading-anchor" href="#en-s1-2" aria-label="Copy section link">#</a></h3>
+
+<p>Worse than compute overhead is what cross-word merging does to reasoning and RL alignment. Teams periodically observe post-trained models dropping whitespace in chains of thought or crashing on formatted coding evaluations. Three coupled mechanisms drive that failure:</p>
+
+<ol>
+  <li><strong>Val-BPB inflation without benchmark lift</strong>: Both <code>SuperBPE</code> and <code>Length-MAX</code> (<a href="https://arxiv.org/abs/2511.20849" target="_blank" rel="noopener">arXiv:2511.20849</a>, which optimizes average token length directly and reports <code>14%–18%</code> fewer tokens than standard BPE—though its fair baseline is cross-word <code>SuperBPE</code> rather than word-bounded BPE) push down validation BPB without proportional gains on math or code. Gluing operators, indentation, and multiple words into single tokens obscures arithmetic and syntactic boundaries, forcing early attention layers to unpack fused strings internally.</li>
+  <li><strong>Embedding confusion and RL spacing drift</strong>: When both <code>[space]word</code> and <code>word</code> sit in the vocabulary, their embeddings and <code>lm_head</code> columns cluster tightly together. If any unspaced text sits in pretraining, RL receives weak gradient signal to preserve spacing and can drift into emitting unspaced sequences to satisfy local entropy patterns. In practice, stripping spaces from <code>&quot;don&#x27;t store in unguarded chest ever again&quot;</code> still yields <code>9</code> tokens (one word shrinks while another splits), delivering zero length savings while pushing whitespace-sensitive benchmarks out of distribution.</li>
+  <li><strong>Prefix-boundary lock-in without Token Healing</strong>: Whenever merges cross spaces, any prompt ending mid-phrase locks autoregressive continuation onto the wrong merged token unless serving applies <strong>Token Healing</strong> to back up and re-merge across the prompt boundary.</li>
+</ol>
+
+<p>When the goal is higher compression <em>within</em> existing pre-tokenization boundaries, <code>ConvexTok</code> (<a href="https://arxiv.org/abs/2605.22821" target="_blank" rel="noopener">arXiv:2605.22821</a>) formulates vocabulary selection as a convex LP relaxation within <code>1%</code> of optimal at fixed pre-tokenization—though once baseline pre-tokenizers (such as isolating newlines) are aligned, practical gains depend heavily on the base segmentation rules.</p>
+
+<h3 id="en-s1-3">1.3 Surgical Multilingual Expansion (<code>LFM2.5</code>) vs. 15K Shrunk Heads<a class="heading-anchor" href="#en-s1-3" aria-label="Copy section link">#</a></h3>
+
+<p>Rather than blindly scaling to millions of tokens, high-ROI vocabulary adjustments operate at two targeted extremes:</p>
+
+<ul>
+  <li><strong>Surgical non-Latin expansion (<code>65K -&gt; 128K</code>)</strong>: On Chinese STEM corpora, a 32K vocabulary already reaches roughly <code>1.8 tokens/char</code>, with steep diminishing returns past 100K. By contrast, Southeast and South Asian scripts suffer severe fragmentation under English-centric BPE. Upgrading <code>LFM2.5-8B-A1B</code> in place from <code>65K</code> to <code>128K</code> (<strong>Figure 1(b)</strong>) cuts Thai tokens by <strong><code>4.0×</code></strong>, Vietnamese by <strong><code>2.6×</code></strong>, and Hindi by <strong><code>2.4×</code></strong>, translating into <strong><code>2.2–3.7×</code></strong> estimated decode speedup. Complementary approaches include <code>Parity-Aware BPE</code> (minimizing cross-lingual token-tax variance) and <code>SubChar</code> (encoding Chinese characters by stroke/radical or phonetic structure to prevent homophone blind spots).</li>
+  <li><strong>Shrinking to <code>15K</code> for Softmax rank &amp; head savings</strong>: Going the opposite way, shrinking $V_{\text{out}}$ to <code>~15K</code> shrinks the rank gap between $V_{\text{out}}$ and $d_{\text{model}}$ (easing the low-rank <strong>Softmax Bottleneck</strong>), cuts 8B <code>lm_head</code> decode FLOPs to just <code>0.8%</code>, and leaves parameter budget in the backbone. The clear downside is <code>1.0–1.35×</code> sequence expansion on non-English text, increasing decode steps and token-billed API latency.</li>
+</ul>
+
+<hr>
+
+<h2 id="en-s2">2. The <code>lm_head</code> Compute/Memory Wall, Over-Tokenized Decoupling, and Byte Limits<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/tokenizer-engineering-and-vocab-scaling/vocab-compression-and-lmhead-overhead.png" alt="Diminishing compression returns and lm_head overhead across vocabulary scaling: (a) on code corpora, standard BPE plateaus near 4.0 chars/token up to 4M while SuperBPE rises only from 6.4 (100K) to 7.2 (4M); (b) targeted 65K→128K expansion in Liquid LFM2.5-8B-A1B cuts Thai/Vietnamese/Hindi tokens by 4.0×/2.6×/2.4×; (c) analytical lm_head decode FLOP share and untied BF16 memory across 15K–4M, alongside ToaST i32 overflow (&gt;108 GB) and missing-eos_id cu_seqlens hazards." width="1400" height="514" style="aspect-ratio: 1400 / 514;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 1</strong>: Diminishing compression returns and lm_head overhead across vocabulary scaling: (a) on code corpora, standard BPE plateaus near 4.0 chars/token up to 4M while SuperBPE rises only from 6.4 (100K) to 7.2 (4M); (b) targeted 65K→128K expansion in Liquid LFM2.5-8B-A1B cuts Thai/Vietnamese/Hindi tokens by 4.0×/2.6×/2.4×; (c) analytical lm_head decode FLOP share and untied BF16 memory across 15K–4M, alongside ToaST i32 overflow (&gt;108 GB) and missing-eos_id cu_seqlens hazards.</figcaption>
+</figure>
+
+<h3 id="en-s2-1">2.1 Analytical <code>lm_head</code> Decode Share and Untied Memory Math<a class="heading-anchor" href="#en-s2-1" aria-label="Copy section link">#</a></h3>
+
+<p><strong>Figure 1(c)</strong> plots the exact cost curve for untied <code>Embedding + lm_head</code> parameters. During single-token autoregressive decode, the model body executes roughly $2 N_{\text{act}}$ FLOPs while the output head executes $2 V d_{\text{model}}$ FLOPs, giving an output-head share of:</p>
+
+<p>$$\text{Share}_{\text{head}} = \frac{2\, V d_{\text{model}}}{2 N_{\text{act}} + 2\, V d_{\text{model}}}$$</p>
+
+<p>Evaluating a <strong>1B-active model <span class="math-paren">($d=2048$)</span></strong> and an <strong>8B-dense model <span class="math-paren">($d=4096$)</span></strong> across four vocabulary sizes exposes how rapidly <code>lm_head</code> dominates:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Vocab Size $V$</th><th>1B-Active Decode Share <span class="math-paren">($d=2048$)</span></th><th>8B-Dense Decode Share <span class="math-paren">($d=4096$)</span></th><th>8B Untied BF16 Footprint</th><th>8B Untied AdamW States</th></tr></thead>
+    <tbody>
+      <tr><td><strong>15K</strong> (compact output)</td><td><code>3.0%</code></td><td><code>0.8%</code></td><td><code>0.23 GiB</code></td><td><code>2.0 GB</code></td></tr>
+      <tr><td><strong>128K</strong> (practical sweet spot)</td><td><code>20.8%</code></td><td><code>6.2%</code></td><td><code>1.95 GiB</code></td><td><code>16.8 GB</code></td></tr>
+      <tr><td><strong>1M</strong> (bottleneck onset)</td><td><code>67.2%</code></td><td><code>33.9%</code></td><td><code>15.26 GiB</code></td><td><code>131.1 GB</code></td></tr>
+      <tr><td><strong>4M</strong> (extreme bloat)</td><td><code>89.1%</code></td><td><code>67.2%</code></td><td><code>61.04 GiB</code></td><td><code>524.3 GB</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Optimizer state memory is the hidden bill here: untied <code>Embedding + lm_head</code> holds $2 V d$ parameters, and under mixed-precision AdamW (<code>16 bytes/param</code>: 2B BF16 weights + 2B BF16 grads + 4B FP32 master + 8B FP32 <code>m,v</code>), a <code>1M</code> vocabulary at $d=4096$ totals <code>8.192B</code> parameters and <strong><code>131.1 GB</code></strong> of HBM—consuming more than an entire 80 GB GPU before a single Transformer block is allocated.</p>
+
+<h3 id="en-s2-2">2.2 Over-Tokenized Transformers: Decoupling Input Tables from <code>lm_head</code><a class="heading-anchor" href="#en-s2-2" aria-label="Copy section link">#</a></h3>
+
+<p>Because sparse input lookups cost zero dense matmuls while <code>lm_head</code> scales linearly in $V_{\text{out}}$, <strong>Over-Tokenized Transformers (OE)</strong> (Huang et al., 2025, <a href="https://arxiv.org/abs/2501.16975" target="_blank" rel="noopener">arXiv:2501.16975</a>) split the two vocabularies apart: keep $V_{\text{out}}$ at standard size to protect softmax latency, and scale a multi-gram input lookup table $V_{\text{in}}$ up to millions of entries:</p>
+
+<p>$$e_t = \mathrm{Embed}_{\text{base}}(x_t) + \sum_{g=2}^{K} \mathrm{Embed}_g\bigl(\mathrm{hash}(x_{t-g+1:t}) \bmod V_{\text{in}}^{(g)}\bigr)$$</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/tokenizer-engineering-and-vocab-scaling/huang2025-over-tokenized-scaling.png" alt="Original paper figure (Huang et al., 2025, Fig. 1): decoupling input and output vocabularies lets Over-Tokenized Transformers scale multi-gram input tables from 0.1M to 12.8M, yielding log-linear loss gains (-0.125, matching a 2× dense baseline) without inflating the lm_head softmax bottleneck (arXiv:2501.16975)." width="1176" height="571" style="aspect-ratio: 1176 / 571;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: decoupling input and output vocabularies lets Over-Tokenized Transformers scale multi-gram input tables from 0.1M to 12.8M, yielding log-linear loss gains (-0.125, matching a 2× dense baseline) without inflating the lm_head softmax bottleneck (<a href="https://arxiv.org/abs/2501.16975" target="_blank" rel="noopener">arXiv:2501.16975</a>). (Source: Huang et al., 2025, Fig. 1)</figcaption>
+</figure>
+
+<p>As <strong>Figure 2</strong> shows, scaling multi-gram input tables from <code>0.1M</code> to <code>1.2M</code> and <code>12.8M</code> produces steady <strong>log-linear loss drops</strong> across 151M, 400M, and 1B dense models. At 1B scale, <code>OE-12.8M</code> lowers loss by <strong><code>-0.125</code></strong>, matching a <strong><code>2×</code> larger dense baseline</strong> without expanding <code>lm_head</code>.</p>
+
+<p>Yet OE hits a hard boundary in practice: <strong>its gains hold on single-epoch fresh corpora and evaporate under multi-epoch repetition</strong>. Just like one-epoch overfitting in large CTR recommendation models, a 12.8M sparse input table acts as high-capacity n-gram memory—helpful on unique text, but rapid to memorize repeated passages once epochs exceed 1. Tuning weight decay also turns brittle (heavy decay erases rare input rows; zero decay accelerates memorization).</p>
+
+<h3 id="en-s2-3">2.3 Where Byte-Level and Tokenizer-Free Models Hit Their Limits<a class="heading-anchor" href="#en-s2-3" aria-label="Copy section link">#</a></h3>
+
+<p>Eliminating tokenizers altogether ($V=256$ bytes) originally failed because raw byte streams inflate sequences <code>~4×</code> and quadratic attention compute <code>~16×</code>. Modern variants (<code>BLT</code>, <code>H-Net</code>, <code>Proxy Compression</code>) attack that bottleneck differently:</p>
+
+<ul>
+  <li><strong>Dynamic chunking (<code>BLT</code> vs. <code>H-Net</code>)</strong>: Meta's <code>BLT</code> uses an auxiliary entropy model to segment bytes dynamically, whereas <code>H-Net</code> replaces the entire tokenizer–LM–detokenizer stack with learnable end-to-end hierarchical chunking. Newer <code>H-Net</code> iterations report <code>3–5×</code> byte-modeling efficiency gains in controlled scaling-law runs, though speculative-decoding compatibility and full architectural transparency remain open questions.</li>
+  <li><strong>Proxy Compression (<a href="https://arxiv.org/abs/2602.04289" target="_blank" rel="noopener">arXiv:2602.04289</a>)</strong>: Aligns byte representations against a compressed tokenizer view during training, then strips the tokenizer at inference to run on raw bytes—combining BPE-like convergence speed with byte-level robustness (echoing Meta's <code>Byte+EoT</code> distillation findings at 1B / 1T bytes, which surpass token baselines by <code>~4%</code> asymptotically at <code>1/5</code> logits storage).</li>
+</ul>
+
+<p>For mainstream autoregressive LLMs, however, <strong><code>64K–128K</code> word-bounded BPE remains the lowest-risk default</strong> because speculative decoding, MTP, KV-cache prefix matching, and quantized kernels all assume stable discrete token IDs. Reserve <code>H-Net</code> or <code>Proxy Compression</code> for spelling-noisy, DNA/binary, or aggressively multilingual workloads where tokenization errors dominate serving latency.</p>
+
+<hr>
+
+<h2 id="en-s3">3. Production Tokenization Bugs and Executable Verification<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Most costly tokenizer failures in production do not come from choosing 64K vs. 128K—they come from four silent implementation bugs:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Failure Mode</th><th>Observed Production Symptom</th><th>Root Mechanism</th><th>Engineering Guardrail</th></tr></thead>
+    <tbody>
+      <tr><td><strong><code>ToaST</code> <code>int32</code> overflow</strong></td><td><a href="https://arxiv.org/abs/2605.22705" target="_blank" rel="noopener">arXiv:2605.22705</a> claimed &gt;11% fewer tokens than BPE before retraction</td><td>Hugging Face <code>tokenizers</code> hit <code>i32</code> pair-count overflow <span class="math-paren">($&gt; 2^{31}-1$)</span> once training corpora exceeded <strong><code>~108 GB</code></strong>, corrupting BPE baselines</td><td>Train large-corpus vocabularies on stratified subsamples or <code>uint64</code> pair counters; never trust <code>i32</code> counts past 100 GB</td></tr>
+      <tr><td><strong>Missing <code>eos_id</code> collapsing <code>cu_seqlens</code></strong></td><td>Variable-length packing silently degenerates to <code>[0, 16384]</code>, leaking attention across unrelated documents</td><td>Missing or mismatched <code>eos_id</code> prevents packing scripts from emitting document boundaries</td><td>Assert non-null <code>eos_id</code> / <code>bos_id</code> and verify <code>len(cu_seqlens) &gt; 2</code> with final element equal to valid token count</td></tr>
+      <tr><td><strong>Whitespace &amp; chat-template drift</strong></td><td>A 1-space gap between Mistral official and HF templates stalled alignment for 2 weeks; RL suffers off-policy noise</td><td>Non-bijective <code>encode(decode(x)) != x</code>, non-additive <code>encode(a+b)</code>, <code>vLLM</code> <code>skip_tokenizer_init</code> mode drift, unescaped special tokens</td><td>Diff templates by <strong>token IDs</strong>, pass raw token IDs (not strings) between RL rollout and trainer, and enforce <code>split_special_tokens=False</code></td></tr>
+      <tr><td><strong>Unused-slot grad clipping &amp; embedding noise</strong></td><td>Padded vocab slots or unaligned <code>&lt;think&gt;</code> tokens distort <code>grad_norm</code> or inject random SFT noise</td><td>Unused <code>lm_head</code> columns still appear in the Softmax partition sum (<code>-p_j h</code>), while un-decayed embeddings drift (OLMo-2 norms hit <code>2000+</code>, RMS <code>~30</code>)</td><td>Mask padded logits to $-\infty$ before cross-entropy, mean-initialize reserved special slots, and keep LLaMA-3-style decay on unused embeddings</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Dirty-token audits and stale-vocabulary resets also need separate checks. Decoding every vocabulary entry back through its byte table and regex-scanning long CJK or symbol tokens exposed over <strong><code>23%</code></strong> of long Chinese entries in commercial vocabularies as adult or gambling web spam (<code>PoC Tokens</code>). And when scaling corpora from <code>15T</code> to <code>20T</code> tokens, retrain the tokenizer rather than reusing stale BPE merges that leave dead embedding capacity.</p>
+
+<p>Finally, separate tokenizer artifacts from corpus contamination: DeepSeek-V3.1's <code>~1/1000</code> random <code>U+6781</code> ("ji") token substitutions in <code>32K</code> thinking tails traced to <strong>dirty continued-pretraining data (<code>~380B</code> tokens)</strong> rather than BPE splitting bugs.</p>
+
+<h3 id="en-s3-1">3.1 Runnable Python Verification Script<a class="heading-anchor" href="#en-s3-1" aria-label="Copy section link">#</a></h3>
+
+<p>The standalone script below reproduces the analytical <code>lm_head</code> decode FLOP shares and untied BF16/AdamW footprints from <strong>Figure 1(c)</strong>, confirms why <code>40×</code> code vocab expansion inflates <code>C_byte</code>, and checks the <code>i32</code> and <code>cu_seqlens</code> invariants:</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-com"># Vocab overhead, lm_head decode share &amp; code compression check</span>
+<span class="tok-kw">def</span> <span class="tok-fn">lm_head_stats</span>(v, d, n_act_b):
+    head_flops = <span class="tok-num">2</span> * v * d
+    body_flops = <span class="tok-num">2</span> * n_act_b * <span class="tok-num">1e9</span>
+    share = head_flops / (body_flops + head_flops)
+    bf16_gib = (<span class="tok-num">4</span> * v * d) / (<span class="tok-num">1024</span> ** <span class="tok-num">3</span>)  <span class="tok-com"># untied Emb + lm_head</span>
+    adam_gb = (<span class="tok-num">32</span> * v * d) / <span class="tok-num">1e9</span>          <span class="tok-com"># 2*V*d * 16B AdamW</span>
+    <span class="tok-kw">return</span> share, bf16_gib, adam_gb
+
+configs = [(<span class="tok-str">&quot;1B-Act&quot;</span>, <span class="tok-num">2048</span>, <span class="tok-num">1.0</span>), (<span class="tok-str">&quot;8B-Dense&quot;</span>, <span class="tok-num">4096</span>, <span class="tok-num">8.0</span>)]
+<span class="tok-kw">for</span> name, d, n_act <span class="tok-kw">in</span> configs:
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;--- {name} (d={d}) ---&quot;</span>)
+    <span class="tok-kw">for</span> v <span class="tok-kw">in</span> (15_000, 128_000, 1_000_000, 4_000_000):
+        sh, gib, adam = lm_head_stats(v, d, n_act)
+        <span class="tok-bi">print</span>(f<span class="tok-str">&quot;V={v:&gt;7}: flop={sh:5.1%}, BF16={gib:5.2f} GiB, &quot;</span>
+              f<span class="tok-str">&quot;AdamW={adam:5.1f} GB&quot;</span>)
+
+<span class="tok-com"># Code compression: 40x vocab (100K -&gt; 4M) vs C_byte(V)</span>
+r_bpe, r_100k, r_4m = <span class="tok-num">4.0</span>, <span class="tok-num">6.4</span>, <span class="tok-num">7.2</span>
+gain_super = (r_4m - r_100k) / r_100k
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;SuperBPE 100K-&gt;4M gain: +{gain_super:.1%} &quot;</span>
+      f<span class="tok-str">&quot;(BPE flat ~{r_bpe:.1f} ch/tok)&quot;</span>)
+<span class="tok-kw">for</span> v, r <span class="tok-kw">in</span> [(128_000, <span class="tok-num">6.4</span>), (4_000_000, <span class="tok-num">7.2</span>)]:
+    c_char = (<span class="tok-num">6</span> * <span class="tok-num">8e9</span> + <span class="tok-num">6</span> * v * <span class="tok-num">4096</span>) / r / <span class="tok-num">1e9</span>
+    <span class="tok-bi">print</span>(f<span class="tok-str">&quot;8B C_char(V={v:,}, r={r}): {c_char:.2f} GFLOP/char&quot;</span>)
+
+<span class="tok-com"># HF tokenizers i32 pair-count limit &amp; cu_seqlens check</span>
+i32_max = (<span class="tok-num">1</span> &lt;&lt; <span class="tok-num">31</span>) - <span class="tok-num">1</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;i32 pair-count cap: {i32_max:,}&quot;</span>)
+cu_ok, cu_bug = [<span class="tok-num">0</span>, <span class="tok-num">310</span>, <span class="tok-num">890</span>, <span class="tok-num">16384</span>], [<span class="tok-num">0</span>, <span class="tok-num">16384</span>]
+<span class="tok-kw">assert</span> cu_ok[-<span class="tok-num">1</span>] == cu_bug[-<span class="tok-num">1</span>] <span class="tok-kw">and</span> <span class="tok-bi">len</span>(cu_ok) &gt; <span class="tok-num">2</span>
+<span class="tok-bi">print</span>(f<span class="tok-str">&quot;cu_seqlens docs: ok={len(cu_ok)-1}, bug={len(cu_bug)-1}&quot;</span>)</code></pre>
+</div>
+
+<h3 id="en-s3-2">3.2 Practitioner Decision Checklist: When to Choose What<a class="heading-anchor" href="#en-s3-2" aria-label="Copy section link">#</a></h3>
+
+<div class="tb-callout is-warn">
+  <span class="tb-callout-label">Caveat</span>
+  <p><strong>Caveat</strong></p>
+  <ul>
+    <li><strong>Default backbone recipe</strong>: Use a <strong><code>64K–128K</code> word-bounded BPE</strong> with newline isolation and full byte-table dirty-token scrubbing; fix non-Latin fragmentation via targeted <code>128K</code> expansion (<code>LFM2.5</code> style) rather than pushing $V_{\text{out}}$ into the <code>500K–4M</code> regime.</li>
+    <li><strong>When to use—and avoid—Over-Tokenized inputs</strong>: Add decoupled multi-gram input embeddings <span class="math-paren">($V_{\text{in}} \gg V_{\text{out}}$)</span> only for <strong>single-epoch</strong> compute-constrained runs; drop them in <strong>multi-epoch</strong> training where sparse n-gram tables overfit rapidly.</li>
+    <li><strong>When NOT to use <code>SuperBPE</code></strong>: Avoid cross-word merging in math, code, and strict-format RL pipelines where merged whitespace breaks token boundaries and triggers OOD eval drops without Token Healing.</li>
+    <li><strong>When to shrink to <code>15K</code> or go byte-level</strong>: Reserve <code>15K</code> heads for edge/English-heavy models bottlenecked by <code>lm_head</code> memory; adopt <code>H-Net</code> or <code>Proxy Compression</code> only when spelling noise, non-textual byte streams, or OOV robustness outweigh speculative-decoding ecosystem compatibility.</li>
+  </ul>
+</div>
+
+<hr>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 800 276" role="img" aria-label="Left: BPE Plateau &amp; lm_head Decode Tax; Right: Over-Tokenized Input/Output Split">
+      <defs>
+      <marker id="i12f1-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="i12f1-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="i12f1-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="i12f1-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="i12f1-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="12" y="12" width="776" height="252" rx="16"/>
+      <text class="tz-label" x="28" y="34" font-size="11.0" font-weight="600">Left: BPE Plateau &amp; lm_head Decode Tax; Right: Over-Tokenized Input/Output Split</text>
+
+      <rect class="tz-inner" x="24" y="48" width="368" height="204" rx="12"/>
+      <text class="tz-label" x="208" y="68" text-anchor="middle" font-size="10.0" font-weight="600">1. Why Huge Shared Vocabs Hit Compression &amp; FLOP Walls</text>
+
+      <rect class="tz-node" x="36" y="84" width="344" height="34" rx="6"/>
+      <text class="tz-sub" x="208" y="105" text-anchor="middle" font-size="9.2">Code BPE stalls ~4.0 chars/tok at 4M (SuperBPE hurts math)</text>
+
+      <rect class="tz-warn" x="36" y="126" width="344" height="34" rx="6"/>
+      <text class="tz-warn-text" x="208" y="147" text-anchor="middle" font-size="9.2" font-weight="600">1B-Act decode FLOP share: lm_head hits 67.2% at V=1M</text>
+
+      <rect class="tz-node" x="36" y="168" width="344" height="34" rx="6"/>
+      <text class="tz-mono" x="208" y="189" text-anchor="middle" font-size="9.2">Untied V=1M (d=4096): 15.26 GiB BF16 / 131.1 GB AdamW</text>
+
+      <text class="tz-sub" x="208" y="228" text-anchor="middle" font-size="9.2">Targeted 65K->128K (LFM2.5): cuts Thai/Vi/Hi 4.0x/2.6x/2.4x</text>
+
+      <rect class="tz-inner" x="404" y="48" width="372" height="204" rx="12"/>
+      <text class="tz-label" x="590" y="68" text-anchor="middle" font-size="10.0" font-weight="600">2. Decoupled Multi-Gram Input vs. Slim lm_head Output</text>
+
+      <rect class="tz-op" x="418" y="84" width="344" height="44" rx="7"/>
+      <text class="tz-op-text" x="590" y="102" text-anchor="middle" font-size="9.5" font-weight="600">Input Multi-Gram (0.1M -> 12.8M)</text>
+      <text class="tz-sub" x="590" y="120" text-anchor="middle" font-size="9.2">-0.125 loss (~2x dense match)</text>
+
+      <path class="tz-edge-op" d="M 590 128 L 590 146" marker-end="url(#i12f1-en-arr-op)"/>
+
+      <rect class="tz-node" x="418" y="148" width="344" height="44" rx="7"/>
+      <text class="tz-label" x="590" y="166" text-anchor="middle" font-size="9.5" font-weight="600">Output lm_head (15K-128K)</text>
+      <text class="tz-sub" x="590" y="184" text-anchor="middle" font-size="9.2">Avoids Softmax bottleneck</text>
+
+      <rect class="tz-warn" x="418" y="202" width="344" height="34" rx="6"/>
+      <text class="tz-warn-text" x="590" y="223" text-anchor="middle" font-size="9.2" font-weight="600">Prod bugs: ToaST i32 (>108 GB) &amp; missing eos_id cu_seqlens</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 3</strong>: Standard code BPE hitting a ~4.0 chars/tok ceiling up to 4M while V=1M consumes 67.2% of 1B-Act decode FLOPs and 131.1 GB AdamW VRAM, contrasted with decoupled multi-gram input (0.1M→12.8M, -0.125 loss) and ToaST i32 / missing eos_id production bugs.</figcaption>
+</figure>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li>Hongzhi Huang, Defa Zhu, Banggu Wu, et al., <em>Over-Tokenized Transformers: Vocabulary is Generally Worth Scaling</em>, ICML 2025, <a href="https://arxiv.org/abs/2501.16975" target="_blank" rel="noopener">arXiv:2501.16975</a> (2025).</li>
+  <li>Jan Tempus, Philip Whittington, Craig W. Schmidt, <em>Tokenisation via Convex Relaxations</em>, <a href="https://arxiv.org/abs/2605.22821" target="_blank" rel="noopener">arXiv:2605.22821</a> (2026).</li>
+  <li>Dong Dong, Weijie Su, <em>Length-MAX Tokenizer for Language Models</em>, <a href="https://arxiv.org/abs/2511.20849" target="_blank" rel="noopener">arXiv:2511.20849</a> (2025).</li>
+  <li>Lin Zheng, Xinyu Li, Qian Liu, et al., <em>Proxy Compression for Language Modeling</em>, <a href="https://arxiv.org/abs/2602.04289" target="_blank" rel="noopener">arXiv:2602.04289</a> (2026).</li>
+  <li>Liquid AI, <em>Expanding the LFM2.5-8B-A1B Tokenizer from 65K to 128K</em>, Technical Engineering Note (2026); and <em>Tokenization with Split Trees</em> (<code>ToaST</code>, <a href="https://arxiv.org/abs/2605.22705" target="_blank" rel="noopener">arXiv:2605.22705</a>, retracted due to <code>i32</code> pair-count overflow).</li>
+  <li>Artidoro Pagnoni et al. / Meta (2024). <em>Byte Latent Transformer: Patches Scale Better Than Tokens</em> (<code>BLT</code>, <a href="https://arxiv.org/abs/2412.09871" target="_blank" rel="noopener">arXiv:2412.09871</a>); Sukjun Hwang, Brandon Wang, &amp; Albert Gu (2025). <em>Dynamic Chunking for End-to-End Hierarchical Sequence Modeling</em> (<code>H-Net</code>, <a href="https://arxiv.org/abs/2507.07955" target="_blank" rel="noopener">arXiv:2507.07955</a>); and AllenAI <em>OLMo-2 Technical Report</em> (2025).</li>
+</ol>
+  </article>
+
+  
+  
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span class="bibtex-title" data-lang-content="en">Cite this note</span>
+      <span class="bibtex-title" data-lang-content="zh" hidden>引用本文</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026tokenizerengineeri,
+  title  = {{Tokenizer Engineering and Vocabulary Scaling: Diminishing Compression, SuperBPE Traps, and Production Bugs}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/tokenizer-engineering-and-vocab-scaling/}
+}</code></pre>
+  </section>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: 'Tokenizer 工程与词表缩放边界：压缩收益墙、SuperBPE 幻觉与线上编码事故', en: 'Tokenizer Engineering and Vocabulary Scaling: Diminishing Compression, SuperBPE Traps, and Production Bugs' };
+    var pills = { zh: '评测与数据', en: 'Evaluation & Data' };
+    var pillHrefs = { zh: '../../?cat=llm-arch&topic=Evaluation%20%26%20Data&lang=zh', en: '../../?cat=llm-arch&topic=Evaluation%20%26%20Data' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      if (cb) cb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+      if (fb) {
+        fb.setAttribute('href', lang === 'zh' ? '../../?lang=zh' : '../../');
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      if (persist) {
+        try { localStorage.setItem('lang', lang); } catch (e) {}
+      }
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>
