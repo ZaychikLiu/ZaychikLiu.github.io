@@ -1381,11 +1381,29 @@
       },
       {
         group: 'Blog & Notes',
-        title: 'Blog · 10-Track Reading Map (94 posts)',
+        title: 'Blog · 10-Track Reading Map (96 posts)',
         hint: 'Essays, Experiments & LLM Architecture Notes',
         keywords: 'blog reading map archive llm architecture systems moe kv rope rlvr tpu experiments',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/?view=topics' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Blog & Notes',
+        title: 'Why Teams Are Dropping Hyperball: Angular ELR Equivalence, Linear Attention Clashes, and MuonC + AIR',
+        hint: 'Dec 2026 · Study Note',
+        keywords: 'hyperball muonh muonc adamc air elr angular elr hypertransfer sso spectral sphere muon-soda gdn kda marin hyperball muon optimizers air gdn kda training & rl attention & rope 为什么要干掉 Hyperball：角有效学习率、线性注意力冲突与 MuonC+AIR 替代',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/why-teams-are-dropping-hyperball/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Blog & Notes',
+        title: 'Dissecting SWE-PreTrain and AgenticPPL: What a 22.8M Coding Agent Proves and Where It Stops',
+        hint: 'Dec 2026 · Study Note',
+        keywords: 'swe-pretrain agenticppl perplexity rl idempotency william held copy bias inkling mid-training rua cua vla so-101 agentic pretraining perplexity rl mid-training embodied ai evaluation & data training & rl 拆解 SWE-PreTrain 与 AgenticPPL：22.8M 状态机真正证明了什么，又停在哪里',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/dissecting-swe-pretrain-and-agentic-ppl/' + (zh ? '?lang=zh' : '');
         }
       },
       {

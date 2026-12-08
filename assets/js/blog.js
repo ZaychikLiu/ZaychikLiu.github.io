@@ -1727,6 +1727,41 @@
               "Sim-to-Real",
               "Robot Simulation"
           ]
+      },
+      {
+          "slug": "dissecting-swe-pretrain-and-agentic-ppl",
+          "series": "arch",
+          "zh": "拆解 SWE-PreTrain 与 AgenticPPL：22.8M 状态机真正证明了什么，又停在哪里",
+          "en": "Dissecting SWE-PreTrain and AgenticPPL: What a 22.8M Coding Agent Proves and Where It Stops",
+          "topics": [
+              "Evaluation & Data",
+              "Training & RL"
+          ],
+          "tags": [
+              "Agentic Pretraining",
+              "Perplexity",
+              "RL",
+              "Mid-Training",
+              "Embodied AI"
+          ]
+      },
+      {
+          "slug": "why-teams-are-dropping-hyperball",
+          "series": "arch",
+          "zh": "为什么要干掉 Hyperball：角有效学习率、线性注意力冲突与 MuonC+AIR 替代",
+          "en": "Why Teams Are Dropping Hyperball: Angular ELR Equivalence, Linear Attention Clashes, and MuonC + AIR",
+          "topics": [
+              "Training & RL",
+              "Attention & RoPE"
+          ],
+          "tags": [
+              "Hyperball",
+              "Muon",
+              "Optimizers",
+              "AIR",
+              "GDN",
+              "KDA"
+          ]
       }
   ];
 
