@@ -1381,11 +1381,20 @@
       },
       {
         group: 'Blog & Notes',
-        title: 'Blog · 10-Track Reading Map (96 posts)',
+        title: 'Blog · 10-Track Reading Map (97 posts)',
         hint: 'Essays, Experiments & LLM Architecture Notes',
         keywords: 'blog reading map archive llm architecture systems moe kv rope rlvr tpu experiments',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/?view=topics' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Blog & Notes',
+        title: 'Editing Audio by Painting Spectrograms: A Controlled Benchmark Against Pure Python DSP',
+        hint: 'Dec 2026 · Measured A/B Bench',
+        keywords: 'spectrogram audio editing nano banana dsp griffin-lim stft si-snr birdsong inpainting multimodal benchmark multimodal audio editing spectrogram benchmark evaluation & data 把音频画成图给生图模型 P 图：频谱图像编辑与纯代码 DSP 的实测对比',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/spectrogram-image-edit-vs-dsp-audio-bench/' + (zh ? '?lang=zh' : '');
         }
       },
       {
@@ -1399,9 +1408,9 @@
       },
       {
         group: 'Blog & Notes',
-        title: 'Dissecting SWE-PreTrain and AgenticPPL: What a 22.8M Coding Agent Proves and Where It Stops',
+        title: 'Cheap Offline Agent Eval and Separating Reasoning from Knowledge: Notes on AgenticPPL and SWE-PreTrain',
         hint: 'Dec 2026 · Study Note',
-        keywords: 'swe-pretrain agenticppl perplexity rl idempotency william held copy bias inkling mid-training rua cua vla so-101 agentic pretraining perplexity rl mid-training embodied ai evaluation & data training & rl 拆解 SWE-PreTrain 与 AgenticPPL：22.8M 状态机真正证明了什么，又停在哪里',
+        keywords: 'agenticppl swe-pretrain cheap offline eval rl idempotency william held reasoning knowledge decoupling loop mid-training rua cua vla so-101 agentic pretraining perplexity rl mid-training embodied ai evaluation & data training & rl 廉价离线评估 Agent 与推理知识解耦：读 AgenticPPL 和 SWE-PreTrain',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/dissecting-swe-pretrain-and-agentic-ppl/' + (zh ? '?lang=zh' : '');
         }

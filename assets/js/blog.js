@@ -157,7 +157,7 @@
   }
 
   if (typeof lightbox.showModal === 'function') {
-    document.querySelectorAll('.post-body img').forEach(function (img) {
+    document.querySelectorAll('.post-body img:not(.spec-wipe-img)').forEach(function (img) {
       img.addEventListener('click', function () {
         if (!lbImg || !lbTitle) return;
         lbImg.src = img.currentSrc || img.src;
@@ -1731,8 +1731,8 @@
       {
           "slug": "dissecting-swe-pretrain-and-agentic-ppl",
           "series": "arch",
-          "zh": "拆解 SWE-PreTrain 与 AgenticPPL：22.8M 状态机真正证明了什么，又停在哪里",
-          "en": "Dissecting SWE-PreTrain and AgenticPPL: What a 22.8M Coding Agent Proves and Where It Stops",
+          "zh": "廉价离线评估 Agent 与推理知识解耦：读 AgenticPPL 和 SWE-PreTrain",
+          "en": "Cheap Offline Agent Eval and Separating Reasoning from Knowledge: Notes on AgenticPPL and SWE-PreTrain",
           "topics": [
               "Evaluation & Data",
               "Training & RL"
@@ -1761,6 +1761,21 @@
               "AIR",
               "GDN",
               "KDA"
+          ]
+      },
+      {
+          "slug": "spectrogram-image-edit-vs-dsp-audio-bench",
+          "series": "experiments",
+          "zh": "把音频画成图给生图模型 P 图：频谱图像编辑与纯代码 DSP 的实测对比",
+          "en": "Editing Audio by Painting Spectrograms: A Controlled Benchmark Against Pure Python DSP",
+          "topics": [
+              "Evaluation & Data"
+          ],
+          "tags": [
+              "Multimodal",
+              "Audio Editing",
+              "Spectrogram",
+              "Benchmark"
           ]
       }
   ];
