@@ -1381,7 +1381,7 @@
       },
       {
         group: 'Blog & Notes',
-        title: 'Blog · 10-Track Reading Map (97 posts)',
+        title: 'Blog · 10-Track Reading Map (98 posts)',
         hint: 'Essays, Experiments & LLM Architecture Notes',
         keywords: 'blog reading map archive llm architecture systems moe kv rope rlvr tpu experiments',
         run: function (q) {
@@ -1390,9 +1390,18 @@
       },
       {
         group: 'Blog & Notes',
-        title: 'Editing Audio by Painting Spectrograms: A Controlled Benchmark Against Pure Python DSP',
+        title: 'Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace',
+        hint: 'Dec 2026 · Reverse-Eng & Transplant',
+        keywords: 'av1 kv cache compression qwen4 35b strata llama.cpp cross-engine memory transplant agent trace benchmark kv cache av1 llama.cpp benchmark kv cache external memory inference systems 把大模型的 KV 记忆塞进 16 MB 的 AV1 噪点视频：跨引擎逆向移植与 Agent 轨迹复盘',
+        run: function (q) {
+          var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/av1-video-kv-cache-transplant-ctf/' + (zh ? '?lang=zh' : '');
+        }
+      },
+      {
+        group: 'Blog & Notes',
+        title: 'Editing Audio by Painting Spectrograms: Image Diffusion, Dedicated Models, and Multimodal LLMs',
         hint: 'Dec 2026 · Measured Multi-Model Bench',
-        keywords: 'spectrogram audio editing nano banana dsp griffin-lim stft si-snr birdsong inpainting multimodal benchmark multimodal audio editing spectrogram benchmark evaluation & data 把音频画成图给生图模型 P 图：频谱图像编辑与纯代码 DSP 的实测对比',
+        keywords: 'spectrogram audio editing nano banana dsp griffin-lim stft si-snr birdsong inpainting multimodal benchmark multimodal audio editing spectrogram benchmark evaluation & data 把音频画成图给生图模型 P 图，频谱编辑、专用模型与多模态 LLM 的隔离实测',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/spectrogram-image-edit-vs-dsp-audio-bench/' + (zh ? '?lang=zh' : '');
         }

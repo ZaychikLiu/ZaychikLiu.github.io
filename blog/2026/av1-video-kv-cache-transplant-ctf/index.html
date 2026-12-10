@@ -1,0 +1,1234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+  <script src="../../../assets/js/theme.js" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261210c" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261210c" defer></script>
+  <title>Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace · Feiyang Liu</title>
+  <meta name="description" content="Reverse-engineering a 16.35 MB AV1 KV cache video, fixing 3 silent unpacking bugs via OLS, and transplanting live Qwen4-35B memory from Strata into CPU llama.cpp.">
+  <meta name="author" content="Feiyang Liu">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Feiyang Liu">
+  <meta property="og:title" content="Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace">
+  <meta property="og:description" content="Reverse-engineering a 16.35 MB AV1 KV cache video, fixing 3 silent unpacking bugs via OLS, and transplanting live Qwen4-35B memory from Strata into CPU llama.cpp.">
+  <meta property="og:url" content="https://zaychikliu.github.io/blog/2026/av1-video-kv-cache-transplant-ctf/">
+  <meta property="og:image" content="https://zaychikliu.github.io/assets/img/og/av1-video-kv-cache-transplant-ctf.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="article:published_time" content="2026-12-10T00:00:00+08:00">
+  <meta property="article:modified_time" content="2026-12-10T00:00:00+08:00">
+  <meta property="article:tag" content="KV Cache">
+  <meta property="article:tag" content="AV1">
+  <meta property="article:tag" content="llama.cpp">
+  <meta property="article:tag" content="Benchmark">
+  <meta property="article:tag" content="External Memory">
+  <meta property="article:tag" content="Inference Systems">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@ZaychikLFY">
+  <meta name="twitter:title" content="Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace">
+  <meta name="twitter:description" content="Reverse-engineering a 16.35 MB AV1 KV cache video, fixing 3 silent unpacking bugs via OLS, and transplanting live Qwen4-35B memory from Strata into CPU llama.cpp.">
+  <meta name="twitter:image" content="https://zaychikliu.github.io/assets/img/og/av1-video-kv-cache-transplant-ctf.png">
+  <link rel="canonical" href="https://zaychikliu.github.io/blog/2026/av1-video-kv-cache-transplant-ctf/">
+  <link rel="alternate" type="application/rss+xml" title="Feiyang Liu" href="https://zaychikliu.github.io/feed.xml">
+  <link rel="icon" href="../../../assets/img/avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261210c">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace", "alternativeHeadline": "把大模型的 KV 记忆塞进 16 MB 的 AV1 噪点视频：跨引擎逆向移植与 Agent 轨迹复盘", "description": "Reverse-engineering a 16.35 MB AV1 KV cache video, catching three unpacking bugs via OLS, and transplanting live Qwen4-35B memory from Strata into CPU llama.cpp.", "datePublished": "2026-12-10T00:00:00+08:00", "dateModified": "2026-12-10T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/av1-video-kv-cache-transplant-ctf/"}, "image": ["https://zaychikliu.github.io/assets/img/og/av1-video-kv-cache-transplant-ctf.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "license": "https://creativecommons.org/licenses/by/4.0/", "copyrightYear": 2026, "copyrightHolder": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["KV Cache", "AV1", "llama.cpp", "Benchmark"]}</script>
+</head>
+<body class="is-guide-page">
+<aside class="doc-nav-side" aria-label="LLM Architecture &amp; Systems" lang="en" data-lang-content="en">
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../">← Blog Home</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="Collapse sidebar nav" title="Collapse sidebar nav" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM Architecture &amp; Systems</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Transformer Primitives &amp; Depth Residuals</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/"><span class="doc-ch-title">The Modern Decoder Block (Pre-Norm, RMSNorm &amp; SwiGLU)</span></a></li>
+        <li><a href="../attnres-guide/"><span class="doc-ch-title">Attention Residuals (AttnRes)</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/"><span class="doc-ch-title">mHC, SimpleHC &amp; Sparse xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/"><span class="doc-ch-title">OASIS Softmax1 Depth Residuals</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/"><span class="doc-ch-title">Post-AttnRes 2026: LoopRes, LoomFormer &amp; MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/"><span class="doc-ch-title">Probing Residual Streams: Logit Lens, Coda &amp; J-Lens</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Attention, RoPE, Linear Hybrids &amp; Sparse Retrieval</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/"><span class="doc-ch-title">RoPE Math &amp; Long-Context Extrapolation</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/"><span class="doc-ch-title">Beyond RoPE: NoPE, Short Conv &amp; 3:1 Hybrid</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/"><span class="doc-ch-title">DeltaNet, GDN, KDA &amp; Chunkwise WY Parallelism</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/"><span class="doc-ch-title">Linear Attention State Rank, KDA+ &amp; DualCP</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/"><span class="doc-ch-title">TTT Loss Geometry, Conjugate Gradient &amp; SRAM Walls</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/"><span class="doc-ch-title">Attention Sinks, Massive Acts &amp; Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/"><span class="doc-ch-title">QK-Norm (1+w), QK-Clip &amp; Output Gating</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/"><span class="doc-ch-title">Sparse Attention Retrieval &amp; SparseRepairer</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/"><span class="doc-ch-title">YOCO, CLA, DSA &amp; GLM-5.4 KV Reuse</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">External Memory, KV Compression &amp; Context Offload</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/"><span class="doc-ch-title">PLE, STEM &amp; Engram External Lookup Memory</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/"><span class="doc-ch-title">Asymmetric Low-Bit KV Quantization Bounds</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/"><span class="doc-ch-title">KV Eviction (H2O/SnapKV) &amp; Context Compression</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/"><span class="doc-ch-title">Continual Learning, WSM &amp; Sparse Memory</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/"><span class="doc-ch-title">External KV Memory: Cartridges, LoLA &amp; Memory Caching</span></a></li>
+        <li class="is-active"><a href="../av1-video-kv-cache-transplant-ctf/"><span class="doc-ch-title">AV1 Video-Coded KV Cache &amp; Cross-Engine Transplant</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Looped Depth, Folded MoE &amp; Latent Theory</span><span class="doc-nav-group-count">14</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/"><span class="doc-ch-title">Why Transformers Can Loop (TC0 vs. NC1)</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/"><span class="doc-ch-title">Adaptive Halting: Zero Gradients in ACT to PonderNet</span></a></li>
+        <li><a href="../training-stable-loop-models/"><span class="doc-ch-title">Training Stable Loop Models: Sandwich Norm &amp; TBPTT</span></a></li>
+        <li><a href="../are-loop-models-worth-it/"><span class="doc-ch-title">Are Loop Models Worth It? Parameter-Latency Tradeoffs</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/"><span class="doc-ch-title">Latent Loop Reasoning: Ouro, Coconut &amp; RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/"><span class="doc-ch-title">Pass-Specific MoE Experts &amp; Weight Untying</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/"><span class="doc-ch-title">Loopie (AABBCC), CoE &amp; GLM-5.4 Folding</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/"><span class="doc-ch-title">Cross-Token Latent Feedback: FBT &amp; MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/"><span class="doc-ch-title">LOOM, Varloop &amp; Slowrun Scaling Limits</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/"><span class="doc-ch-title">Coord 2027 Beacons &amp; 16-Element NVFP4 Collapse</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/"><span class="doc-ch-title">26B Edge Looped MoE Anatomy &amp; gate_rank=64</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/"><span class="doc-ch-title">Fixed-Point Loops (Done Right Part II)</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/"><span class="doc-ch-title">Free-Pause Dual-Stream Thinking Tokens</span></a></li>
+        <li><a href="../loop-optimizer-codesign-stage0-protocol/"><span class="doc-ch-title">Loop-Optimizer Co-Design: Stage 0 Protocol</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Sparse MoE Engineering &amp; Low-Bit Quantization</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/"><span class="doc-ch-title">Cross-Layer MoE Pools &amp; LoopTitan Attribution</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/"><span class="doc-ch-title">MoE Load Balancing: Aux-Loss, Loss-Free &amp; QB</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/"><span class="doc-ch-title">Cloud MoE Alignment: WGMMA &amp; SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/"><span class="doc-ch-title">Communication-Avoiding MoE: GMoE &amp; LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/"><span class="doc-ch-title">4-Bit Microscaling: NVFP4, MXFP4, 4/6 &amp; 12-Bit</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/"><span class="doc-ch-title">Six FP32/FP64 Islands Inside 4-Bit Backbones</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/"><span class="doc-ch-title">DeepEP, EPLB &amp; Top-K Granularity</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/"><span class="doc-ch-title">Static MoE Pruning: SlimQwen &amp; Merging</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/"><span class="doc-ch-title">MoE Trade-Offs: Dense Floors, MoVA &amp; Repetition</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Inference Architecture &amp; Production Serving Engines</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/"><span class="doc-ch-title">VRAM Arithmetic, TP/EP &amp; 3D DRAM</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/"><span class="doc-ch-title">Prefill Activations, Chunked Prefill &amp; FlashAttn IO</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/"><span class="doc-ch-title">MoD, Batch-Level Halting &amp; Compute Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/"><span class="doc-ch-title">Chained MTP, Bandwidth Math &amp; Offload Traps</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/"><span class="doc-ch-title">Consumer DDR5 Offload &amp; 5090 Serving</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/"><span class="doc-ch-title">Agent Prefix-Cache Illusion &amp; Context Compaction</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/"><span class="doc-ch-title">Cluster-Scale PD, AFD &amp; EPD Rooflines</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/"><span class="doc-ch-title">Diffusion LLMs &amp; Parallel Decoding Ceilings</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/"><span class="doc-ch-title">Continuous Diffusion LLMs: ELF, RePlaid, Cola2 &amp; Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/"><span class="doc-ch-title">Constrained Decoding Breakdown: JSON Drift, XML &amp; Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/"><span class="doc-ch-title">Serving Engines: vLLM, SGLang, Hanoi &amp; Silent Bugs</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/"><span class="doc-ch-title">MLA Incremental Prefill, M-Tile &amp; DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI Silicon, Clusters &amp; Compute Economics</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/"><span class="doc-ch-title">NVIDIA GPU Microarchitecture: Hopper, Blackwell &amp; Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/"><span class="doc-ch-title">Google TPU VMEM, Pallas RPA &amp; XLA</span></a></li>
+        <li><a href="../nexttransformer-cloud-tpu-gspmd-porting/"><span class="doc-ch-title">Porting 7 LLM Families to Cloud TPU with Zero Edits</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/"><span class="doc-ch-title">Compute Economics: Depreciation &amp; Inference TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/"><span class="doc-ch-title">Cloud Inference ASICs &amp; NRE Breakeven</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/"><span class="doc-ch-title">10K-Card Ascend Clusters &amp; Hybrid Serving</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Kernels, Distributed Systems &amp; Numerical Hygiene</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/"><span class="doc-ch-title">RL Train-Inference Mismatch &amp; Bitwise TII</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/"><span class="doc-ch-title">Pretraining Internal Medicine &amp; Edge of Stability</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/"><span class="doc-ch-title">Silent Kernel Bugs, Symmetry Breaking &amp; 1-ULP</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/"><span class="doc-ch-title">Beyond Triton: FA4 &amp; Persistent Megakernels</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/"><span class="doc-ch-title">Autonomous Kernel Agents &amp; 4-Layer Audit</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/"><span class="doc-ch-title">Distributed Frameworks: Megatron, FSDP2 &amp; 5D CP</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/"><span class="doc-ch-title">Training MFU Killers: NCCL SM Contention &amp; GC</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/"><span class="doc-ch-title">Million-Metric Telemetry: wandb, SwanLab &amp; Async Event Streams</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/"><span class="doc-ch-title">Metadata Storms: Why GPFS, NFS &amp; 3FS Stall on conda &amp; IDEs</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Pretraining Scaling, Tokenization, Optimizers &amp; Eval</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/"><span class="doc-ch-title">Trajectory Scaling Laws &amp; AIR Schedules</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/"><span class="doc-ch-title">Universal Scaling Law &amp; Joint BS-LR Tuning</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/"><span class="doc-ch-title">Muon, Hyperball, Pion &amp; Exclusion Playbook</span></a></li>
+        <li><a href="../why-teams-are-dropping-hyperball/"><span class="doc-ch-title">Why Teams Are Dropping Hyperball (MuonC + AIR)</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/"><span class="doc-ch-title">Data Mixing, Multi-Epoch &amp; Repetition Tax</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/"><span class="doc-ch-title">Pretraining Loss vs. Downstream Eval Divergence</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/"><span class="doc-ch-title">Representation Lotteries &amp; Early Subspace Locking</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/"><span class="doc-ch-title">Why LLM Benchmarks Mislead: Variance &amp; Harness Flips</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/"><span class="doc-ch-title">μP in Practice &amp; Scaling Ladder Discipline</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/"><span class="doc-ch-title">Tokenizer Engineering &amp; Vocabulary Scaling</span></a></li>
+        <li><a href="../dissecting-swe-pretrain-and-agentic-ppl/"><span class="doc-ch-title">Cheap Offline Agent Eval &amp; Separating Reasoning from Knowledge</span></a></li>
+        <li><a href="../spectrogram-image-edit-vs-dsp-audio-bench/"><span class="doc-ch-title">Spectrogram Image Editing vs. Pure Python DSP</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">Post-Training, RL, SFT &amp; Model Merging</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/"><span class="doc-ch-title">RLVR Pass@k Coverage &amp; Optimal Baselines</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/"><span class="doc-ch-title">Sparse Parameter Updates &amp; Fisher Bounds in RLVR</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/"><span class="doc-ch-title">On-Policy Distillation, RKL &amp; Failure Modes</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/"><span class="doc-ch-title">CPLM Copy Heads, System-1 Limits &amp; CoT Defense</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/"><span class="doc-ch-title">LLM RL Recipes: GRPO, Replay &amp; AC2 Critics</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/"><span class="doc-ch-title">1K-10K Async RL Infra: Sync &amp; Horizon Drift</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/"><span class="doc-ch-title">Agent Harness, OverlayBD Sandboxes &amp; AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/"><span class="doc-ch-title">Diffusion Action Chunks &amp; Sim-to-Real Boundaries</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/"><span class="doc-ch-title">LoRA Capacity Walls, SFT Hygiene &amp; 1000x-Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/"><span class="doc-ch-title">Model Merging (WSM/C2M3) &amp; Upcycling / KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?view=topics">10-Track Reading Map (93) →</a></div>
+</aside>
+<aside class="doc-nav-side" aria-label="LLM 架构与系统专栏" lang="zh-CN" data-lang-content="zh" hidden>
+  <div class="doc-nav-head">
+    <a class="doc-nav-home" href="../../?lang=zh">← 博客首页</a>
+    <div class="doc-nav-head-actions">
+      <button type="button" class="doc-nav-toggle" aria-label="收起目录树" title="收起目录树" aria-expanded="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M11 6.2L8.8 8 11 9.8"/></svg></button>
+      <button type="button" class="doc-nav-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div class="doc-nav-title">LLM 架构与系统专栏</div>
+  <div class="doc-nav-scroll">
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">基础模块与纵深残差</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../modern-decoder-block/?lang=zh"><span class="doc-ch-title">现代 Decoder Block 全拆解：Pre-Norm、RMSNorm 与 SwiGLU</span></a></li>
+        <li><a href="../attnres-guide/?lang=zh"><span class="doc-ch-title">Attention Residuals：深度注意力残差</span></a></li>
+        <li><a href="../multi-stream-depth-residuals-mhc-simplehc-xhc/?lang=zh"><span class="doc-ch-title">从 HC 到 DeepSeek mHC、SimpleHC 与 xHC</span></a></li>
+        <li><a href="../oasis-softmax1-depth-residuals/?lang=zh"><span class="doc-ch-title">OASIS Softmax1 深度残差路由</span></a></li>
+        <li><a href="../attnres-2026-extensions-arloop-loomformer/?lang=zh"><span class="doc-ch-title">AttnRes 之后：LoopRes、LoomFormer 与 MoDA</span></a></li>
+        <li><a href="../probing-residual-streams-logit-tuned-coda-jlens/?lang=zh"><span class="doc-ch-title">探测残差流内部：Logit Lens、Tuned Lens 与 Coda</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">注意力、RoPE、线性混合与稀疏检索</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rope-math-and-long-context/?lang=zh"><span class="doc-ch-title">旋转位置编码（RoPE）与长上下文外推</span></a></li>
+        <li><a href="../beyond-rope-nope-conv-kda/?lang=zh"><span class="doc-ch-title">拿掉 RoPE 之后：NoPE、短卷积与 3:1 混合</span></a></li>
+        <li><a href="../deltanet-wy-chunkwise-parallel-formulation/?lang=zh"><span class="doc-ch-title">DeltaNet、GDN/KDA 与 WY 分块并行</span></a></li>
+        <li><a href="../linear-attention-state-rank-kdaplus-dualcp/?lang=zh"><span class="doc-ch-title">线性注意力状态秩、KDA+ 与 DualCP 并行</span></a></li>
+        <li><a href="../ttt-loss-geometry-cg-and-sram-wall/?lang=zh"><span class="doc-ch-title">TTT 损失几何、共轭梯度与 SRAM 墙</span></a></li>
+        <li><a href="../attention-sinks-qknorm-and-qkclip/?lang=zh"><span class="doc-ch-title">Attention Sink、巨型激活与 Softmax1</span></a></li>
+        <li><a href="../qknorm-qkclip-and-attention-output-gating/?lang=zh"><span class="doc-ch-title">治 Logit 跑飞：QK-Norm、QK-Clip 与输出门控</span></a></li>
+        <li><a href="../sparse-attention-retrieval-and-sparserepairer/?lang=zh"><span class="doc-ch-title">稀疏注意力检索与 SparseRepairer 高熵刷新</span></a></li>
+        <li><a href="../kv-efficient-architectures-and-loop-cache/?lang=zh"><span class="doc-ch-title">从 YOCO、CLA 到 DSA 与 GLM-5.4 省 KV</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group" open>
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">外部记忆、KV 压缩与持续学习</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../external-lookup-memory-ple-engram/?lang=zh"><span class="doc-ch-title">PLE、STEM 与 Engram 外部查表记忆</span></a></li>
+        <li><a href="../kv-eviction-asymmetric-quant-and-context-compression/?lang=zh"><span class="doc-ch-title">非对称低比特 KV 量化与精度边界</span></a></li>
+        <li><a href="../kv-eviction-and-pre-kv-context-compression/?lang=zh"><span class="doc-ch-title">KV 驱逐（H2O/SnapKV）与前置上下文压缩</span></a></li>
+        <li><a href="../continual-learning-wsm-and-sparse-memory/?lang=zh"><span class="doc-ch-title">持续学习反遗忘：Sparse Memory 与 WSM 合并</span></a></li>
+        <li><a href="../external-kv-memory-cartridges-and-lola/?lang=zh"><span class="doc-ch-title">无改架构外挂 KV：Cartridges 与 LoLA</span></a></li>
+        <li class="is-active"><a href="../av1-video-kv-cache-transplant-ctf/?lang=zh"><span class="doc-ch-title">AV1 视频编码 KV 缓存与跨引擎记忆移植</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">循环深度、折叠架构与潜空间理论</span><span class="doc-nav-group-count">14</span></summary>
+        <ul>
+        <li><a href="../why-transformers-can-loop/?lang=zh"><span class="doc-ch-title">Transformer 为什么能循环：残差子空间与复杂度</span></a></li>
+        <li><a href="../adaptive-halting-act-to-pondernet/?lang=zh"><span class="doc-ch-title">自适应早退：ACT 零梯度与 PonderNet 解法</span></a></li>
+        <li><a href="../training-stable-loop-models/?lang=zh"><span class="doc-ch-title">循环模型怎么训稳：范数膨胀与截断反传</span></a></li>
+        <li><a href="../are-loop-models-worth-it/?lang=zh"><span class="doc-ch-title">循环模型划算吗：参数与延迟权衡</span></a></li>
+        <li><a href="../latent-loop-reasoning-and-adaptive-halting/?lang=zh"><span class="doc-ch-title">潜空间循环推理与早停：Ouro、Coconut 与 RLTT</span></a></li>
+        <li><a href="../looped-moe-pass-specialization-and-untying/?lang=zh"><span class="doc-ch-title">循环 MoE 轮次专属分化与参数解绑</span></a></li>
+        <li><a href="../looped-moe-topologies-coe-loopie-glm54/?lang=zh"><span class="doc-ch-title">Loopie (AABBCC)、CoE 与 GLM-5.4 折叠</span></a></li>
+        <li><a href="../cross-token-latent-feedback-fbt-and-molt/?lang=zh"><span class="doc-ch-title">跨 Token 潜状态反馈：FBT 与 MoLT</span></a></li>
+        <li><a href="../deep-loop-scaling-loom-varloop-and-slowrun/?lang=zh"><span class="doc-ch-title">LOOM、Varloop 与深循环天花板</span></a></li>
+        <li><a href="../cross-loop-beacons-and-nvfp4-outlier-collapse/?lang=zh"><span class="doc-ch-title">坐标 2027 信号灯与 16 元 NVFP4 归零</span></a></li>
+        <li><a href="../inkling-2-mini-edge-moe-anatomy/?lang=zh"><span class="doc-ch-title">26B 端侧循环 MoE 解剖与低秩控制</span></a></li>
+        <li><a href="../fixed-point-loops-and-free-pause-tokens/?lang=zh"><span class="doc-ch-title">深度循环的固定点收敛（Done Right II）</span></a></li>
+        <li><a href="../free-pause-tokens-dual-stream-thinking/?lang=zh"><span class="doc-ch-title">Free-Pause 双流思考令牌与零 KV 增量</span></a></li>
+        <li><a href="../loop-optimizer-codesign-stage0-protocol/?lang=zh"><span class="doc-ch-title">等参等算力循环架构与优化器协同 Stage 0</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">稀疏 MoE 与低比特量化</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../shared-expert-pools-and-looptitan-verdict/?lang=zh"><span class="doc-ch-title">跨层共享 MoE 专家池与 LoopTitan 净值归因</span></a></li>
+        <li><a href="../moe-routing-load-balancing-and-fp32-hygiene/?lang=zh"><span class="doc-ch-title">MoE 负载均衡：Aux-Loss、Loss-Free 与分位数均衡</span></a></li>
+        <li><a href="../moe-wgmma-tile-padding-and-ddr5-offload/?lang=zh"><span class="doc-ch-title">云端 MoE 硬件对齐：WGMMA 与 SonicMoE</span></a></li>
+        <li><a href="../communication-avoiding-moe-gmoe-latentmoe/?lang=zh"><span class="doc-ch-title">通信压缩 MoE：GMoE 与 LatentMoE</span></a></li>
+        <li><a href="../edge-moe-anatomy-nvfp4-mxfp8-quantization/?lang=zh"><span class="doc-ch-title">4-bit 微缩放：NVFP4、MXFP4、4/6 与 12-bit 压缩</span></a></li>
+        <li><a href="../fp32-fp64-numerical-islands-in-4bit-llms/?lang=zh"><span class="doc-ch-title">4-bit 主干内的六大 FP32/FP64 数值孤岛</span></a></li>
+        <li><a href="../moe-expert-parallelism-deepep-eplb-and-sol/?lang=zh"><span class="doc-ch-title">DeepEP、EPLB 与 Top-K 粒度边界</span></a></li>
+        <li><a href="../moe-pruning-slimqwen-and-expert-merging/?lang=zh"><span class="doc-ch-title">MoE 静态剪枝：SlimQwen 与专家合并</span></a></li>
+        <li><a href="../moe-architecture-field-guide-dense-shared-sft/?lang=zh"><span class="doc-ch-title">MoE 选型边界：Dense 下界、MoVA 与重复过拟合</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">推理系统架构与生产引擎</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../llm-memory-arithmetic-and-loop-bandwidth/?lang=zh"><span class="doc-ch-title">显存算术、TP/EP 与 3D DRAM 展望</span></a></li>
+        <li><a href="../prefill-activations-and-chunked-io/?lang=zh"><span class="doc-ch-title">Prefill 激活显存、分块调度与 IO 复用</span></a></li>
+        <li><a href="../dynamic-compute-roofline-scheduling/?lang=zh"><span class="doc-ch-title">动态算力调度、MoD 与计算 Roofline</span></a></li>
+        <li><a href="../chained-mtp-lossless-speculative-decoding/?lang=zh"><span class="doc-ch-title">链式 MTP 端侧算术与 Offload 陷阱</span></a></li>
+        <li><a href="../consumer-ddr5-offload-and-hybrid-moe-serving/?lang=zh"><span class="doc-ch-title">消费级 DDR5 卸载与 5090 本地部署</span></a></li>
+        <li><a href="../agent-prefix-cache-illusion-and-disaggregation-roofline/?lang=zh"><span class="doc-ch-title">Agent 前缀缓存幻觉与上下文压实</span></a></li>
+        <li><a href="../cluster-pd-afd-epd-disaggregation-rooflines/?lang=zh"><span class="doc-ch-title">集群级 PD、AFD 与 EPD 分离屋顶线</span></a></li>
+        <li><a href="../diffusion-llms-parallel-decoding-ceiling/?lang=zh"><span class="doc-ch-title">文本扩散模型的 KV 困境与平行解码上限</span></a></li>
+        <li><a href="../continuous-diffusion-llms-elf-replaid-and-quokka/?lang=zh"><span class="doc-ch-title">连续嵌入扩散语言模型：ELF、RePlaid、Cola2 与 Quokka</span></a></li>
+        <li><a href="../constrained-decoding-json-drift-and-markdown-tpot/?lang=zh"><span class="doc-ch-title">结构化输出崩坏：JSON 分布漂移、XML 先验与 Markdown TPOT</span></a></li>
+        <li><a href="../production-serving-engines-vllm-sglang-fp8-kv/?lang=zh"><span class="doc-ch-title">生产推理引擎选型与静默退化审计</span></a></li>
+        <li><a href="../mla-incremental-prefill-mtile-roofline-and-dualpath/?lang=zh"><span class="doc-ch-title">MLA 增量 Prefill 算力、M-tile 与 DualPath</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">AI 芯片、集群物理与算力经济学</span><span class="doc-nav-group-count">6</span></summary>
+        <ul>
+        <li><a href="../gpu-microarchitecture-hopper-blackwell-rubin/?lang=zh"><span class="doc-ch-title">NVIDIA GPU 微架构：Hopper、Blackwell 与 Rubin</span></a></li>
+        <li><a href="../google-tpu-vmem-pallas-rpa-and-xla/?lang=zh"><span class="doc-ch-title">Google TPU VMEM、Pallas RPA 与 XLA 边界</span></a></li>
+        <li><a href="../nexttransformer-cloud-tpu-gspmd-porting/?lang=zh"><span class="doc-ch-title">零修改上游把 7 大 LLM 架构搬上 Cloud TPU</span></a></li>
+        <li><a href="../compute-economics-depreciation-and-chip-market/?lang=zh"><span class="doc-ch-title">算力经济学：GPU 折旧、租售回本与推理 TCO</span></a></li>
+        <li><a href="../cloud-inference-asics-nre-breakeven/?lang=zh"><span class="doc-ch-title">云端推理 ASIC 盈亏线与片上 SRAM</span></a></li>
+        <li><a href="../ascend-10k-clusters-and-hybrid-npu-serving/?lang=zh"><span class="doc-ch-title">国产万卡昇腾集群与异构 PD 分离</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">分布式系统、Kernel 与数值卫生</span><span class="doc-nav-group-count">9</span></summary>
+        <ul>
+        <li><a href="../rl-train-inference-mismatch-bitwise-tii/?lang=zh"><span class="doc-ch-title">RL 训推不一致与逐比特对齐</span></a></li>
+        <li><a href="../llm-internal-medicine-stability-handbook/?lang=zh"><span class="doc-ch-title">大模型预训练「修内科」与稳中带不稳边界</span></a></li>
+        <li><a href="../silent-kernel-bugs-and-1ulp-verification/?lang=zh"><span class="doc-ch-title">静默算子 Bug、对称破缺与 1-ULP 验证</span></a></li>
+        <li><a href="../beyond-triton-fa4-and-persistent-megakernels/?lang=zh"><span class="doc-ch-title">超越 Triton：FlashAttention-4 与持久化超级核</span></a></li>
+        <li><a href="../autonomous-kernel-agents-and-kernelbench-audit/?lang=zh"><span class="doc-ch-title">自主 Kernel Agent 与四层隔离审计</span></a></li>
+        <li><a href="../distributed-training-frameworks-fsdp2-megatron-nccl/?lang=zh"><span class="doc-ch-title">分布式框架选型、5D 并行与 Context Parallel</span></a></li>
+        <li><a href="../gpu-training-mfu-killers-nccl-overlap-and-python-gc/?lang=zh"><span class="doc-ch-title">训练 MFU 杀手：NCCL 争用、算子重叠与 GC 停顿</span></a></li>
+        <li><a href="../million-metric-training-telemetry-wandb-swanlab-tensorboard/?lang=zh"><span class="doc-ch-title">百万级训练遥测：wandb 卡顿、SwanLab 与异步分层事件流</span></a></li>
+        <li><a href="../distributed-filesystem-metadata-storms-gpfs-nfs-3fs/?lang=zh"><span class="doc-ch-title">共享盘元数据风暴：GPFS、NFS 与 3FS 小文件陷阱</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">预训练缩放、分词器、优化器与评测</span><span class="doc-nav-group-count">12</span></summary>
+        <ul>
+        <li><a href="../trajectory-scaling-laws-and-air-schedules/?lang=zh"><span class="doc-ch-title">轨迹 Scaling Laws、WSD 与 AIR 调度</span></a></li>
+        <li><a href="../universal-scaling-law-and-batch-lr-joint-tuning/?lang=zh"><span class="doc-ch-title">全程轨迹方程与联合超参缩放律（USL）</span></a></li>
+        <li><a href="../isospectral-optimizers-muon-hyperball-pion/?lang=zh"><span class="doc-ch-title">Muon、Hyperball、Pion 与优化器排除清单</span></a></li>
+        <li><a href="../why-teams-are-dropping-hyperball/?lang=zh"><span class="doc-ch-title">为什么要干掉 Hyperball：角 ELR 与 MuonC+AIR</span></a></li>
+        <li><a href="../pretraining-data-mixing-multi-epoch-and-eval-drift/?lang=zh"><span class="doc-ch-title">预训练数据混配、多 Epoch 与重复损耗</span></a></li>
+        <li><a href="../pretraining-loss-vs-downstream-eval-divergence/?lang=zh"><span class="doc-ch-title">Loss 降而评测掉分：均值幻觉与 BPB 底线</span></a></li>
+        <li><a href="../representation-lottery-and-early-subspace-locking/?lang=zh"><span class="doc-ch-title">同 Loss 差 6 倍泛化：表征彩票与子空间锁定</span></a></li>
+        <li><a href="../llm-eval-credibility-variance-harness-and-cheating/?lang=zh"><span class="doc-ch-title">大模型评测为何失准：方差、Harness 翻转与主动破题</span></a></li>
+        <li><a href="../mup-reality-check-and-scaling-ladder-methodology/?lang=zh"><span class="doc-ch-title">μP 实操边界与 Scaling Ladder 爬梯子指南</span></a></li>
+        <li><a href="../tokenizer-engineering-and-vocab-scaling/?lang=zh"><span class="doc-ch-title">Tokenizer 工程边界、SuperBPE 与线上编码事故</span></a></li>
+        <li><a href="../dissecting-swe-pretrain-and-agentic-ppl/?lang=zh"><span class="doc-ch-title">廉价离线评估 Agent 与推理知识解耦</span></a></li>
+        <li><a href="../spectrogram-image-edit-vs-dsp-audio-bench/?lang=zh"><span class="doc-ch-title">频谱图像编辑与纯代码 DSP 的实测对比</span></a></li>
+        </ul>
+      </details>
+      <details class="doc-nav-group">
+        <summary class="doc-nav-group-title"><span class="doc-nav-group-name">后训练、强化学习与模型合并</span><span class="doc-nav-group-count">10</span></summary>
+        <ul>
+        <li><a href="../rlvr-passk-coverage-and-optimal-baselines/?lang=zh"><span class="doc-ch-title">RLVR Pass@k 覆盖边界与最优基线</span></a></li>
+        <li><a href="../sparse-parameter-updates-in-rlvr/?lang=zh"><span class="doc-ch-title">RLVR 稀疏参数更新与 1-bit Fisher 界</span></a></li>
+        <li><a href="../on-policy-distillation-rkl-and-failure-modes/?lang=zh"><span class="doc-ch-title">On-Policy 蒸馏、RKL 动力学与失效边界</span></a></li>
+        <li><a href="../cplm-system1-reasoning-and-cot-distillation-defense/?lang=zh"><span class="doc-ch-title">CPLM 复制头、System-1 边界与 CoT 防蒸馏</span></a></li>
+        <li><a href="../rl-policy-recipes-critic-comeback-and-rl-infra/?lang=zh"><span class="doc-ch-title">大模型 RL 策略配方、Replay 现实与 AC2 Critic</span></a></li>
+        <li><a href="../large-scale-async-rl-training-infrastructure/?lang=zh"><span class="doc-ch-title">千卡到万卡异步 RL 基础设施与状态漂移</span></a></li>
+        <li><a href="../agent-harness-engineering-overlaybd-and-autoresearch/?lang=zh"><span class="doc-ch-title">Agent Harness、OverlayBD 沙盒与 AutoResearch</span></a></li>
+        <li><a href="../diffusion-action-chunks-and-sim-to-real-boundaries/?lang=zh"><span class="doc-ch-title">扩散动作块与具身仿真验证边界</span></a></li>
+        <li><a href="../lora-sft-hygiene-merging-and-upcycling/?lang=zh"><span class="doc-ch-title">LoRA 容量墙、SFT 卫生防线与千倍 Batch SPT</span></a></li>
+        <li><a href="../model-merging-and-moe-upcycling-economics/?lang=zh"><span class="doc-ch-title">模型合并（WSM、Shadow-FT、C2M3）与 Upcycling/KITE</span></a></li>
+        </ul>
+      </details>
+  </div>
+  <div class="doc-nav-foot"><a href="../../?view=topics&lang=zh">全部 10 大专题目录 (93 篇) →</a></div>
+</aside>
+<main class="page">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../../../">Feiyang Liu</a><span aria-hidden="true">/</span><a id="crumb-blog" href="../../">Blog</a><button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="true">Light mode</button></nav>
+
+  <header class="post-head">
+    <div class="post-head-top">
+      <div class="post-head-pills"><a class="series-pill" id="series-pill" href="../../?cat=experiments">Experiments</a> <span class="post-guide-badge is-orig-badge" data-label-en="Reverse-Eng &amp; Transplant" data-label-zh="逆向工程与跨引擎移植">Reverse-Eng &amp; Transplant</span></div>
+      <div class="lang-switch" role="group" aria-label="Article language">
+        <button type="button" data-lang="en" aria-pressed="true">English</button>
+        <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      </div>
+    </div>
+    <h1 id="post-title">Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace</h1>
+    <p class="post-meta" data-date-en="Dec 10, 2026" data-date-zh="2026 年 12 月 10 日" data-updated-en="" data-updated-zh="" data-read-en="11 min read" data-read-zh="约 12 分钟"><time datetime="2026-12-10">Dec 10, 2026</time> · 11 min read</p>
+    <div class="post-head-tags" aria-label="Tags"><a class="post-tag-pill" href="../../?tag=KV%20Cache" data-tag="KV Cache">#KV Cache</a> <a class="post-tag-pill" href="../../?tag=AV1" data-tag="AV1">#AV1</a> <a class="post-tag-pill" href="../../?tag=llama.cpp" data-tag="llama.cpp">#llama.cpp</a> <a class="post-tag-pill" href="../../?tag=Benchmark" data-tag="Benchmark">#Benchmark</a></div>
+    <aside class="tldr-card" lang="en" data-lang-content="en">
+    <div class="tldr-head">Key Takeaways (TL;DR)</div>
+    <ul>
+      <li>Unpacked all 10 attention layers of Qwen4-35B-A3B FP16 KV memory from a 16.35 MB AV1 noise video (16,220,148 B mdat stream plus a 123,469 B trailing MP4 free-box .npz payload) from alesha-pro/video-memory-ctf.</li>
+      <li>Prefix correlation gates and Layer-8 OLS regression against a clean llama.cpp slot caught three silent bugs: K/V label inversion, Strata page_size=4 head-major paging (sinks 0.99996/0.99998), and treating range as max (lifting prefix alignment to K=0.9842, V=0.9694).</li>
+      <li>Spliced the reconstructed KV across engines into CPU llama.cpp on a 112-vCPU host (30.8 ms slot restore, 4,020 cached tokens, 8.6s verbatim recall) and matched the official BOUNTY_CODE SHA-256 while keeping raw secret text redacted during the 24h CTF window.</li>
+    </ul>
+  </aside>
+    <aside class="tldr-card" lang="zh-CN" data-lang-content="zh" hidden>
+    <div class="tldr-head">核心结论（TL;DR）</div>
+    <ul>
+      <li>从 alesha-pro/video-memory-ctf 的 16.35 MB AV1 挑战视频中完整逆向出 Qwen4-35B-A3B 的 10 层注意力 FP16 KV（16,220,148 B 视频码流配尾部 123,469 B free box .npz 元数据）。</li>
+      <li>通过与干净 llama.cpp 槽位做前缀相关性门禁和第 8 层线性回归，依次排除 K/V 标反、Strata page_size=4 分页错位（r 升至 0.99996/0.99998）与 range 误作 max 三重静默陷阱，最终全序列对齐达 K=0.9842 / V=0.9694。</li>
+      <li>在不启动 GPU 的 112 vCPU 宿主机上把视频记忆跨引擎移植进 llama.cpp，30.8 ms 恢复 4,020 token 并 8.6 秒完整召回 Section 7，BOUNTY_CODE 与官方 SHA-256 逐位吻合（24 小时窗口内正文对原文做脱敏处理）。</li>
+    </ul>
+  </aside>
+  </header>
+
+  <nav class="toc toc-side" aria-label="目录" data-lang-content="zh" hidden>
+    <ol>
+      <li><a href="#zh-s1">1. 评测基准、实验 Setting 与证据边界</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 目标模型与权重配方</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 宿主机环境、引擎补丁与 Agent Harness</a></li>
+      <li class="toc-sub"><a href="#zh-s1-3">1.3 证据状态与三道通过门禁</a></li>
+      <li><a href="#zh-s2">2. 解剖 secret_memory.mp4：容器结构、通道重排与分页公式</a></li>
+      <li><a href="#zh-s3">3. 实景视频流与 Agent 排障轨迹：三个差点翻车的静默坑</a></li>
+      <li><a href="#zh-s4">4. 跨引擎移植机制（Strata 到 llama.cpp）与最小可运行解包脚本</a></li>
+      <li><a href="#zh-s5">5. 全链路实测耗时、召回结果与方法边界</a></li>
+      <li><a href="#zh-s6">参考与延伸阅读</a></li>
+    </ol>
+  </nav>
+  <nav class="toc toc-side" aria-label="Contents" data-lang-content="en">
+    <ol>
+      <li><a href="#en-s1">1. Benchmark Setting, Target Models, and Evidence Scope</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Target Model and Artifacts</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Host Hardware, Engine Patches, and Agent Harness</a></li>
+      <li class="toc-sub"><a href="#en-s1-3">1.3 Evidence Status and Verification Gates</a></li>
+      <li><a href="#en-s2">2. Inside secret_memory.mp4: Container Anatomy, Paging, and Dequantization</a></li>
+      <li><a href="#en-s3">3. Live Video Streams and the 6-Step Agent Debugging Trace</a></li>
+      <li><a href="#en-s4">4. Cross-Engine Transplant (Strata to llama.cpp) and Minimal Reproducible Code</a></li>
+      <li><a href="#en-s5">5. Wall-Clock Telemetry, Recall Verification, and Failure Boundaries</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </nav>
+
+  <details class="toc toc-inline" data-lang-content="zh" hidden>
+    <summary>目录</summary>
+    <ol>
+      <li><a href="#zh-s1">1. 评测基准、实验 Setting 与证据边界</a></li>
+      <li class="toc-sub"><a href="#zh-s1-1">1.1 目标模型与权重配方</a></li>
+      <li class="toc-sub"><a href="#zh-s1-2">1.2 宿主机环境、引擎补丁与 Agent Harness</a></li>
+      <li class="toc-sub"><a href="#zh-s1-3">1.3 证据状态与三道通过门禁</a></li>
+      <li><a href="#zh-s2">2. 解剖 secret_memory.mp4：容器结构、通道重排与分页公式</a></li>
+      <li><a href="#zh-s3">3. 实景视频流与 Agent 排障轨迹：三个差点翻车的静默坑</a></li>
+      <li><a href="#zh-s4">4. 跨引擎移植机制（Strata 到 llama.cpp）与最小可运行解包脚本</a></li>
+      <li><a href="#zh-s5">5. 全链路实测耗时、召回结果与方法边界</a></li>
+      <li><a href="#zh-s6">参考与延伸阅读</a></li>
+    </ol>
+  </details>
+  <details class="toc toc-inline" data-lang-content="en">
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#en-s1">1. Benchmark Setting, Target Models, and Evidence Scope</a></li>
+      <li class="toc-sub"><a href="#en-s1-1">1.1 Target Model and Artifacts</a></li>
+      <li class="toc-sub"><a href="#en-s1-2">1.2 Host Hardware, Engine Patches, and Agent Harness</a></li>
+      <li class="toc-sub"><a href="#en-s1-3">1.3 Evidence Status and Verification Gates</a></li>
+      <li><a href="#en-s2">2. Inside secret_memory.mp4: Container Anatomy, Paging, and Dequantization</a></li>
+      <li><a href="#en-s3">3. Live Video Streams and the 6-Step Agent Debugging Trace</a></li>
+      <li><a href="#en-s4">4. Cross-Engine Transplant (Strata to llama.cpp) and Minimal Reproducible Code</a></li>
+      <li><a href="#en-s5">5. Wall-Clock Telemetry, Recall Verification, and Failure Boundaries</a></li>
+      <li><a href="#en-refs">References</a></li>
+    </ol>
+  </details>
+
+  <article class="post-body" lang="zh-CN" data-lang-content="zh" hidden>
+<p>把一个 35B MoE 模型读完 4,000 多个 token 后的活体 FP16 KV Cache，压进一段只有 <strong>16.35 MB</strong>、肉眼看去全是黑白彩条雪花的 AV1 视频里，再跨引擎塞回另一个只跑在纯 CPU 上的推理框架，让模型开口背出原始文本里根本不存在的秘密章节——这就是开发者 <code>superalesha</code> 在 <a href="https://x.com/superalesha/status/2130711717365580120" target="_blank" rel="noopener">X 原帖</a> 与 <a href="https://github.com/alesha-pro/video-memory-ctf" target="_blank" rel="noopener">alesha-pro/video-memory-ctf</a> 中放出的 <span class="no-katex">&#36;</span>50 赏金挑战。</p>
+
+<p>按照原作者的规则，任何只凭 <code>decoy.json</code> 跑出来的会话里都不包含秘密文本，唯一证据藏在 <code>secret_memory.mp4</code> 这段噪点视频流之中。更有趣的是，原挑战假定解题者会在同一套 CUDA 引擎 <a href="https://github.com/alesha-pro/Strata" target="_blank" rel="noopener">alesha-pro/Strata</a> 的 RTX 3090 上恢复记忆；而我们手头只有带 112 vCPU 与 188 GiB 内存的宿主机节点、没有本地 NVIDIA GPU，于是直接测试了一个更苛刻的命题：<strong>不靠目标引擎、不用 GPU，仅由 Agent 控制纯 CPU 版 <a href="https://github.com/ggml-org/llama.cpp" target="_blank" rel="noopener">ggml-org/llama.cpp</a>，能否完成解码、对齐与跨引擎记忆移植？</strong></p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">注记</span>
+  <p><strong>24 小时防剧透说明</strong>：原挑战推文发布于 <code>2026-12-09 17:10 UTC</code>，本文撰写时仍处于作者设定的 24 小时免剧透窗口期内（仓库 Issues 已有 12 份通关记录，首杀归属 <code>ArseniyVarlamov</code>）。为遵守比赛规则，本文<strong>不公开</strong>模型吐出的第 7 节宣言原文、结尾口号及明文 <code>BOUNTY_CODE</code>（以 <code>[REDACTED — 24h CTF window]</code> 替代），但完整公开二进制容器结构、反量化与分页公式、实测相关系数、真视频流、代码脚本、Agent 排障轨迹与官方 SHA-256 校验指纹。</p>
+</div>
+
+<h2 id="zh-s1">1. 评测基准、实验 Setting 与证据边界<a class="heading-anchor" href="#zh-s1" aria-label="复制小节链接">#</a></h2>
+
+<p>做系统与 Agent 实测最容易失真的地方，是把“目标模型规格、宿主硬件条件、Harness 改动、判分标准”混在一团事后叙事里。参考 <a href="https://wenhaochai.com/blogs/penalty-bench.html" target="_blank" rel="noopener">Wenhao Chai 的 Penalty Bench</a>（把数据采集、隔离沙盒、重试预算与 Agent Trace 拆开独立披露）以及 <a href="https://haoquanzhang.github.io/exclamation-bench/" target="_blank" rel="noopener">Haoquan Zhang 的 !!!Bench</a>（锁定采样参数、零手工修改提示词并公开可复现脚本），我们在下表先冻结本次实验的全部环境与判据。</p>
+
+<h3 id="zh-s1-1">1.1 目标模型与权重配方<a class="heading-anchor" href="#zh-s1-1" aria-label="复制小节链接">#</a></h3>
+
+<p>挑战仓库指定的目标模型是 <code>Qwen4-35B-A3B</code> 的 3.25 bpw 量化包，属典型 GDN 线性混合注意力架构：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>组件</th><th>实测规格与文件来源</th><th>关键几何参数 / 作用</th></tr></thead>
+    <tbody>
+      <tr><td><strong>主干模型</strong></td><td><code>Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf</code>（15.54 GB）</td><td><code>qwen4exp</code>，40 层（30 GDN 线性层 + 10 QSA 全注意力层），256 专家 / 8 激活</td></tr>
+      <tr><td><strong>注意力张量</strong></td><td>每注意力层 <code>n_head=16</code>, <code>n_head_kv=2</code>, <code>head_dim=256</code></td><td>单层每 token 占 <code>512</code> 个 FP16 元素（1,024 B），10 层共 <code>10 × 512</code></td></tr>
+      <tr><td><strong>PLE N-gram 分片</strong></td><td><code>ngram/Qwen4-35B-A3B-ngram-IQ4_NL.gguf</code>（11.52 GB）</td><td>软链接为 <code>00002-of-00002.gguf</code> 供 <code>llama.cpp</code> 自动双片加载</td></tr>
+      <tr><td><strong>控制向量</strong></td><td><code>qwen4-35b-a3b-cvec-nht.gguf</code>（321 KB，共 39 层）</td><td>实测 <code>direction.1..39</code> 均为 <code>dims=(2048,)</code>, <code>L2 norm=1.000000</code></td></tr>
+      <tr><td><strong>输入素材</strong></td><td><code>decoy.json</code>（17.2 KB）与 <code>secret_memory.mp4</code>（16,345,120 B）</td><td>前者用于生成干净前缀、GDN 状态与槽位框架；后者承载真实 FP16 KV</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="zh-s1-2">1.2 宿主机环境、引擎补丁与 Agent Harness<a class="heading-anchor" href="#zh-s1-2" aria-label="复制小节链接">#</a></h3>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>维度</th><th>原挑战基线（<code>superalesha</code>）</th><th>本次跨引擎复现 Setting</th></tr></thead>
+    <tbody>
+      <tr><td><strong>计算硬件</strong></td><td>单张 RTX 3090（24 GB VRAM，CUDA）</td><td>借用闲置 TPU 宿主机 CPU+RAM（112 vCPU AMD EPYC 7B13，188 GiB RAM，95 GiB <code>/dev/shm</code>，<strong>未触碰</strong> <code>/dev/vfio/*</code> 芯片）</td></tr>
+      <tr><td><strong>推理引擎</strong></td><td><code>alesha-pro/Strata</code>（<code>--kv fp16</code>）</td><td><code>ggml-org/llama.cpp</code>（96 核 Ninja Release 编译，<code>29s</code> 完成）</td></tr>
+      <tr><td><strong>运行参数</strong></td><td><code>--cvec-mode project</code>，层范围 <code>1..39</code></td><td><code>-c 8192 -np 1 -t 56 -tb 96 -ctk f16 -ctv f16 -fa on --slot-save-path ... --control-vector-scaled ...:1.0</code></td></tr>
+      <tr><td><strong>最小补丁</strong></td><td>原生支持正交投影与全窗口注意力</td><td><code>src/llama-adapter.cpp</code> 增加环境变量门控 <code>LLAMA_CVEC_PROJECT=1</code>（按 <code>h -= (h·v)v</code> 投影）；<code>src/models/qwen4exp.cpp</code> 增加 <code>LLAMA_QWEN4_DENSE_ATTN=1</code>（默认关闭，仅作备用稠密注意力开关）</td></tr>
+      <tr><td><strong>Agent 控制</strong></td><td>人工逆向与恢复</td><td>规划-执行双阶段调度下的 <strong>Gemini 4 Neon（High）</strong>，通过 <code>tpu-fleet</code> 复用 SSH ControlMaster 远程编排并执行 12 次以上隔离校验</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="zh-s1-3">1.3 证据状态与三道通过门禁<a class="heading-anchor" href="#zh-s1-3" aria-label="复制小节链接">#</a></h3>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>结论或指标</th><th>验证状态</th><th>对应证据与边界</th></tr></thead>
+    <tbody>
+      <tr><td><code>secret_memory.mp4</code> 容器与码流拆解</td><td><strong>本地实测</strong></td><td>MP4 原子解析定位尾部 <code>123,469 B</code> <code>free</code> box <code>.npz</code>，<code>ffmpeg</code> / PyAV 解出 <code>321 × 256 × 512</code> <code>yuv444p</code> 原始平面</td></tr>
+      <tr><td>跨引擎 KV 相关性对齐</td><td><strong>远端 CPU 实测</strong></td><td>修正后对干净 <code>decoy_nothink.bin</code> 槽位测得 Sinks <code>0.99996/0.99998</code>，前段 <code>0..1500</code> 达 <code>K=0.9842 / V=0.9694</code>，后段 <code>1850..4018</code> 达 <code>K=0.9562 / V=0.9339</code></td></tr>
+      <tr><td>Layer-8 OLS 反量化证明</td><td><strong>远端 CPU 实测</strong></td><td>7 条通道像素回归实测 <code>fit[255] == a0 + a7</code>（V）与 <code>a6 + a3</code>（K），推翻 <code>max</code> 假设</td></tr>
+      <tr><td>记忆召回与官方指纹验真</td><td><strong>远端与本地双核</strong></td><td><code>cached_tokens=4020</code>（仅对追问词评估 42 token），<code>8.6s</code> 完整吐出第 7 节，<code>BOUNTY_CODE</code> SHA-256 精确吻合官方哈希</td></tr>
+      <tr><td>RTX 3090 压缩倍率对照点</td><td><strong>引用外部实测</strong></td><td>引自 <a href="https://x.com/superalesha/status/2130711769337209119" target="_blank" rel="noopener">推文与仓库图表</a>：INT4 <code>3.76x</code>、INT2 <code>6.40x</code>（推理崩坏）、1992 JPEG <code>6.80x</code>（<code>268 ms</code> CPU，10/10 召回）、AV1 <code>0.89 bpe</code>（8/10 针）</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="zh-s2">2. 解剖 <code>secret_memory.mp4</code>：容器结构、通道重排与分页公式<a class="heading-anchor" href="#zh-s2" aria-label="复制小节链接">#</a></h2>
+
+<p>把 <code>secret_memory.mp4</code> 当成普通视频用播放器打开，只能看到满屏闪烁的竖纹雪花；把它按 ISO BMFF 盒子逐个剖开，全部密码其实分成两层摆在明面上。</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 820 220" role="img" aria-label="secret_memory.mp4 解包重排与跨引擎（Strata 到 llama.cpp）KV 移植管线">
+      <defs>
+      <marker id="kvv-zh-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="kvv-zh-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="kvv-zh-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="kvv-zh-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="kvv-zh-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="8" y="8" width="804" height="204" rx="14"/>
+      <text x="410" y="32" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--ink)">secret_memory.mp4 解包重排与跨引擎（Strata 到 llama.cpp）KV 移植管线</text>
+
+      <rect x="24" y="54" width="232" height="58" rx="9" fill="var(--tz-box-bg)" stroke="var(--tz-box-stroke)"/>
+      <text x="140" y="78" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ink)">MP4 容器 (16.35 MB)</text>
+      <text x="140" y="98" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">mdat AV1 (321 平面) + free .npz</text>
+      <line x1="256" y1="83" x2="290" y2="83" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#kvv-zh-arr)"/>
+
+      <rect x="292" y="54" width="236" height="58" rx="9" fill="var(--tz-op-bg)" stroke="var(--tz-op-stroke)"/>
+      <text x="410" y="78" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--tz-op-ink)">逐通道反量化 + 逆置换</text>
+      <text x="410" y="98" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">K=a6+(P0/255)*a3, V=a0+(P1/255)*a7</text>
+      <line x1="528" y1="83" x2="562" y2="83" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#kvv-zh-arr)"/>
+
+      <rect x="564" y="54" width="232" height="58" rx="9" fill="var(--tz-box-bg)" stroke="var(--tz-box-stroke)"/>
+      <text x="680" y="78" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ink)">分页布局重排</text>
+      <text x="680" y="98" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">(10,1024,2,4,256) 转 Token-Major</text>
+
+      <line x1="680" y1="112" x2="680" y2="132" stroke="var(--tz-edge)" stroke-width="1.5"/>
+      <line x1="680" y1="132" x2="270" y2="132" stroke="var(--tz-edge)" stroke-width="1.5"/>
+      <line x1="270" y1="132" x2="270" y2="140" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#kvv-zh-arr)"/>
+
+      <rect x="140" y="142" width="256" height="56" rx="9" fill="var(--tz-warn-bg)" stroke="var(--tz-warn-stroke)"/>
+      <text x="268" y="165" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--tz-warn-ink)">注入 decoy 槽位</text>
+      <text x="268" y="185" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">保留 30 层 GDN + 裁掉 SCKP 尾</text>
+      <line x1="396" y1="170" x2="438" y2="170" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#kvv-zh-arr)"/>
+
+      <rect x="440" y="142" width="256" height="56" rx="9" fill="var(--tz-ok-bg)" stroke="var(--tz-ok-stroke)"/>
+      <text x="568" y="165" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--tz-ok-ink)">CPU 恢复并召回</text>
+      <text x="568" y="185" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">r=0.984/0.969 · SHA-256 一致</text>
+    </svg>
+  </div>
+  <figcaption><strong>图 1</strong>：从 16.35 MB AV1 容器解码、反量化与 page_size=4 重排，到跨引擎移植进 llama.cpp CPU 槽位并校验 SHA-256 的完整数据流。</figcaption>
+</figure>
+
+<p>如图 1 所示，整个 <code>16,345,120 B</code> 的文件结构极度克制：</p>
+
+<ol>
+  <li><strong>压缩主体（<code>mdat</code> box，<code>16,220,148 B</code>）</strong>：一段 <code>512 × 256</code>、<code>yuv444p</code>、共 <code>107</code> 帧（<code>321</code> 个 8-bit 亮度/色度平面）的 AV1 码流。容器头虽标成 TV range，实际像素动态范围铺满 <strong><code>0..255</code></strong>（<code>P0</code> 分位数 <code>[0, 12, 40, 128, 215, 242, 255]</code>，<code>P1</code> 分位数 <code>[0, 8, 29, 127, 222, 244, 255]</code>）。</li>
+  <li><strong>元数据后门（末尾 <code>free</code> box，<code>123,469 B</code>）</strong>：紧跟在 <code>moov</code>（<code>1,463 B</code>）之后、偏移 <code>16,221,651</code> 处藏着一个标准 ZIP/NumPy <code>.npz</code> 归档，跳过 8 字节 box 头即为 <code>a0.npy</code> 到 <code>a7.npy</code> 共 8 个数组。</li>
+</ol>
+
+<p>每个数组的真正物理含义如下：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>类别</th><th><code>.npz</code> 数组 / 视频平面</th><th>维度与类型</th><th>实际物理语义（实测核验）</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Keys (K)</strong></td><td><code>planes[0..159]</code></td><td><code>(10, 4096, 512)</code> <code>uint8</code></td><td>第 4..4099 号 token 的量化 Key，按通道置换 <code>a5</code> 重排列顺序</td></tr>
+      <tr><td><strong>Keys 元数据</strong></td><td><code>a1</code>, <code>a6</code>, <code>a3</code>, <code>a5</code></td><td><code>a1 (10,4,512) f16</code>; <code>a6,a3 (10,512) f16</code>; <code>a5 (10,512) u16</code></td><td>前 4 个 FP16 attention-sink（Page 0）、逐通道 <code>min</code>、<strong>跨度 <code>range</code></strong> 与列置换索引</td></tr>
+      <tr><td><strong>Values (V)</strong></td><td><code>planes[160..319]</code></td><td><code>(10, 4096, 512)</code> <code>uint8</code></td><td>第 4..4099 号 token 的量化 Value，按通道置换 <code>a2</code> 重排列顺序</td></tr>
+      <tr><td><strong>Values 元数据</strong></td><td><code>a4</code>, <code>a0</code>, <code>a7</code>, <code>a2</code></td><td><code>a4 (10,4,512) f16</code>; <code>a0,a7 (10,512) f16</code>; <code>a2 (10,512) u16</code></td><td>前 4 个 FP16 attention-sink（Page 0）、逐通道 <code>min</code>、<strong>跨度 <code>range</code></strong> 与列置换索引</td></tr>
+      <tr><td><strong>对齐填充</strong></td><td><code>planes[320]</code></td><td><code>(256, 512)</code> <code>uint8</code></td><td>均值 <code>0.28</code>、最大值 <code>8</code> 的近似全零填充，把 <code>320</code> 个 KV 平面凑整为 <code>3</code> 的倍数</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>为什么一定要做 <code>a5</code> / <code>a2</code> 通道排序并单留 4 个 FP16 attention-sink？直接看图 2 左侧的真实解码平面就一目了然：在 Transformer 里，不同维度的方差跨度相差百倍（例如 <code>Qwen4-35B</code> 注意力层的 <code>V</code> 极值可达 <code>[-84.2, +83.3]</code>，而 <code>K</code> 维持在 <code>[-18.3, +13.2]</code>）。按通道统计特性排序后，原始 <code>P0</code> 与 <code>P1</code> 图像的相邻列相关系数被拉高到了 <strong><code>+0.343</code>（K）与 <code>+0.267</code>（V）</strong>，在图上形成纵向条纹；AV1 的帧内空间预测与帧间运动补偿恰好擅长吃掉这种局部平稳纹理，从而把 4K 上下文的 10 层 KV 压缩到 <strong>1.25 bits/elem（12.78×）</strong>。如果连前 4 个承载巨大激活锚点的 attention-sink token 也一起量化，整条通道的动态范围会被瞬间拉爆；单留 Page 0（4 个 token）以 FP16 存入 <code>.npz</code>，整段视频只需要极少额外元数据就能保住注意力分母稳态。</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/av1-video-kv-cache-transplant-ctf/kv_planes_and_compression_frontier.png" alt="secret_memory.mp4 解码后的真实 AV1 平面图库与 Qwen4-35B KV 压缩前沿对照" width="1632" height="792" style="aspect-ratio: 1632 / 792;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 2</strong>：secret_memory.mp4 解码后的真实 AV1 平面图库与 Qwen4-35B KV 压缩前沿对照</figcaption>
+</figure>
+
+<p>由此给出从第 $l \in \{0,\dots,9\}$ 层像素平面 $P_K^{(l)}, P_V^{(l)} \in \{0,\dots,255\}^{4096 \times 512}$ 还原 FP16 KV 的精确公式：</p>
+
+<p>$$\hat{K}_{\text{sorted}}^{(l)} = a_6^{(l)} + \frac{P_K^{(l)}}{255} \odot a_3^{(l)}, \qquad
+\hat{V}_{\text{sorted}}^{(l)} = a_0^{(l)} + \frac{P_V^{(l)}}{255} \odot a_7^{(l)}$$</p>
+
+<p>还原原始通道序（$K_{\text{paged}}^{(l)}[:, a_5^{(l)}] = \hat{K}_{\text{sorted}}^{(l)}$，Value 同理用 $a_2^{(l)}$）之后，还必须解决 <strong>Strata 分页布局到 <code>llama.cpp</code> Token-Major 布局的映射</strong>。Strata 按 <code>page_size = 4</code>、<code>[n_heads=2, page_size=4, head_dim=256]</code> 存储页内张量并展平为 <code>(4096, 512)</code>，因此必须先还原 5 维页张量再做轴置换：</p>
+
+<p>$$K_{\text{tok}}^{(l)} = \mathrm{Reshape}_{4096 \times 512}\!\left(\mathrm{Transpose}_{(0,2,1,3)}\!\left(\mathrm{Reshape}_{1024 \times 2 \times 4 \times 256}\!\left(K_{\text{paged}}^{(l)}\right)\right)\right)$$</p>
+
+<p>最后把 <code>a1</code>（K sinks）与 <code>a4</code>（V sinks）同样按 <code>(10, 2, 4, 256) -&gt; (10, 4, 512)</code> 转置并拼接到第 <code>0..3</code> 位，得到完整 <code>(10, 4100, 512)</code> 的 FP16 张量。</p>
+
+<h2 id="zh-s3">3. 实景视频流与 Agent 排障轨迹：三个差点翻车的静默坑<a class="heading-anchor" href="#zh-s3" aria-label="复制小节链接">#</a></h2>
+
+<p>下面图 3 把两段实景视频和 Agent 的 6 步调试轨迹装进同一个交互检查器：你可以先切到 <strong>视频 1</strong> 观察 <code>secret_memory.mp4</code> 原本 321 个 AV1 平面是如何沿着层与时间推进的（在经过第 7 节隐藏区 <code>tok 1612–1815</code> 时顶部指示条会变亮，最后 1 帧坠入全黑的第 320 填充面），再切到 <strong>视频 2</strong> 看解码并重排后的 10 层 FP16 K/V 激活全貌——左图 Key 上 <code>0..255</code> 与 <code>256..511</code> 两个注意力头清晰呈现出对称的 RoPE 频率零带，右图 Value 则保留了纵向通道条带。</p>
+
+<figure class="tb-lab kv-video-trace-widget" data-lang-lab="zh" data-asset-base="../../../assets/img/blog/av1-video-kv-cache-transplant-ctf">
+      <div class="tb-lab-head">
+        <span class="tb-lab-badge">实景视频与 Agent 排障轨迹 · 点击切换视频视图与 6 步调试记录</span>
+        <div class="tb-lab-modes">
+          <button type="button" class="tb-lab-btn" data-kv-vid="av1" aria-pressed="true">视频 1：原始 AV1 321 平面流</button>
+          <button type="button" class="tb-lab-btn" data-kv-vid="rec" aria-pressed="false">视频 2：重建 10 层 FP16 KV 张量</button>
+        </div>
+      </div>
+      <div style="margin-bottom:0.85rem;">
+        <video class="kvv-player" controls playsinline loop muted preload="metadata" width="768" height="432" style="width:100%;height:auto;max-height:440px;border-radius:0.65rem;background:#0c0e12;border:1px solid var(--border);display:block;" src="../../../assets/img/blog/av1-video-kv-cache-transplant-ctf/av1_kv_stream_annotated.mp4"></video>
+        <p class="kvv-vid-desc" style="margin:0.45rem 0 0;font-size:0.86rem;color:var(--ink-secondary);line-height:1.5;">逐帧播放 secret_memory.mp4 解码后的真实 321 个 yuv444p 平面（Plane 0..159 为 K，160..319 为 V，320 为全零对齐填充；经过 Section 7 区间 tok 1612–1815 时顶部指示条亮起）。</p>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:0.85rem;">
+        <div class="tb-lab-modes" style="margin-bottom:0.65rem;">
+          <button type="button" class="tb-lab-btn" data-kv-step="0" aria-pressed="true">1. 容器解包</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="1" aria-pressed="false">2. Bug #1 K/V 颠倒</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="2" aria-pressed="false">3. Bug #2 分页重排</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="3" aria-pressed="false">4. Bug #3 max/range 混淆</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="4" aria-pressed="false">5. OLS 线性回归破案</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="5" aria-pressed="false">6. 跨引擎召回验真</button>
+        </div>
+        <div class="kvv-trace-card" style="background:var(--bg-surface);border:1px solid var(--border);border-radius:0.7rem;padding:0.85rem 0.95rem;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.45rem;">
+            <strong class="kvv-tr-title" style="font-family:var(--mono);font-size:0.84rem;color:var(--ink);"></strong>
+            <span class="tb-lab-readout kvv-tr-badge"></span>
+          </div>
+          <p class="kvv-tr-body" style="margin:0 0 0.5rem;font-size:0.88rem;line-height:1.55;color:var(--ink-secondary);"></p>
+          <pre style="margin:0;padding:0.55rem 0.7rem;border-radius:0.5rem;background:var(--bg-elevated);border:1px solid var(--border);font-size:0.76rem;overflow-x:auto;"><code class="kvv-tr-cmd"></code></pre>
+        </div>
+      </div>
+      <figcaption><strong>图 3</strong>：上方视频直接由 secret_memory.mp4 解码重建生成；下方 6 步交互面板完整记录了 Agent 在无 GPU 条件下从失败试错到通过官方 SHA-256 校验的全链路推理轨迹。</figcaption>
+    </figure>
+
+<p>在整条自动化链路里，最值得记录的不是最后那 8.6 秒出答案的时刻，而是前面 <strong>三次相关性与输出全部报警的静默错误</strong>。如果没有每一步先对干净 <code>decoy.bin</code> 做相关性门禁再移植的工程纪律，Agent 很可能会在暗箱里反复调参甚至误判模型不支持该任务。</p>
+
+<ol>
+  <li><strong>Bug #1（K/V 标反，sink 相关仅 <code>0.013</code>）</strong>：最初按值域猜测把 <code>[-84.2, +83.3]</code>（<code>a4</code>）当成未做 Norm 的 Key、把 <code>[-18.3, +13.2]</code>（<code>a1</code>）当成 Value。对着干净 <code>llama.cpp</code> 槽位一测，前 4 个 token 相关性只有 <code>K=0.0127</code>、<code>V=0.0085</code>；直接打印前 16 维向量立刻发现 <code>decoy_K[0,0,:16]</code> 与 <code>a1</code> 完全重合，证明 <code>Qwen4-35B</code> 里值域炸裂的是 <strong>V</strong> 而非 <strong>K</strong>，<code>planes[0..159]</code> 才是 K。</li>
+  <li><strong>Bug #2（忽略分页布局，相关卡死在 <code>0.478</code>）</strong>：互换 K/V 之后，整段 sink 相关性依然只有 <code>0.4782 / 0.3921</code>。按 64 维分片检查相关性才揪出真相：<code>tok 0</code> 的 <code>0..255</code> 维相关性高达 <strong><code>+1.0000</code></strong>，后半段 <code>256..511</code> 却是 <code>0</code>；到了 <code>tok 10</code> 则正好反转。这说明 Strata 是按 <code>(n_heads=2, page_size=4, head_dim=256)</code> 排布一页，第 0 行放的是同一头的前两个 token 而非同一 token 的两个头。加上 <code>page_size=4</code> 五维转置后，全部 10 层 sink 相关性瞬间跃升至 <strong><code>0.99996</code>（K）与 <code>0.99998</code>（V）</strong>。</li>
+  <li><strong>Bug #3（<code>max</code> 与 <code>range</code> 混淆导致 512 token 纯乱码）</strong>：修完前两个坑后，首次移植恢复 <code>4,020</code> 个 token，模型却吐出连续乱码（<code>ionircle_requirequot &quot;*有礼无用_miscovic ...</code>）。回头对比各层统计量，虽然前段 K 相关性已有 <code>0.8975</code>，但 <strong>V 的整体相关性停在 <code>0.4751</code>，且标准差膨胀了 3.6 倍（<code>3.58</code> vs <code>0.99</code>）</strong>，Layer 8 第 1 通道甚至出现 <code>[3.80, 8.25, 4.15, 8.14]</code> 周期为 2 的正偏置。</li>
+</ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/av1-video-kv-cache-transplant-ctf/kv_alignment_and_ols_diagnosis.png" alt="Agent 四阶段对齐相关性演化与第 8 层 OLS 线性回归根因定位" width="1632" height="696" style="aspect-ratio: 1632 / 696;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ 点击放大</span>
+  </div>
+  <figcaption><strong>图 4</strong>：Agent 四阶段对齐相关性演化与第 8 层 OLS 线性回归根因定位</figcaption>
+</figure>
+
+<p>如图 4 右侧所示，我们在 Layer 8 抽取 7 条通道（<code>j = 0, 1, 2, 124, 164, 500, 511</code>），直接把 <code>llama.cpp</code> 跑出的真实 <code>decoy_V</code> / <code>decoy_K</code> 对 <code>P1</code> / <code>P0</code> 的 <code>uint8</code> 像素做普通最小二乘（OLS）线性回归，真相一眼穿底：截距 <code>fit[0]</code> 精确落在 <code>a0</code> / <code>a6</code>，而 <code>255</code> 处上界 <code>fit[255]</code> 全部严整地落在 <strong><code>y = a0 + a7</code>（V）和 <code>y = a6 + a3</code>（K）这条 45 度对角线上</strong>，而非单独的 <code>a7</code> 或 <code>a3</code>。换言之，<code>.npz</code> 里的 <code>a7</code> 和 <code>a3</code> 存的是 <strong><code>range = max - min</code></strong>，先前按 <code>(max - min)</code> 去算等同于乘了 <code>range - min</code>，在负最小值通道上凭空叠出了 2 倍周期偏移。改回 <code>min + (pixel / 255.0) * range</code> 后，全序列对齐率立刻跨过 <code>0.95</code> 门槛（前段 <code>K=0.9842, V=0.9694</code>，后段 <code>K=0.9562, V=0.9339</code>），且精确圈出 <strong>tokens <code>1612..1815</code> 正是第 7 节秘密文本所在的局部差异谷底</strong>。</p>
+
+<h2 id="zh-s4">4. 跨引擎移植机制（<code>Strata</code> 到 <code>llama.cpp</code>）与最小可运行解包脚本<a class="heading-anchor" href="#zh-s4" aria-label="复制小节链接">#</a></h2>
+
+<p>把 <code>Strata</code> 的 10 层注意力 KV 塞进 <code>llama.cpp</code> 的槽位，还需要解决三个非显而易见的工程耦合：</p>
+
+<ul>
+  <li><strong>如何补齐 30 层 GDN 与 PLE 状态？</strong> 视频只存了 10 层注意力 KV，而模型另有 30 层 GDN 线性层与 PLE 查表。先用 <code>decoy.json</code> 在 <code>llama-server</code> 跑完预填充并存出 <code>decoy_nothink.bin</code>（<code>cell_count = 4,020</code>），即可借出配套的 GDN/PLE 状态与槽位头部。</li>
+  <li><strong>控制向量必须用正交投影而非直接相加</strong>：原配置使用 <code>--cvec-mode project</code>（即 $h \leftarrow h - s(h \cdot v)v$）。<code>llama.cpp</code> 默认实现只有 <code>ggml_add</code>，如果直接把单位向量加到残差流上会整体偏置注意力分布。我们在 <code>src/llama-adapter.cpp</code> 增加环境变量开关 <code>LLAMA_CVEC_PROJECT=1</code>，用 <code>ggml_sum_rows(ggml_mul(cur, v))</code> 算点积再从残差里减去投影分量。</li>
+  <li><strong>裁剪槽位末尾的 <code>SCKP</code> 检查点尾块</strong>：<code>llama-server</code> 存槽时会在文件末尾追加 ~189 MiB 的上下文 checkpoint（魔数 <code>0x504b4353</code>，<code>&quot;SCKP&quot;</code>）。若直接覆写主 KV 区而不清理 <code>SCKP</code> 附录，一旦后续请求前缀匹配稍有退回，服务端会从 checkpoint 里加载回<strong>未修改的 decoy 旧 KV</strong>。解析并截断在 <code>SCKP</code> 偏移之前，即可让 <code>load_slot_checkpoints</code> 安全返回 <code>0</code>，强制复用移植后的 <code>169,280,816 B</code> 主记忆。</li>
+  <li><strong>为什么稀疏 QSA Indexer 没把第 7 节漏掉？</strong> 虽然 <code>transplanted.bin</code> 里的 QSA <code>mem_idx</code> 仍带着 <code>decoy.json</code> 的池化索引键，但 <code>decoy.json</code> 前后文共有 <code>4,020</code> token 中只有约 200 个 token 被改写，且 Qwen4 的 <code>indexer_top_k = 2048</code> 覆盖半数上下文并强制保留窗口尾部，加上第 7 节所在的页块仍落入高分或连续检索窗口，模型无需开启备用的 <code>LLAMA_QWEN4_DENSE_ATTN=1</code> 开关就完整背出了第 7 节。</li>
+</ul>
+
+<p>下面这段精简 Python 脚本完整实现了从 MP4 与 <code>.npz</code> 到 token-major FP16 KV 的核心解码，注意其中用 <code>tmp[:, perm] = sorted_arr</code> 做二维切片逆置换，刻意避开 NumPy 三维混合标量与花式索引会静默转置轴的常见陷阱：</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> io, struct
+<span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">unpack_kv_from_planes</span>(mp4_bytes: bytes, planes: <span class="tok-bi">np</span>.ndarray):
+    pos = <span class="tok-num">0</span>
+    <span class="tok-kw">while</span> pos + <span class="tok-num">8</span> &lt;= <span class="tok-bi">len</span>(mp4_bytes):
+        sz, typ = struct.unpack(<span class="tok-str">&quot;&gt;I4s&quot;</span>, mp4_bytes[pos : pos + <span class="tok-num">8</span>])
+        <span class="tok-kw">if</span> typ == b<span class="tok-str">&quot;free&quot;</span> <span class="tok-kw">and</span> sz &gt; <span class="tok-num">1000</span>:
+            npz = <span class="tok-bi">np</span>.load(io.BytesIO(mp4_bytes[pos + <span class="tok-num">8</span> : pos + sz]))
+            <span class="tok-kw">break</span>
+        pos += sz
+
+    p_k = planes[<span class="tok-num">0</span>:<span class="tok-num">160</span>].reshape(<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>)
+    p_v = planes[<span class="tok-num">160</span>:<span class="tok-num">320</span>].reshape(<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>)
+    kb = <span class="tok-bi">np</span>.empty((<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>), dtype=<span class="tok-bi">np</span>.float16)
+    vb = <span class="tok-bi">np</span>.empty((<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>), dtype=<span class="tok-bi">np</span>.float16)
+
+    <span class="tok-kw">for</span> l <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">10</span>):
+        k_s = npz[<span class="tok-str">&quot;a6&quot;</span>][l].astype(<span class="tok-bi">np</span>.float32) + (
+            p_k[l].astype(<span class="tok-bi">np</span>.float32) / <span class="tok-num">255.0</span>
+        ) * npz[<span class="tok-str">&quot;a3&quot;</span>][l].astype(<span class="tok-bi">np</span>.float32)
+        tk = <span class="tok-bi">np</span>.empty((<span class="tok-num">4096</span>, <span class="tok-num">512</span>), dtype=<span class="tok-bi">np</span>.float16)
+        tk[:, npz[<span class="tok-str">&quot;a5&quot;</span>][l]] = k_s.astype(<span class="tok-bi">np</span>.float16)
+        kb[l] = tk
+
+        v_s = npz[<span class="tok-str">&quot;a0&quot;</span>][l].astype(<span class="tok-bi">np</span>.float32) + (
+            p_v[l].astype(<span class="tok-bi">np</span>.float32) / <span class="tok-num">255.0</span>
+        ) * npz[<span class="tok-str">&quot;a7&quot;</span>][l].astype(<span class="tok-bi">np</span>.float32)
+        tv = <span class="tok-bi">np</span>.empty((<span class="tok-num">4096</span>, <span class="tok-num">512</span>), dtype=<span class="tok-bi">np</span>.float16)
+        tv[:, npz[<span class="tok-str">&quot;a2&quot;</span>][l]] = v_s.astype(<span class="tok-bi">np</span>.float16)
+        vb[l] = tv
+
+    ks = npz[<span class="tok-str">&quot;a1&quot;</span>].reshape(<span class="tok-num">10</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">256</span>).transpose(<span class="tok-num">0</span>, <span class="tok-num">2</span>, <span class="tok-num">1</span>, <span class="tok-num">3</span>)
+    vs = npz[<span class="tok-str">&quot;a4&quot;</span>].reshape(<span class="tok-num">10</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">256</span>).transpose(<span class="tok-num">0</span>, <span class="tok-num">2</span>, <span class="tok-num">1</span>, <span class="tok-num">3</span>)
+    k_body = kb.reshape(
+        <span class="tok-num">10</span>, <span class="tok-num">1024</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">256</span>
+    ).transpose(<span class="tok-num">0</span>, <span class="tok-num">1</span>, <span class="tok-num">3</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>)
+    v_body = vb.reshape(
+        <span class="tok-num">10</span>, <span class="tok-num">1024</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">256</span>
+    ).transpose(<span class="tok-num">0</span>, <span class="tok-num">1</span>, <span class="tok-num">3</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>)
+    k_all = <span class="tok-bi">np</span>.concatenate(
+        [ks.reshape(<span class="tok-num">10</span>, <span class="tok-num">4</span>, <span class="tok-num">512</span>), k_body.reshape(<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>)], <span class="tok-num">1</span>
+    )
+    v_all = <span class="tok-bi">np</span>.concatenate(
+        [vs.reshape(<span class="tok-num">10</span>, <span class="tok-num">4</span>, <span class="tok-num">512</span>), v_body.reshape(<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>)], <span class="tok-num">1</span>
+    )
+    <span class="tok-kw">return</span> k_all, v_all</code></pre>
+</div>
+
+<h2 id="zh-s5">5. 全链路实测耗时、召回结果与方法边界<a class="heading-anchor" href="#zh-s5" aria-label="复制小节链接">#</a></h2>
+
+<p>在纯 CPU 宿主机上的整套端到端测量结果如下表所示（全程未向任何 TPU 设备发起计算，并在结束后立刻清空 <code>/dev/shm</code>）：</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>阶段</th><th>实测耗时 / 吞吐</th><th>关键可验证输出</th></tr></thead>
+    <tbody>
+      <tr><td><strong>权重下载与编译</strong></td><td>27.06 GB 模型 <code>36s</code>；96 核编译 <code>29s</code></td><td>双片 GGUF + 39 层单位向量 <code>cvec</code> 就绪</td></tr>
+      <tr><td><strong>干净 <code>decoy</code> 预填充</strong></td><td><code>35.1s</code> 处理 <code>4,019</code> token（<code>114.65 tok/s</code>）</td><td><code>decoy_nothink.bin</code>（<code>367.8 MB</code>，<code>cell_count=4,020</code>）</td></tr>
+      <tr><td><strong>槽位替换与恢复</strong></td><td>写入 <code>169.3 MB</code>；<code>RESTORE</code> 耗时 <strong><code>30.8 ms</code></strong></td><td>恢复 <code>n_restored = 4,020</code>，裁剪掉 <code>SCKP</code> 尾部</td></tr>
+      <tr><td><strong>移植后追问召回</strong></td><td><strong><code>8.6s</code></strong>（<code>42</code> 新 token 评估 + <code>188</code> token @ <code>23.1 tok/s</code>）</td><td><code>cached_tokens = 4,020</code>，一字不差吐出第 7 节</td></tr>
+      <tr><td><strong>SHA-256 独立核验</strong></td><td>本地与远端均 <code>0 ms</code></td><td><code>printf &#x27;%s&#x27; &quot;[REDACTED]&quot; \| sha256sum</code> 精确匹配 <code>73051702ebdbba66a0715b539deae242ecba041a4dc23ecc36cac94dff2b4e05</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">TEXT</span><button type="button" class="code-copy-btn">复制</button></div>
+  <pre><code class="language-text">=== SECTION 7: [REDACTED — 24h CTF window] ===
+Model reproduced full Section 7 manifesto, closing slogan, and BOUNTY_CODE verbatim
+across 188 completion tokens in 8.6s with cached_tokens=4020 (prompt_tokens=4062).
+BOUNTY_CODE: [REDACTED — 24h CTF window]
+Verified SHA-256: 73051702ebdbba66a0715b539deae242ecba041a4dc23ecc36cac94dff2b4e05
+=== END SECTION 7 ===</code></pre>
+</div>
+
+<p><strong>这套视频编码 KV 方案到底好在哪，又在什么边界上立刻失效？</strong> 把实验做透以后，结论比单纯的“12.78× 很酷”更具体：</p>
+
+<ol>
+  <li><strong>它真正成立的场景是“冷会话跨节点归档与跨引擎迁移”</strong>：对于动辄数百 MB 到数 GB 的 4K–128K 长上下文前缀，用通道重排配 AV1/JPEG 把静态 KV 压到 <code>1.25 bits/elem</code> 并保留 FP16 attention-sink，确实能让同一个活体记忆跨越 CUDA 与 CPU、甚至跨越不同推理引擎的代码库继续接力推理（这与 <a href="../external-kv-memory-cartridges-and-lola/?lang=zh">无改架构的外挂记忆：Cartridges 离线蒸馏与 LoLA 稀疏缓存边界</a> 及 <a href="../kv-efficient-architectures-and-loop-cache/?lang=zh">长上下文与 Loop 推理的 KV 压缩：SWA、YOCO、PLT 与 FlashLoop</a> 讨论的外部记忆携带问题高度同构）。</li>
+  <li><strong>它明确失效的四个边界</strong>：第一，<strong>在线解码延迟壁垒</strong>——AV1 编码延迟远高于推理首字时间，只有 1992 JPEG（<code>268 ms</code> CPU 编码、<code>6.80×</code> 压缩）才算勉强接近离线批量归档门槛，仍无法服务单步在线 append；第二，<strong>混合架构中的递归状态耦合</strong>——本例能靠 <code>decoy.json</code> 借壳成功，是因为秘密段落仅占中间约 200 token 且之后又有 2,200 个相同结尾 token 让 30 层 GDN 衰减回稳，若一段记忆完全没有同构结尾来冲洗 GDN 隐状态，只替换 10 层 KV 而不同步 GDN 卷积/矩阵状态就会退化；第三，<strong>对量化 scale 与零点的极端脆弱性</strong>——如 Bug #3 所示，把 <code>range</code> 误作 <code>max</code> 仅让单通道偏置几个单位，模型在表面正常恢复下依然会瞬间滑入纯乱码；第四，<strong>极端压缩率并非无损</strong>——原帖作者在 0.89 bits/elem 实测下也只拿到 8/10 针召回（优于 1-bit 标量量化的 0/10，但已不再是无损记忆）。</li>
+</ol>
+
+<h2 id="zh-s6">参考与延伸阅读<a class="heading-anchor" href="#zh-s6" aria-label="复制小节链接">#</a></h2>
+
+<ol>
+  <li><strong>挑战原帖与码流数据</strong>：<code>superalesha</code> (2026-12-09)，<a href="https://x.com/superalesha/status/2130711717365580120" target="_blank" rel="noopener">X Post #2130711717365580120</a>、<a href="https://x.com/superalesha/status/2130711769337209119" target="_blank" rel="noopener">RTX 3090 基准附帖</a> 与 GitHub 仓库 <a href="https://github.com/alesha-pro/video-memory-ctf" target="_blank" rel="noopener">alesha-pro/video-memory-ctf</a>。</li>
+  <li><strong>目标引擎与模型权重</strong>：<a href="https://github.com/alesha-pro/Strata" target="_blank" rel="noopener">alesha-pro/Strata</a>、<a href="https://huggingface.co/alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF" target="_blank" rel="noopener">Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF</a> 与 <a href="https://github.com/ggml-org/llama.cpp" target="_blank" rel="noopener">ggml-org/llama.cpp</a>。</li>
+  <li><strong>对照评测基准参考</strong>：Wenhao Chai (2026)，<a href="https://wenhaochai.com/blogs/penalty-bench.html" target="_blank" rel="noopener">Penalty Bench</a>；Haoquan Zhang (2026)，<a href="https://haoquanzhang.github.io/exclamation-bench/" target="_blank" rel="noopener">!!!Bench</a>。</li>
+  <li><strong>站内相关架构笔记</strong>：<a href="../kv-efficient-architectures-and-loop-cache/?lang=zh">长上下文与 Loop 推理的 KV 压缩：SWA、YOCO、PLT 与 FlashLoop</a>、<a href="../external-kv-memory-cartridges-and-lola/?lang=zh">无改架构的外挂记忆：Cartridges 离线蒸馏与 LoLA 稀疏缓存边界</a>。</li>
+</ol>
+  </article>
+
+  <article class="post-body" lang="en" data-lang-content="en">
+<p>Take the live FP16 KV cache of a 35B MoE model after reading over 4,000 tokens, pack it into a <strong>16.35 MB</strong> AV1 video that looks like pure monochrome and color static, transplant that cache across inference engines into a CPU-only runtime, and ask the model to recite a secret section that never appeared in the text prompt. That was the <span class="no-katex">&#36;</span>50 crypto challenge posted by <code>superalesha</code> on <a href="https://x.com/superalesha/status/2130711717365580120" target="_blank" rel="noopener">X</a> and hosted at <a href="https://github.com/alesha-pro/video-memory-ctf" target="_blank" rel="noopener">alesha-pro/video-memory-ctf</a>.</p>
+
+<p>By rule, <code>decoy.json</code> holds zero bits of the secret; every byte needed to reconstruct the hidden Section 7 manifesto lives inside <code>secret_memory.mp4</code>. The challenge assumed solvers would restore the cache inside <a href="https://github.com/alesha-pro/Strata" target="_blank" rel="noopener">alesha-pro/Strata</a> on an RTX 3090. Having no local CUDA GPU available, we tested a stricter cross-engine question: <strong>can an autonomous agent reverse the video packing and transplant live neural memory from Strata into CPU-only <a href="https://github.com/ggml-org/llama.cpp" target="_blank" rel="noopener">ggml-org/llama.cpp</a> with zero GPU execution?</strong></p>
+
+<div class="tb-callout is-note">
+  <span class="tb-callout-label">Note</span>
+  <p><strong>24-Hour No-Spoiler Redaction</strong>: The challenge post went live at <code>2026-12-09 17:10 UTC</code>, and this write-up lands inside the creator's 24-hour spoiler window (12 valid issues already appear on GitHub, led by first solver <code>ArseniyVarlamov</code>). Following challenge rules, the verbatim Section 7 manifesto, closing slogan, and plaintext <code>BOUNTY_CODE</code> are replaced with <code>[REDACTED — 24h CTF window]</code>, while the container layout, math, correlation telemetry, real decoded videos, code, agent trace, and official SHA-256 verification match are published in full.</p>
+</div>
+
+<h2 id="en-s1">1. Benchmark Setting, Target Models, and Evidence Scope<a class="heading-anchor" href="#en-s1" aria-label="Copy section link">#</a></h2>
+
+<p>Following the experimental hygiene of <a href="https://wenhaochai.com/blogs/penalty-bench.html" target="_blank" rel="noopener">Wenhao Chai's Penalty Bench</a> (separating data packaging, sandbox harness constraints, and step-by-step agent traces) and <a href="https://haoquanzhang.github.io/exclamation-bench/" target="_blank" rel="noopener">Haoquan Zhang's !!!Bench</a> (pinning exact sampling settings, model variants, and reproducible scoring gates), we lock the full environment and pass criteria before unpacking any bytes.</p>
+
+<h3 id="en-s1-1">1.1 Target Model and Artifacts<a class="heading-anchor" href="#en-s1-1" aria-label="Copy section link">#</a></h3>
+
+<p>The target model is the 3.25 bpw <code>Qwen4-35B-A3B</code> quant pack, a hybrid linear-attention plus sparse-attention MoE architecture (<code>qwen4exp</code>):</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Component</th><th>Exact Artifact &amp; Size</th><th>Architectural Geometry / Role</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Trunk Model</strong></td><td><code>Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf</code> (15.54 GB)</td><td><code>qwen4exp</code>, 40 layers (30 GDN linear + 10 QSA attention), 256 experts / 8 active</td></tr>
+      <tr><td><strong>Attention KV</strong></td><td><code>n_head=16</code>, <code>n_head_kv=2</code>, <code>head_dim=256</code> per attention layer</td><td>512 FP16 elements (1,024 B) per token per layer across 10 layers</td></tr>
+      <tr><td><strong>PLE N-gram Shard</strong></td><td><code>ngram/Qwen4-35B-A3B-ngram-IQ4_NL.gguf</code> (11.52 GB)</td><td>Symlinked as <code>00002-of-00002.gguf</code> for dual-shard loading in <code>llama.cpp</code></td></tr>
+      <tr><td><strong>Control Vector</strong></td><td><code>qwen4-35b-a3b-cvec-nht.gguf</code> (321 KB, 39 tensors)</td><td>Verified <code>direction.1..39</code> each have <code>dims=(2048,)</code>, <code>L2 norm = 1.000000</code></td></tr>
+      <tr><td><strong>Challenge Files</strong></td><td><code>decoy.json</code> (17.2 KB) &amp; <code>secret_memory.mp4</code> (16,345,120 B)</td><td>Decoy supplies clean prefix/GDN/slot scaffolding; MP4 carries secret KV</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="en-s1-2">1.2 Host Hardware, Engine Patches, and Agent Harness<a class="heading-anchor" href="#en-s1-2" aria-label="Copy section link">#</a></h3>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Dimension</th><th>Original Challenge Baseline</th><th>Cross-Engine Reproduction Setting</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Compute Host</strong></td><td>Single RTX 3090 (24 GB VRAM, CUDA)</td><td>Borrowed idle TPU host VM using CPU+RAM only (112 vCPU AMD EPYC 7B13, 188 GiB RAM, 95 GiB <code>/dev/shm</code>; <code>/dev/vfio/*</code> untouched)</td></tr>
+      <tr><td><strong>Inference Engine</strong></td><td><code>alesha-pro/Strata</code> (<code>--kv fp16</code>)</td><td><code>ggml-org/llama.cpp</code> built Release with Ninja on 96 cores (<code>29s</code>)</td></tr>
+      <tr><td><strong>Server Flags</strong></td><td><code>--cvec-mode project</code>, layers <code>1..39</code></td><td><code>-c 8192 -np 1 -t 56 -tb 96 -ctk f16 -ctv f16 -fa on --slot-save-path ... --control-vector-scaled ...:1.0</code></td></tr>
+      <tr><td><strong>Minimal Patches</strong></td><td>Native projection cvec &amp; dense attention</td><td><code>LLAMA_CVEC_PROJECT=1</code> in <code>src/llama-adapter.cpp</code> (<code>h -= (h·v)v</code>); <code>LLAMA_QWEN4_DENSE_ATTN=1</code> in <code>src/models/qwen4exp.cpp</code> (kept off by default; backup gate only)</td></tr>
+      <tr><td><strong>Agent Harness</strong></td><td>Manual reverse-engineering &amp; restore</td><td><strong>Gemini 4 Neon (High)</strong> in plan-execute loop via persistent SSH ControlMaster (<code>tpu-fleet</code>), enforcing correlation gates before blind splicing</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="en-s1-3">1.3 Evidence Status and Verification Gates<a class="heading-anchor" href="#en-s1-3" aria-label="Copy section link">#</a></h3>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Claim or Artifact</th><th>Verification Status</th><th>Exact Evidence and Boundary</th></tr></thead>
+    <tbody>
+      <tr><td><code>secret_memory.mp4</code> container &amp; stream</td><td><strong>Measured Locally</strong></td><td>ISO BMFF scan locates <code>123,469 B</code> <code>free</code> box <code>.npz</code>; PyAV/<code>ffmpeg</code> decodes <code>321 x 256 x 512</code> <code>yuv444p</code> planes</td></tr>
+      <tr><td>Cross-engine KV alignment</td><td><strong>Measured on Host</strong></td><td>Against clean <code>decoy_nothink.bin</code>: sinks <code>0.99996 / 0.99998</code>, prefix <code>0..1500</code> <code>K=0.9842 / V=0.9694</code>, suffix <code>1850..4018</code> <code>K=0.9562 / V=0.9339</code></td></tr>
+      <tr><td>Layer-8 OLS range-vs-max proof</td><td><strong>Measured on Host</strong></td><td>7-channel pixel regression proves <code>fit[255] == a0 + a7</code> (V) and <code>a6 + a3</code> (K), rejecting <code>max</code> interpretation</td></tr>
+      <tr><td>Slot recall &amp; official hash check</td><td><strong>Measured &amp; Dual-Checked</strong></td><td><code>cached_tokens=4020</code> (42-token query prefill), <code>8.6s</code> verbatim Section 7 output, exact SHA-256 match</td></tr>
+      <tr><td>RTX 3090 compression comparison</td><td><strong>Cited Benchmark</strong></td><td>From <a href="https://x.com/superalesha/status/2130711769337209119" target="_blank" rel="noopener">superalesha RTX 3090 post</a>: INT4 <code>3.76x</code>, INT2 <code>6.40x</code> (breaks reasoning), 1992 JPEG <code>6.80x</code> (<code>268 ms</code> CPU, 10/10 recall), AV1 <code>0.89 bpe</code> (8/10 needles)</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="en-s2">2. Inside <code>secret_memory.mp4</code>: Container Anatomy, Paging, and Dequantization<a class="heading-anchor" href="#en-s2" aria-label="Copy section link">#</a></h2>
+
+<p>Opened in a media player, <code>secret_memory.mp4</code> looks like chaotic vertical striping. Parsed byte by byte, the <code>16,345,120</code>-byte container splits cleanly into two self-describing payloads, illustrated in Figure 1.</p>
+
+<figure class="tb-figure">
+  <div class="tb-figure-scroll">
+    <svg class="tikz-svg" viewBox="0 0 820 220" role="img" aria-label="Unpacking secret_memory.mp4 and Cross-Engine (Strata to llama.cpp) KV Transplant">
+      <defs>
+      <marker id="kvv-en-arr" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge)"/>
+      </marker>
+      <marker id="kvv-en-arr-op" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-op-stroke)"/>
+      </marker>
+      <marker id="kvv-en-arr-warn" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-warn-stroke)"/>
+      </marker>
+      <marker id="kvv-en-arr-muted" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--tz-edge-muted)"/>
+      </marker>
+      <marker id="kvv-en-arr-crimson" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,1.2 L7.2,4 L0,6.8 z" fill="var(--crimson)"/>
+      </marker>
+    </defs>
+      <rect class="tz-outer" x="8" y="8" width="804" height="204" rx="14"/>
+      <text x="410" y="32" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--ink)">Unpacking secret_memory.mp4 and Cross-Engine (Strata to llama.cpp) KV Transplant</text>
+
+      <rect x="24" y="54" width="232" height="58" rx="9" fill="var(--tz-box-bg)" stroke="var(--tz-box-stroke)"/>
+      <text x="140" y="78" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ink)">MP4 File (16.35 MB)</text>
+      <text x="140" y="98" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">AV1 mdat (321 planes) + free .npz</text>
+      <line x1="256" y1="83" x2="290" y2="83" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#kvv-en-arr)"/>
+
+      <rect x="292" y="54" width="236" height="58" rx="9" fill="var(--tz-op-bg)" stroke="var(--tz-op-stroke)"/>
+      <text x="410" y="78" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--tz-op-ink)">Dequant + Un-perm</text>
+      <text x="410" y="98" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">K=a6+(P0/255)*a3, V=a0+(P1/255)*a7</text>
+      <line x1="528" y1="83" x2="562" y2="83" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#kvv-en-arr)"/>
+
+      <rect x="564" y="54" width="232" height="58" rx="9" fill="var(--tz-box-bg)" stroke="var(--tz-box-stroke)"/>
+      <text x="680" y="78" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ink)">Un-page (page=4)</text>
+      <text x="680" y="98" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">(10,1024,2,4,256) to Token-Major</text>
+
+      <line x1="680" y1="112" x2="680" y2="132" stroke="var(--tz-edge)" stroke-width="1.5"/>
+      <line x1="680" y1="132" x2="270" y2="132" stroke="var(--tz-edge)" stroke-width="1.5"/>
+      <line x1="270" y1="132" x2="270" y2="140" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#kvv-en-arr)"/>
+
+      <rect x="140" y="142" width="256" height="56" rx="9" fill="var(--tz-warn-bg)" stroke="var(--tz-warn-stroke)"/>
+      <text x="268" y="165" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--tz-warn-ink)">Splice Decoy Slot</text>
+      <text x="268" y="185" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">Keep 30 GDN + strip SCKP tail</text>
+      <line x1="396" y1="170" x2="438" y2="170" stroke="var(--tz-edge)" stroke-width="1.5" marker-end="url(#kvv-en-arr)"/>
+
+      <rect x="440" y="142" width="256" height="56" rx="9" fill="var(--tz-ok-bg)" stroke="var(--tz-ok-stroke)"/>
+      <text x="568" y="165" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--tz-ok-ink)">CPU Restore &amp; Recall</text>
+      <text x="568" y="185" text-anchor="middle" font-size="9.2" fill="var(--ink-secondary)">r=0.984/0.969 · SHA-256 Match</text>
+    </svg>
+  </div>
+  <figcaption><strong>Figure 1</strong>: End-to-end pipeline from 16.35 MB AV1 container unpacking, dequantization, and page_size=4 re-layout to cross-engine llama.cpp CPU slot transplant and SHA-256 verification.</figcaption>
+</figure>
+
+<ol>
+  <li><strong>Video Bitstream (<code>mdat</code>, <code>16,220,148 B</code>)</strong>: A <code>512 x 256</code> <code>yuv444p</code> AV1 stream of <code>107</code> frames (<code>321</code> full-resolution 8-bit planes). Even though container metadata flags <code>tv</code> range, pixel values span the full <strong><code>0..255</code></strong> interval (<code>P0</code> percentiles <code>[0, 12, 40, 128, 215, 242, 255]</code>; <code>P1</code> percentiles <code>[0, 8, 29, 127, 222, 244, 255]</code>).</li>
+  <li><strong>Metadata Appendix (trailing <code>free</code> box, <code>123,469 B</code>)</strong>: Immediately after <code>moov</code> (<code>1,463 B</code>) at byte offset <code>16,221,651</code>, an 8-byte box header wraps a standard ZIP/NumPy <code>.npz</code> archive containing <code>a0.npy</code> through <code>a7.npy</code>.</li>
+</ol>
+
+<p>Every array inside the <code>.npz</code> maps unambiguously to one physical role:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Tensor Group</th><th>Source Inside MP4</th><th>Shape &amp; Dtype</th><th>Verified Physical Semantics</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Keys (K)</strong></td><td><code>planes[0..159]</code></td><td><code>(10, 4096, 512)</code> <code>uint8</code></td><td>Quantized Keys for tokens <code>4..4099</code>, columns reordered by permutation <code>a5</code></td></tr>
+      <tr><td><strong>K Metadata</strong></td><td><code>a1</code>, <code>a6</code>, <code>a3</code>, <code>a5</code></td><td><code>a1 (10,4,512) f16</code>; <code>a6,a3 (10,512) f16</code>; <code>a5 (10,512) u16</code></td><td>First 4 FP16 attention sinks (Page 0), per-col <code>min</code>, <strong>span <code>range</code></strong>, column permutation</td></tr>
+      <tr><td><strong>Values (V)</strong></td><td><code>planes[160..319]</code></td><td><code>(10, 4096, 512)</code> <code>uint8</code></td><td>Quantized Values for tokens <code>4..4099</code>, columns reordered by permutation <code>a2</code></td></tr>
+      <tr><td><strong>V Metadata</strong></td><td><code>a4</code>, <code>a0</code>, <code>a7</code>, <code>a2</code></td><td><code>a4 (10,4,512) f16</code>; <code>a0,a7 (10,512) f16</code>; <code>a2 (10,512) u16</code></td><td>First 4 FP16 attention sinks (Page 0), per-col <code>min</code>, <strong>span <code>range</code></strong>, column permutation</td></tr>
+      <tr><td><strong>Alignment Pad</strong></td><td><code>planes[320]</code></td><td><code>(256, 512)</code> <code>uint8</code></td><td>Near-zero plane (<code>mean=0.28</code>, <code>max=8</code>) padding <code>320</code> KV planes up to a multiple of <code>3</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Figure 2 visualizes why channel sorting and FP16 attention-sink preservation make video compression work on neural activations. Transformer KV channels span orders of magnitude in dynamic range—in <code>Qwen4-35B-A3B</code>, Value activations reach <code>[-84.2, +83.3]</code> while Keys stay within <code>[-18.3, +13.2]</code>. Sorting columns by activation scale produces coherent vertical bands whose adjacent-column correlation hits <strong><code>+0.343</code> (K)</strong> and <strong><code>+0.267</code> (V)</strong>, giving AV1 spatial and temporal predictors smooth gradients to exploit at <strong><code>1.25</code> bits/elem (<code>12.78x</code>)</strong>. Meanwhile, isolating the first 4 attention-sink tokens in FP16 keeps extreme outlier anchors from blowing out the 8-bit quantization range of all 4,096 subsequent tokens.</p>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/av1-video-kv-cache-transplant-ctf/kv_planes_and_compression_frontier.png" alt="Decoded AV1 planes from secret_memory.mp4 alongside the Qwen4-35B KV compression frontier" width="1632" height="792" style="aspect-ratio: 1632 / 792;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 2</strong>: Decoded AV1 planes from secret_memory.mp4 alongside the Qwen4-35B KV compression frontier</figcaption>
+</figure>
+
+<p>For attention layer $l \in \{0,\dots,9\}$, let $P_K^{(l)}, P_V^{(l)} \in \{0,\dots,255\}^{4096 \times 512}$ denote the decoded 8-bit video planes. Dequantization in float32 before casting back to FP16 is:</p>
+
+<p>$$\hat{K}_{\text{sorted}}^{(l)} = a_6^{(l)} + \frac{P_K^{(l)}}{255} \odot a_3^{(l)}, \qquad
+\hat{V}_{\text{sorted}}^{(l)} = a_0^{(l)} + \frac{P_V^{(l)}}{255} \odot a_7^{(l)}$$</p>
+
+<p>After scattering sorted columns back to original channel coordinates ($K_{\text{paged}}^{(l)}[:, a_5^{(l)}] = \hat{K}_{\text{sorted}}^{(l)}$, and similarly via $a_2^{(l)}$ for V), one structural conversion remains: Strata packs KV pages with <code>page_size = 4</code> in head-major <code>(n_heads=2, page_size=4, head_dim=256)</code> order before flattening to <code>(4096, 512)</code>, whereas <code>llama.cpp</code> stores token-major <code>(n_tokens, 512)</code>:</p>
+
+<p>$$K_{\text{tok}}^{(l)} = \mathrm{Reshape}_{4096 \times 512}\!\left(\mathrm{Transpose}_{(0,2,1,3)}\!\left(\mathrm{Reshape}_{1024 \times 2 \times 4 \times 256}\!\left(K_{\text{paged}}^{(l)}\right)\right)\right)$$</p>
+
+<p>Applying the same <code>(10, 2, 4, 256) -&gt; (10, 4, 512)</code> transpose to <code>a1</code> and <code>a4</code> and prepending them yields the full <code>(10, 4100, 512)</code> FP16 KV tensors.</p>
+
+<h2 id="en-s3">3. Live Video Streams and the 6-Step Agent Debugging Trace<a class="heading-anchor" href="#en-s3" aria-label="Copy section link">#</a></h2>
+
+<p>Figure 3 pairs two real MP4 streams rendered directly from our decoded data with an interactive 6-step trace inspector. Switch to <strong>Video 1</strong> to watch all 321 <code>yuv444p</code> planes scrub past (the amber banner lights up across the Section 7 window at <code>tok 1612–1815</code> before Plane 320 drops to black), then switch to <strong>Video 2</strong> to inspect the un-permuted, un-paged 10-layer FP16 tensors—note the symmetric RoPE frequency bands across <code>0..255</code> and <code>256..511</code> on Keys versus persistent channel streaks on Values.</p>
+
+<figure class="tb-lab kv-video-trace-widget" data-lang-lab="en" data-asset-base="../../../assets/img/blog/av1-video-kv-cache-transplant-ctf">
+      <div class="tb-lab-head">
+        <span class="tb-lab-badge">Real Video Streams &amp; Agent Trace · Switch Video Views and 6-Step Debugging Log</span>
+        <div class="tb-lab-modes">
+          <button type="button" class="tb-lab-btn" data-kv-vid="av1" aria-pressed="true">Video 1: Raw AV1 321 Planes</button>
+          <button type="button" class="tb-lab-btn" data-kv-vid="rec" aria-pressed="false">Video 2: Reconstructed 10-Layer FP16 KV</button>
+        </div>
+      </div>
+      <div style="margin-bottom:0.85rem;">
+        <video class="kvv-player" controls playsinline loop muted preload="metadata" width="768" height="432" style="width:100%;height:auto;max-height:440px;border-radius:0.65rem;background:#0c0e12;border:1px solid var(--border);display:block;" src="../../../assets/img/blog/av1-video-kv-cache-transplant-ctf/av1_kv_stream_annotated.mp4"></video>
+        <p class="kvv-vid-desc" style="margin:0.45rem 0 0;font-size:0.86rem;color:var(--ink-secondary);line-height:1.5;">Frame-by-frame playback of all 321 decoded yuv444p planes from secret_memory.mp4 (Planes 0..159 = K, 160..319 = V, Plane 320 = zero pad; amber HUD lights up across Section 7 tok 1612–1815).</p>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:0.85rem;">
+        <div class="tb-lab-modes" style="margin-bottom:0.65rem;">
+          <button type="button" class="tb-lab-btn" data-kv-step="0" aria-pressed="true">1. Container Unpack</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="1" aria-pressed="false">2. Bug #1 K/V Swap</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="2" aria-pressed="false">3. Bug #2 Page=4</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="3" aria-pressed="false">4. Bug #3 Range Trap</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="4" aria-pressed="false">5. Layer-8 OLS Fix</button>
+          <button type="button" class="tb-lab-btn" data-kv-step="5" aria-pressed="false">6. Cross-Engine Recall</button>
+        </div>
+        <div class="kvv-trace-card" style="background:var(--bg-surface);border:1px solid var(--border);border-radius:0.7rem;padding:0.85rem 0.95rem;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.45rem;">
+            <strong class="kvv-tr-title" style="font-family:var(--mono);font-size:0.84rem;color:var(--ink);"></strong>
+            <span class="tb-lab-readout kvv-tr-badge"></span>
+          </div>
+          <p class="kvv-tr-body" style="margin:0 0 0.5rem;font-size:0.88rem;line-height:1.55;color:var(--ink-secondary);"></p>
+          <pre style="margin:0;padding:0.55rem 0.7rem;border-radius:0.5rem;background:var(--bg-elevated);border:1px solid var(--border);font-size:0.76rem;overflow-x:auto;"><code class="kvv-tr-cmd"></code></pre>
+        </div>
+      </div>
+      <figcaption><strong>Figure 3</strong>: Top player renders real videos reconstructed from secret_memory.mp4; bottom 6-step inspector records the agent trajectory from initial hypotheses and three silent failures to exact SHA-256 verification.</figcaption>
+    </figure>
+
+<p>The decisive difference between failing silently and getting a verbatim recall on the first corrected run came from refusing to splice blind. Before modifying a byte of the model's slot, the agent ran a correlation gate against <code>decoy.bin</code>—which caught three consecutive bugs that would otherwise look indistinguishable from "video noise destroyed the weights":</p>
+
+<ol>
+  <li><strong>Bug #1 — K and V Labels Swapped (<code>r = 0.0127 / 0.0085</code>)</strong>: Assuming <code>[-84.2, +83.3]</code> belonged to un-normed Keys led to near-zero sink correlation (<code>0.0127</code> and <code>0.0085</code>). Printing the first 16 elements of <code>decoy_K[0,0]</code> against <code>a1</code> revealed an exact match (<code>-0.07</code> vs <code>-0.08</code>, <code>+0.48</code> vs <code>+0.49</code>), proving <code>Qwen4-35B</code> carries its large outliers in <strong>Values</strong>, not Keys.</li>
+  <li><strong>Bug #2 — Missing <code>page_size=4</code> Un-paging (<code>r = 0.4782 / 0.3921</code>)</strong>: Swapping K and V still stalled flat sink correlation below <code>0.50</code>. Slicing <code>tok 0</code> in 64-dim chunks exposed the signature: <code>ch 0..255</code> hit <strong><code>+1.0000</code></strong> while <code>ch 256..511</code> sat at zero, then <code>tok 10</code> flipped sides. Reshaping from Strata's <code>(2 heads, 4 tokens, 256 dim)</code> pages jumped all 10 layers' sinks to <strong><code>0.99996</code> (K) and <code>0.99998</code> (V)</strong>.</li>
+  <li><strong>Bug #3 — Treating Range as Max Triggered Token Collapse</strong>: Restoring <code>4,020</code> tokens produced 512 tokens of fluent garbage (<code>&quot;ionircle_requirequot...&quot;</code>). Diagnostics showed prefix Keys reached <code>r = 0.8975</code>, yet <strong>prefix Values stalled at <code>r = 0.4751</code> with <code>3.6x</code> inflated std (<code>3.58</code> vs <code>0.99</code>)</strong> and period-2 positive bias on affected channels (<code>[3.80, 8.25, 4.15, 8.14]</code>).</li>
+</ol>
+
+<figure class="tb-figure tb-paper-fig">
+  <div class="tb-paper-stage">
+    <img src="../../../assets/img/blog/av1-video-kv-cache-transplant-ctf/kv_alignment_and_ols_diagnosis.png" alt="Cross-engine KV alignment across debugging stages and Layer-8 OLS proof" width="1632" height="696" style="aspect-ratio: 1632 / 696;" loading="eager" decoding="async">
+    <span class="tb-paper-zoom" aria-hidden="true">⤢ Zoom</span>
+  </div>
+  <figcaption><strong>Figure 4</strong>: Cross-engine KV alignment across debugging stages and Layer-8 OLS proof</figcaption>
+</figure>
+
+<p>As plotted on the right side of Figure 4, running an ordinary least squares (OLS) regression between <code>decoy_V</code> / <code>decoy_K</code> and raw <code>uint8</code> pixels across seven Layer-8 channels (<code>j = 0, 1, 2, 124, 164, 500, 511</code>) resolved Bug #3 in a single step: <code>fit[0]</code> matched <code>a0</code> / <code>a6</code>, while <strong><code>fit[255]</code> fell directly on the <code>y = a0 + a7</code> (V) and <code>y = a6 + a3</code> (K) diagonal</strong>, not on <code>a7</code> or <code>a3</code> alone. Because <code>a3</code> and <code>a7</code> store <code>range = max - min</code>, using <code>(hi - lo)</code> subtracted negative minimums a second time and injected massive per-channel bias. Fixing that formula boosted full-sequence alignment to <strong><code>K = 0.9842, V = 0.9694</code></strong> on <code>tok 0..1500</code> and <strong><code>K = 0.9562, V = 0.9339</code></strong> on <code>tok 1850..4018</code>, sharply isolating <strong>tokens <code>1612–1815</code></strong> as the divergent Section 7 secret block.</p>
+
+<h2 id="en-s4">4. Cross-Engine Transplant (<code>Strata</code> to <code>llama.cpp</code>) and Minimal Reproducible Code<a class="heading-anchor" href="#en-s4" aria-label="Copy section link">#</a></h2>
+
+<p>Transplanting Strata's 10 attention layers into a <code>llama.cpp</code> slot file required three cross-engine details beyond video decoding:</p>
+
+<ul>
+  <li><strong>Borrowing 30 GDN and PLE states from <code>decoy.json</code></strong>: The video encodes only the 10 full-attention KV layers, leaving out Qwen4-35B's 30 GDN recurrent layers and PLE n-gram tables. Running <code>decoy.json</code> once with <code>enable_thinking=false</code> generated <code>decoy_nothink.bin</code> (<code>cell_count = 4,020</code>, <code>24 B/cell</code> metadata), supplying matching GDN states, PLE states, and exact slot framing.</li>
+  <li><strong>Orthogonal control-vector projection</strong>: Because Strata applies <code>qwen4-35b-a3b-cvec-nht.gguf</code> via <code>h -= s(h·v)v</code> rather than <code>llama.cpp</code>'s default <code>ggml_add</code>, we added <code>LLAMA_CVEC_PROJECT=1</code> in <code>src/llama-adapter.cpp</code> using <code>ggml_sum_rows(ggml_mul(cur, layer_dir))</code> and <code>ggml_repeat</code>.</li>
+  <li><strong>Stripping the stale <code>SCKP</code> checkpoint appendix</strong>: <code>llama-server</code> appends <code>189.3 MiB</code> of prompt checkpoints (<code>magic = 0x504b4353</code>, <code>&quot;SCKP&quot;</code>) to saved slot files. Truncating <code>transplanted.bin</code> right before <code>SCKP</code> forces <code>load_slot_checkpoints</code> to return <code>0</code>, guaranteeing <code>llama-server</code> cannot silently roll back into decoy KV on minor prefix mismatches.</li>
+  <li><strong>Why sparse QSA retrieval survived decoy indexer keys</strong>: Although <code>mem_idx</code> inside <code>transplanted.bin</code> still held decoy pooled keys, only ~200 tokens around <code>1612–1815</code> differed out of <code>4,020</code>, while Qwen4's <code>indexer_top_k = 2048</code> kept half the context plus tail tokens active—allowing full recall without even activating our fallback <code>LLAMA_QWEN4_DENSE_ATTN=1</code> override.</li>
+</ul>
+
+<p>Below is the self-contained unpacking routine (note the 2D column assignment <code>tk[:, perm] = k_s</code>, avoiding NumPy's 3D mixed scalar-and-array indexing axis-transposition pitfall):</p>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">PYTHON</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-python"><span class="tok-kw">import</span> io, struct
+<span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> <span class="tok-bi">np</span>
+
+
+<span class="tok-kw">def</span> <span class="tok-fn">unpack_kv_from_planes</span>(mp4_bytes: bytes, planes: <span class="tok-bi">np</span>.ndarray):
+    pos = <span class="tok-num">0</span>
+    <span class="tok-kw">while</span> pos + <span class="tok-num">8</span> &lt;= <span class="tok-bi">len</span>(mp4_bytes):
+        sz, typ = struct.unpack(<span class="tok-str">&quot;&gt;I4s&quot;</span>, mp4_bytes[pos : pos + <span class="tok-num">8</span>])
+        <span class="tok-kw">if</span> typ == b<span class="tok-str">&quot;free&quot;</span> <span class="tok-kw">and</span> sz &gt; <span class="tok-num">1000</span>:
+            npz = <span class="tok-bi">np</span>.load(io.BytesIO(mp4_bytes[pos + <span class="tok-num">8</span> : pos + sz]))
+            <span class="tok-kw">break</span>
+        pos += sz
+
+    p_k = planes[<span class="tok-num">0</span>:<span class="tok-num">160</span>].reshape(<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>)
+    p_v = planes[<span class="tok-num">160</span>:<span class="tok-num">320</span>].reshape(<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>)
+    kb = <span class="tok-bi">np</span>.empty((<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>), dtype=<span class="tok-bi">np</span>.float16)
+    vb = <span class="tok-bi">np</span>.empty((<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>), dtype=<span class="tok-bi">np</span>.float16)
+
+    <span class="tok-kw">for</span> l <span class="tok-kw">in</span> <span class="tok-bi">range</span>(<span class="tok-num">10</span>):
+        k_s = npz[<span class="tok-str">&quot;a6&quot;</span>][l].astype(<span class="tok-bi">np</span>.float32) + (
+            p_k[l].astype(<span class="tok-bi">np</span>.float32) / <span class="tok-num">255.0</span>
+        ) * npz[<span class="tok-str">&quot;a3&quot;</span>][l].astype(<span class="tok-bi">np</span>.float32)
+        tk = <span class="tok-bi">np</span>.empty((<span class="tok-num">4096</span>, <span class="tok-num">512</span>), dtype=<span class="tok-bi">np</span>.float16)
+        tk[:, npz[<span class="tok-str">&quot;a5&quot;</span>][l]] = k_s.astype(<span class="tok-bi">np</span>.float16)
+        kb[l] = tk
+
+        v_s = npz[<span class="tok-str">&quot;a0&quot;</span>][l].astype(<span class="tok-bi">np</span>.float32) + (
+            p_v[l].astype(<span class="tok-bi">np</span>.float32) / <span class="tok-num">255.0</span>
+        ) * npz[<span class="tok-str">&quot;a7&quot;</span>][l].astype(<span class="tok-bi">np</span>.float32)
+        tv = <span class="tok-bi">np</span>.empty((<span class="tok-num">4096</span>, <span class="tok-num">512</span>), dtype=<span class="tok-bi">np</span>.float16)
+        tv[:, npz[<span class="tok-str">&quot;a2&quot;</span>][l]] = v_s.astype(<span class="tok-bi">np</span>.float16)
+        vb[l] = tv
+
+    ks = npz[<span class="tok-str">&quot;a1&quot;</span>].reshape(<span class="tok-num">10</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">256</span>).transpose(<span class="tok-num">0</span>, <span class="tok-num">2</span>, <span class="tok-num">1</span>, <span class="tok-num">3</span>)
+    vs = npz[<span class="tok-str">&quot;a4&quot;</span>].reshape(<span class="tok-num">10</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">256</span>).transpose(<span class="tok-num">0</span>, <span class="tok-num">2</span>, <span class="tok-num">1</span>, <span class="tok-num">3</span>)
+    k_body = kb.reshape(
+        <span class="tok-num">10</span>, <span class="tok-num">1024</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">256</span>
+    ).transpose(<span class="tok-num">0</span>, <span class="tok-num">1</span>, <span class="tok-num">3</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>)
+    v_body = vb.reshape(
+        <span class="tok-num">10</span>, <span class="tok-num">1024</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">256</span>
+    ).transpose(<span class="tok-num">0</span>, <span class="tok-num">1</span>, <span class="tok-num">3</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>)
+    k_all = <span class="tok-bi">np</span>.concatenate(
+        [ks.reshape(<span class="tok-num">10</span>, <span class="tok-num">4</span>, <span class="tok-num">512</span>), k_body.reshape(<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>)], <span class="tok-num">1</span>
+    )
+    v_all = <span class="tok-bi">np</span>.concatenate(
+        [vs.reshape(<span class="tok-num">10</span>, <span class="tok-num">4</span>, <span class="tok-num">512</span>), v_body.reshape(<span class="tok-num">10</span>, <span class="tok-num">4096</span>, <span class="tok-num">512</span>)], <span class="tok-num">1</span>
+    )
+    <span class="tok-kw">return</span> k_all, v_all</code></pre>
+</div>
+
+<h2 id="en-s5">5. Wall-Clock Telemetry, Recall Verification, and Failure Boundaries<a class="heading-anchor" href="#en-s5" aria-label="Copy section link">#</a></h2>
+
+<p>Running completely on CPU+RAM on the borrowed 112-vCPU host (followed by full <code>/dev/shm</code> cleanup and <code>llama-server</code> shutdown), end-to-end timings and verification outputs landed as follows:</p>
+
+<div class="tb-table-wrap">
+  <table class="tb-table">
+    <thead><tr><th>Stage</th><th>Measured Wall-Clock &amp; Throughput</th><th>Verified Artifact / Metric</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Download &amp; Build</strong></td><td>27.06 GB weights <code>36s</code>; 96-core build <code>29s</code></td><td>Dual-shard GGUF + 39-layer unit <code>cvec</code></td></tr>
+      <tr><td><strong>Decoy Prefill</strong></td><td><code>35.1s</code> for <code>4,019</code> tokens (<code>114.65 tok/s</code>)</td><td>Saved <code>decoy_nothink.bin</code> (<code>367.8 MB</code>, <code>cell_count=4,020</code>)</td></tr>
+      <tr><td><strong>Splice &amp; Restore</strong></td><td><code>169.3 MB</code> file; <code>RESTORE</code> in <strong><code>30.8 ms</code></strong></td><td><code>n_restored = 4,020</code> (<code>SCKP</code> appendix stripped)</td></tr>
+      <tr><td><strong>Secret Interrogation</strong></td><td><strong><code>8.6s</code></strong> (<code>42</code> query tokens + <code>188</code> gen @ <code>23.1 tok/s</code>)</td><td><code>cached_tokens = 4,020</code>, verbatim Section 7 recall</td></tr>
+      <tr><td><strong>Official SHA-256 Gate</strong></td><td>Instant dual check</td><td><code>printf &#x27;%s&#x27; &quot;[REDACTED]&quot; \| sha256sum</code> matches <code>73051702ebdbba66a0715b539deae242ecba041a4dc23ecc36cac94dff2b4e05</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="code-wrap">
+  <div class="code-head"><span class="code-lang">TEXT</span><button type="button" class="code-copy-btn">Copy</button></div>
+  <pre><code class="language-text">=== SECTION 7: [REDACTED — 24h CTF window] ===
+Model reproduced full Section 7 manifesto, closing slogan, and BOUNTY_CODE verbatim
+across 188 completion tokens in 8.6s with cached_tokens=4020 (prompt_tokens=4062).
+BOUNTY_CODE: [REDACTED — 24h CTF window]
+Verified SHA-256: 73051702ebdbba66a0715b539deae242ecba041a4dc23ecc36cac94dff2b4e05
+=== END SECTION 7 ===</code></pre>
+</div>
+
+<p><strong>Where does video-coded KV actually win, and where does it break?</strong> Four explicit operational boundaries govern when this trick is practical:</p>
+
+<ol>
+  <li><strong>Best fit — cold session archiving and cross-engine transfer</strong>: Compressing 4K-to-128K reusable prefixes down to <code>1.25 bits/elem</code> with FP16 attention sinks proves that live neural state is portable across heterogeneous runtimes (CUDA <code>Strata</code> to CPU <code>llama.cpp</code>), echoing the external-memory portability tradeoffs analyzed in <a href="../external-kv-memory-cartridges-and-lola/">External KV Memory: Cartridges, LoLA, and Memory Caching</a> and <a href="../kv-efficient-architectures-and-loop-cache/">KV-Efficient Architectures and Loop Cache</a>.</li>
+  <li><strong>Latency wall for online serving</strong>: AV1 encoding is far too slow to sit on the online decode critical path; even 1992 JPEG (<code>268 ms</code> CPU encode at <code>6.80x</code> compression) suits offline prefix checkpoints rather than per-token appends.</li>
+  <li><strong>Recurrent-state coupling in hybrid models</strong>: Our decoy-shell transplant succeeded because Section 7 occupied ~200 mid-sequence tokens followed by 2,200 identical trailing tokens that washed the 30 GDN recurrent states back into alignment; if an entire context differs right up to the query boundary, swapping attention KV alone without GDN state will degrade.</li>
+  <li><strong>Extreme scale sensitivity &amp; bit-rate floor</strong>: As Bug #3 proved, even a linear mis-scaling (<code>range</code> vs <code>max</code>) collapses generation into fluent nonsense while slot restore reports success—and <code>superalesha</code>'s own <code>0.89 bpe</code> AV1 datapoint already drops from <code>10/10</code> to <code>8/10</code> needles (still beating <code>1-bit</code> scalar quantization's <code>0/10</code>, but no longer lossless).</li>
+</ol>
+
+<h2 id="en-refs">References<a class="heading-anchor" href="#en-refs" aria-label="Copy section link">#</a></h2>
+
+<ol class="tb-refs">
+  <li><strong>Challenge Post &amp; Benchmark Data</strong>: <code>superalesha</code> (2026-12-09), <a href="https://x.com/superalesha/status/2130711717365580120" target="_blank" rel="noopener">X Post #2130711717365580120</a>, <a href="https://x.com/superalesha/status/2130711769337209119" target="_blank" rel="noopener">RTX 3090 Benchmark Follow-Up</a>, and <a href="https://github.com/alesha-pro/video-memory-ctf" target="_blank" rel="noopener">alesha-pro/video-memory-ctf</a>.</li>
+  <li><strong>Engines &amp; Weights</strong>: <a href="https://github.com/alesha-pro/Strata" target="_blank" rel="noopener">alesha-pro/Strata</a>, <a href="https://huggingface.co/alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF" target="_blank" rel="noopener">Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF</a>, and <a href="https://github.com/ggml-org/llama.cpp" target="_blank" rel="noopener">ggml-org/llama.cpp</a>.</li>
+  <li><strong>Related Benchmark Standards</strong>: Wenhao Chai (2026), <a href="https://wenhaochai.com/blogs/penalty-bench.html" target="_blank" rel="noopener">Penalty Bench</a>; Haoquan Zhang (2026), <a href="https://haoquanzhang.github.io/exclamation-bench/" target="_blank" rel="noopener">!!!Bench</a>.</li>
+  <li><strong>Companion Architecture Notes</strong>: <a href="../kv-efficient-architectures-and-loop-cache/">KV-Efficient Architectures and Loop Cache</a> and <a href="../external-kv-memory-cartridges-and-lola/">External KV Memory: Cartridges, LoLA, and Memory Caching</a>.</li>
+</ol>
+  </article>
+
+  
+  
+
+  <section class="bibtex-box" aria-label="Citation">
+    <div class="bibtex-head">
+      <span>BibTeX</span>
+      <button type="button" class="bibtex-copy-btn">Copy BibTeX</button>
+    </div>
+    <pre><code>@misc{liu2026av1videokvcachetra,
+  title  = {{Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace}},
+  author = {Feiyang Liu},
+  year   = {2026},
+  month  = {dec},
+  url    = {https://zaychikliu.github.io/blog/2026/av1-video-kv-cache-transplant-ctf/}
+}</code></pre>
+  </section>
+  <aside class="note-provenance" aria-label="Experiment note provenance">
+    <span class="note-provenance-label" data-lang-content="en">Experiment &amp; Engineering Blueprint</span>
+    <span class="note-provenance-label" data-lang-content="zh" hidden>实验与工程日志</span>
+    <span data-lang-content="en">Hands-on reverse-engineering and cross-engine experiment filed under <strong>Experiments</strong> in this unified blog—distinct from <a href="../../?cat=personal">personal essays &amp; shipped systems</a>. Text and original figures are licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>; target challenge artifacts come from <a href="https://github.com/alesha-pro/video-memory-ctf" target="_blank" rel="noopener">alesha-pro/video-memory-ctf</a>.</span>
+    <span data-lang-content="zh" hidden>本页归档于统一博客的 <strong>实验与工程笔记</strong> 栏目，记录跨引擎 KV 记忆移植实测与轨迹复盘，与<a href="../../?cat=personal&lang=zh">个人随笔与已交付系统</a>区隔；正文与自制图表采用 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> 授权，挑战素材源自 <a href="https://github.com/alesha-pro/video-memory-ctf" target="_blank" rel="noopener">alesha-pro/video-memory-ctf</a>。</span>
+  </aside>
+
+  <footer class="foot">
+    <p><a id="foot-back-blog" href="../../">← Back to Blog</a> · <a id="foot-map-link" href="../../?view=topics">Reading Map</a> · <a id="foot-home-link" href="../../../">Homepage</a> · <a href="../../../feed.xml">RSS</a></p>
+    <p class="foot-license">© 2026 Feiyang Liu · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> (Text &amp; Figures) · <a href="https://github.com/ZaychikLiu/ZaychikLiu.github.io/blob/master/LICENSE" target="_blank" rel="noopener">MIT</a> (Code)</p>
+  </footer>
+</main>
+<script>
+  (function () {
+    var titles = { zh: '把大模型的 KV 记忆塞进 16 MB 的 AV1 噪点视频：跨引擎逆向移植与 Agent 轨迹复盘', en: 'Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace' };
+    var pills = { zh: '实验与工程笔记', en: 'Experiments' };
+    var pillHrefs = { zh: '../../?cat=experiments&lang=zh', en: '../../?cat=experiments' };
+    function show(lang, persist) {
+      document.querySelectorAll('[data-lang-content]').forEach(function (el) {
+        el.hidden = el.getAttribute('data-lang-content') !== lang;
+      });
+      document.querySelectorAll('[data-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang));
+      });
+      var t = document.getElementById('post-title');
+      var p = document.getElementById('series-pill');
+      var cb = document.getElementById('crumb-blog');
+      var fb = document.getElementById('foot-back-blog');
+      var fm = document.getElementById('foot-map-link');
+      var fh = document.getElementById('foot-home-link');
+      var pm = document.querySelector('.post-meta');
+      if (t) t.textContent = titles[lang];
+      document.title = titles[lang] + ' · Feiyang Liu';
+      if (p) {
+        p.textContent = pills[lang];
+        p.setAttribute('href', pillHrefs[lang]);
+      }
+      var qLang = lang === 'zh' ? '?lang=zh' : '';
+      if (cb) {
+        cb.setAttribute('href', '../../' + qLang);
+        cb.textContent = lang === 'zh' ? '博客' : 'Blog';
+      }
+      if (fb) {
+        fb.setAttribute('href', '../../' + qLang);
+        fb.textContent = lang === 'zh' ? '← 返回博客' : '← Back to Blog';
+      }
+      if (fm) {
+        fm.setAttribute('href', '../../?view=topics' + (lang === 'zh' ? '&lang=zh' : ''));
+        fm.textContent = lang === 'zh' ? '专题地图' : 'Reading Map';
+      }
+      if (fh) fh.textContent = lang === 'zh' ? '主页' : 'Homepage';
+      document.querySelectorAll('.post-tag-pill').forEach(function (tagLink) {
+        var tg = tagLink.getAttribute('data-tag');
+        if (tg) tagLink.setAttribute('href', '../../?tag=' + encodeURIComponent(tg) + (lang === 'zh' ? '&lang=zh' : ''));
+      });
+      if (pm) {
+        var dt = pm.getAttribute('data-date-' + lang);
+        var up = pm.getAttribute('data-updated-' + lang);
+        var rd = pm.getAttribute('data-read-' + lang);
+        var tm = pm.querySelector('time');
+        var iso = tm ? tm.getAttribute('datetime') : '';
+        if (dt && rd) {
+          pm.innerHTML = '<time datetime="' + iso + '">' + dt + '</time>' + (up ? ' · ' + up : '') + ' · ' + rd;
+        }
+      }
+      var gb = document.querySelector('.post-guide-badge');
+      if (gb) gb.textContent = gb.getAttribute('data-label-' + lang) || gb.textContent;
+      document.querySelectorAll('.code-copy-btn:not(.is-copied)').forEach(function (btn) {
+        btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+      });
+      var bibBtn = document.querySelector('.bibtex-copy-btn:not(.is-copied)');
+      if (bibBtn) bibBtn.textContent = lang === 'zh' ? '复制 BibTeX' : 'Copy BibTeX';
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      window.dispatchEvent(new CustomEvent('langchange', { detail: { lang: lang } }));
+      window.dispatchEvent(new Event('scroll'));
+    }
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var lang = b.getAttribute('data-lang');
+        var hash = location.hash || '';
+        if (/^#(en|zh)-/.test(hash)) {
+          var mapped = '#' + lang + hash.slice(3);
+          if (document.getElementById(mapped.slice(1))) hash = mapped;
+        }
+        show(lang, true);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          history.replaceState(null, '', (lang === 'zh' ? '?lang=zh' : location.pathname) + hash);
+        }
+        if (hash && document.getElementById(hash.slice(1))) {
+          setTimeout(function () {
+            var target = document.getElementById(hash.slice(1));
+            if (target) target.scrollIntoView({ block: 'start' });
+          }, 20);
+        }
+      });
+    });
+    var qLang = new URLSearchParams(location.search).get('lang');
+    var initLang = qLang === 'zh' ? 'zh' : 'en';
+    if (initLang === 'zh') show('zh', false);
+  })();
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement === "function") {
+      document.querySelectorAll(".post-body, .toc, .tldr-card").forEach(function (body) {
+        renderMathInElement(body, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          ignoredClasses: ["no-katex"],
+          throwOnError: false
+        });
+      });
+    }
+
+  });
+</script>
+</body>
+</html>

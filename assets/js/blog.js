@@ -1766,8 +1766,8 @@
       {
           "slug": "spectrogram-image-edit-vs-dsp-audio-bench",
           "series": "experiments",
-          "zh": "把音频画成图给生图模型 P 图：频谱图像编辑与纯代码 DSP 的实测对比",
-          "en": "Editing Audio by Painting Spectrograms: A Controlled Benchmark Against Pure Python DSP",
+          "zh": "把音频画成图给生图模型 P 图，频谱编辑、专用模型与多模态 LLM 的隔离实测",
+          "en": "Editing Audio by Painting Spectrograms: Image Diffusion, Dedicated Models, and Multimodal LLMs",
           "topics": [
               "Evaluation & Data"
           ],
@@ -1775,6 +1775,23 @@
               "Multimodal",
               "Audio Editing",
               "Spectrogram",
+              "Benchmark"
+          ]
+      },
+      {
+          "slug": "av1-video-kv-cache-transplant-ctf",
+          "series": "experiments",
+          "zh": "把大模型的 KV 记忆塞进 16 MB 的 AV1 噪点视频：跨引擎逆向移植与 Agent 轨迹复盘",
+          "en": "Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace",
+          "topics": [
+              "KV Cache",
+              "External Memory",
+              "Inference Systems"
+          ],
+          "tags": [
+              "KV Cache",
+              "AV1",
+              "llama.cpp",
               "Benchmark"
           ]
       }
