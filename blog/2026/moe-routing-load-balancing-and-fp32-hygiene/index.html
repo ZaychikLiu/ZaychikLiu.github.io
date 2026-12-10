@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark light">
   <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t);if(localStorage.getItem("blog-toc-collapsed-v2")!=="0")document.documentElement.classList.add("toc-collapsed");if(localStorage.getItem("blog-doc-nav-collapsed-v2")!=="0")document.documentElement.classList.add("doc-nav-collapsed");}catch(e){}</script>
   <script src="../../../assets/js/theme.js" defer></script>
-  <script src="../../../assets/js/toc.js?v=20261210f" defer></script>
-  <script src="../../../assets/js/blog.js?v=20261210f" defer></script>
+  <script src="../../../assets/js/toc.js?v=20261210g" defer></script>
+  <script src="../../../assets/js/blog.js?v=20261210g" defer></script>
   <title>MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and FP32 Hygiene · Feiyang Liu</title>
   <meta name="description" content="Why MoE layers multiply gate weights, Switch Aux-Loss geometry vs. Loss-Free, 4-token Quantile Balancing &amp; EQB rules, and FP32 router hygiene.">
   <meta name="author" content="Feiyang Liu">
@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261210f">
+  <link rel="stylesheet" href="../../../assets/css/style.css?v=20261210g">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "MoE Load Balancing Without Breaking Routing: Aux-Loss, Loss-Free, Quantile Balancing, and FP32 Hygiene", "alternativeHeadline": "MoE 负载均衡为什么总把模型训坏：Aux-Loss、Loss-Free、分位数均衡与 FP32 路由", "description": "Starting from why MoE layers multiply gate weights, using a 4x4 matrix and 32K tug-of-war to explain Aux-Loss below 1.0 and GShard drops; connecting Loss-Free, 4-token QB hand math, EQB rules, and FP32 router hygiene.", "datePublished": "2026-12-06T00:00:00+08:00", "dateModified": "2026-12-10T00:00:00+08:00", "inLanguage": ["en", "zh-CN"], "mainEntityOfPage": {"@type": "WebPage", "@id": "https://zaychikliu.github.io/blog/2026/moe-routing-load-balancing-and-fp32-hygiene/"}, "image": ["https://zaychikliu.github.io/assets/img/og/moe-routing-load-balancing-and-fp32-hygiene.png"], "author": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "publisher": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "license": "https://creativecommons.org/licenses/by/4.0/", "copyrightYear": 2026, "copyrightHolder": {"@type": "Person", "name": "Feiyang Liu", "url": "https://zaychikliu.github.io/"}, "keywords": ["MoE", "Load Balancing", "Quantile Balancing", "Router", "FP32"]}</script>
 </head>
 <body class="is-guide-page">
@@ -2648,15 +2648,37 @@ s32 = <span class="tok-bi">np</span>.sort(logits, axis=-<span class="tok-num">1<
     document.querySelectorAll(".spec-wipe-widget").forEach(function (lab) {
       var isEn = lab.getAttribute("data-lang-lab") === "en";
       var base = lab.getAttribute("data-asset-base") || "";
+      var diffStage = lab.querySelector(".spec-diff-stage");
+      var diffImg = lab.querySelector(".spec-diff-img");
       var stage = lab.querySelector(".spec-wipe-stage");
       var baseImg = lab.querySelector(".spec-wipe-base");
       var topImg = lab.querySelector(".spec-wipe-top");
+      var sliderGroup = lab.querySelector(".wipe-slider-group");
       var slider = lab.querySelector(".wipe-slider");
       var pctVal = lab.querySelector(".wipe-pct-val");
       var statusEl = lab.querySelector(".wipe-status");
       var cur = "t1";
+      var mode = "diff";
 
       var FMAP = { t1: "t1", t2: "t2", t3: "t3a", t4: "t3b" };
+      var DIFF_META = {
+        t1: {
+          zh: "Δ 热图 | NB3 >4 kHz -34.60 dB（0-4k 误伤 |Δ|=31.40 dB）vs 迭代 DSP >4 kHz -23.89 dB（0-4k |Δ|=19.50 dB）",
+          en: "Δ Map | NB3 >4 kHz -34.60 dB (0-4k |Δ|=31.40 dB) vs Iterative DSP >4 kHz -23.89 dB (0-4k |Δ|=19.50 dB)"
+        },
+        t2: {
+          zh: "Δ 热图 | NB3 0-3k 人声误改 |Δ|=3.60 dB vs 迭代 DSP 仅 0.03 dB（3-8k 鸟鸣净增 +2.90 dB）",
+          en: "Δ Map | NB3 0-3k vocal collateral |Δ|=3.60 dB vs Iterative DSP 0.03 dB (3-8k target +2.90 dB)"
+        },
+        t3: {
+          zh: "Δ 热图 | NB3 锁定画布目标 |Δ|=11.84 dB 且波及周边 4.63 dB vs 迭代 DSP 实删 -0.377 s、未删区 0.000 dB",
+          en: "Δ Map | NB3 locked canvas target |Δ|=11.84 dB + 4.63 dB outside bleed vs Iterative DSP -0.377 s cut, 0.000 dB outside"
+        },
+        t4: {
+          zh: "Δ 热图 | NB3 缺口 +19.92 dB 但全段外溢 |Δ|=1.81 dB vs 迭代 DSP 缺口 +13.69 dB、缺口外 0.000 dB 零污染",
+          en: "Δ Map | NB3 in-gap +19.92 dB + 1.81 dB outside drift vs Iterative DSP +13.69 dB in-gap, 0.000 dB outside"
+        }
+      };
       var META = {
         t1: {
           zh: "输入 629×513 -> NB3 输出 1152×864 (4:3 拉伸后再缩回，顶层底噪均值 113.4->0.1)",
@@ -2677,14 +2699,31 @@ s32 = <span class="tok-bi">np</span>.sort(logits, axis=-<span class="tok-num">1<
       };
 
       function upd() {
-        var pct = Number(slider.value);
         var fk = FMAP[cur] || cur;
-        pctVal.textContent = pct + "%";
-        stage.style.setProperty("--wipe", pct + "%");
-        baseImg.src = base + "/raw_" + fk + "_ed.png";
-        topImg.src = base + "/raw_" + fk + "_in.png";
-        statusEl.textContent = isEn ? META[cur].en : META[cur].zh;
+        var isDiff = mode === "diff";
+        if (diffStage) diffStage.hidden = !isDiff;
+        if (stage) stage.hidden = isDiff;
+        if (sliderGroup) sliderGroup.hidden = isDiff;
+        if (isDiff) {
+          if (diffImg) diffImg.src = base + "/diff_" + fk + ".png";
+          statusEl.textContent = isEn ? DIFF_META[cur].en : DIFF_META[cur].zh;
+        } else {
+          var pct = Number(slider.value);
+          pctVal.textContent = pct + "%";
+          stage.style.setProperty("--wipe", pct + "%");
+          baseImg.src = base + "/raw_" + fk + "_ed.png";
+          topImg.src = base + "/raw_" + fk + "_in.png";
+          statusEl.textContent = isEn ? META[cur].en : META[cur].zh;
+        }
       }
+
+      lab.querySelectorAll("[data-wipe-mode]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          mode = b.getAttribute("data-wipe-mode");
+          lab.querySelectorAll("[data-wipe-mode]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+          upd();
+        });
+      });
 
       lab.querySelectorAll("[data-wipe-task]").forEach(function (b) {
         b.addEventListener("click", function () {
