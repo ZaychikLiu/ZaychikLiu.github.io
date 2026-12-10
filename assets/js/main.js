@@ -1399,9 +1399,9 @@
       },
       {
         group: 'Blog & Notes',
-        title: 'Editing Audio by Painting Spectrograms: Image Diffusion, Dedicated Models, and Multimodal LLMs',
-        hint: 'Dec 2026 · Measured Multi-Model Bench',
-        keywords: 'spectrogram audio editing nano banana dsp griffin-lim stft si-snr birdsong inpainting multimodal benchmark multimodal audio editing spectrogram benchmark evaluation & data 把音频画成图给生图模型 P 图，频谱编辑、专用模型与多模态 LLM 的隔离实测',
+        title: 'Editing Audio by Painting Spectrograms: Image Diffusion, Dedicated Models, and Code-Generating LLMs',
+        hint: 'Dec 2026 · 5-Task Diagnostic Study',
+        keywords: 'spectrogram audio editing nano banana dsp griffin-lim stft si-snr birdsong inpainting multimodal benchmark multimodal audio editing spectrogram benchmark evaluation & data 把音频画成图给生图模型 P 图，生图编辑、专用模型与代码 LLM 的跨模态实测',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/spectrogram-image-edit-vs-dsp-audio-bench/' + (zh ? '?lang=zh' : '');
         }

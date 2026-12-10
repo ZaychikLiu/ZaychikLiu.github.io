@@ -1766,8 +1766,8 @@
       {
           "slug": "spectrogram-image-edit-vs-dsp-audio-bench",
           "series": "experiments",
-          "zh": "把音频画成图给生图模型 P 图，频谱编辑、专用模型与多模态 LLM 的隔离实测",
-          "en": "Editing Audio by Painting Spectrograms: Image Diffusion, Dedicated Models, and Multimodal LLMs",
+          "zh": "把音频画成图给生图模型 P 图，生图编辑、专用模型与代码 LLM 的跨模态实测",
+          "en": "Editing Audio by Painting Spectrograms: Image Diffusion, Dedicated Models, and Code-Generating LLMs",
           "topics": [
               "Evaluation & Data"
           ],

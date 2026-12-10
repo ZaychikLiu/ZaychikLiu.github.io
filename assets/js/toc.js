@@ -9,7 +9,7 @@
   var rootEl = document.documentElement;
   rootEl.classList.add('has-side-toc-js');
 
-  var STORAGE_KEY = 'blog-toc-collapsed';
+  var STORAGE_KEY = 'blog-toc-collapsed-v2';
   var isGuide = document.body && document.body.classList.contains('is-guide-page');
   var mqDesktop = typeof window.matchMedia === 'function'
     ? window.matchMedia(isGuide ? '(min-width: 84rem)' : '(min-width: 64rem)')
@@ -55,7 +55,7 @@
   }
 
   function readCollapsed() {
-    try { return localStorage.getItem(STORAGE_KEY) === '1'; } catch (e) { return false; }
+    try { return localStorage.getItem(STORAGE_KEY) !== '0'; } catch (e) { return true; }
   }
 
   function writeCollapsed(collapsed) {
@@ -246,9 +246,9 @@
   document.body.appendChild(mobileFab);
 
   var docRails = Array.prototype.slice.call(document.querySelectorAll('.doc-nav-side'));
-  var DOC_STORAGE_KEY = 'blog-doc-nav-collapsed';
+  var DOC_STORAGE_KEY = 'blog-doc-nav-collapsed-v2';
   function readDocCollapsed() {
-    try { return localStorage.getItem(DOC_STORAGE_KEY) === '1'; } catch (e) { return false; }
+    try { return localStorage.getItem(DOC_STORAGE_KEY) !== '0'; } catch (e) { return true; }
   }
   function writeDocCollapsed(collapsed) {
     try { localStorage.setItem(DOC_STORAGE_KEY, collapsed ? '1' : '0'); } catch (e) {}
