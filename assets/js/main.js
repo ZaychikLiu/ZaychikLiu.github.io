@@ -1392,7 +1392,7 @@
         group: 'Blog & Notes',
         title: 'Packing LLM KV Memory Into a 16 MB AV1 Video: Cross-Engine Transplant and Agent Trace',
         hint: 'Dec 2026 · Reverse-Eng & Transplant',
-        keywords: 'av1 kv cache compression qwen4 35b strata llama.cpp cross-engine memory transplant agent trace benchmark kv cache av1 llama.cpp benchmark kv cache external memory inference systems 把大模型的 KV 记忆塞进 16 MB 的 AV1 噪点视频：跨引擎逆向移植与 Agent 轨迹复盘',
+        keywords: 'av1 kv cache compression qwen4 35b strata llama.cpp cross-engine memory transplant agent trace ctf kv cache av1 llama.cpp agent trace kv cache external memory inference systems 把大模型的 KV 记忆塞进 16 MB 的 AV1 噪点视频：跨引擎逆向移植与 Agent 轨迹复盘',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/av1-video-kv-cache-transplant-ctf/' + (zh ? '?lang=zh' : '');
         }

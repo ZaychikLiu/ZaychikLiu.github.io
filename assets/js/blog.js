@@ -1792,7 +1792,7 @@
               "KV Cache",
               "AV1",
               "llama.cpp",
-              "Benchmark"
+              "Agent Trace"
           ]
       }
   ];
