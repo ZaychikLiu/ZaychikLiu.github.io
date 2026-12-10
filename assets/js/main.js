@@ -1391,7 +1391,7 @@
       {
         group: 'Blog & Notes',
         title: 'Editing Audio by Painting Spectrograms: A Controlled Benchmark Against Pure Python DSP',
-        hint: 'Dec 2026 · Measured A/B Bench',
+        hint: 'Dec 2026 · Measured Multi-Model Bench',
         keywords: 'spectrogram audio editing nano banana dsp griffin-lim stft si-snr birdsong inpainting multimodal benchmark multimodal audio editing spectrogram benchmark evaluation & data 把音频画成图给生图模型 P 图：频谱图像编辑与纯代码 DSP 的实测对比',
         run: function (q) {
           var zh = /[\u4e00-\u9fff]/.test(q || ''); location.href = 'blog/2026/spectrogram-image-edit-vs-dsp-audio-bench/' + (zh ? '?lang=zh' : '');
