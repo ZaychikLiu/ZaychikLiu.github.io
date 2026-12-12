@@ -1292,7 +1292,7 @@
         group: 'Navigate',
         title: 'Experience',
         hint: '#experience',
-        keywords: 'experience ucsc gemini cuhk seed hust',
+        keywords: 'experience ucsc cuhk seed hust',
         run: function () {
           jumpTo('#experience');
         }
@@ -2243,16 +2243,6 @@
         keywords: 'twitter x social',
         run: function () {
           window.open('https://x.com/ZaychikLFY', '_blank', 'noopener');
-        }
-      },
-      {
-        group: 'Profiles',
-        title: 'Xiaohongshu',
-        hint: 'Profile',
-        shortcut: '↗',
-        keywords: 'xiaohongshu rednote',
-        run: function () {
-          window.open('https://www.xiaohongshu.com/user/profile/62a32fde000000001b02936e', '_blank', 'noopener');
         }
       }
     ];
